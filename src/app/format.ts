@@ -1,5 +1,7 @@
 export const inr = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
 export const f2 = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** +1.25 / −1.25 / 0.00 (no "+-0.00" for tiny negatives that round to zero). */
+export const sgn = (v: number, d = 2) => { const r = Number(v.toFixed(d)); return (r > 0 ? '+' : r < 0 ? '−' : '') + Math.abs(r).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }); };
 export const pct = (v: number) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';
 export const clockTime = (d: Date) => d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 export const TF_LIST: { tf: 1 | 5 | 15 | 60 | 240 | 'D' | 'W' | 'M'; label: string }[] = [

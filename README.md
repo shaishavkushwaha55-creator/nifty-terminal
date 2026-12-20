@@ -4,7 +4,7 @@
 
 MAARG is the name of this terminal since 20 Dec 2026 (formerly "NIFTY Terminal v3"). The folder, the GitHub link, the Drive folder and saved data keep their old names, so nothing had to move.
 
-Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.7.0 (20 Dec 2026): paper trading (Release 4, part 1). Before: own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.8.0 (20 Dec 2026): Paper journal (Release 4, part 2). Before: paper trading (0.7.0), own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
 v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 
@@ -40,6 +40,14 @@ If the local server cannot start, the batch file opens the offline version inste
 - Option buys need paper cash (starting capital from Settings, plus booked P&L, minus premium in open buys). Margin for option selling and futures is not blocked yet.
 - Orders can only be placed while the live market is open, and only on the device that runs the market.
 - The paper account (positions, orders, closed trades) is saved with the market in Google Drive after every order and fill, so every device shows the same account. Closed trades are kept for the Paper journal, which comes next.
+
+## Paper journal (top bar → Journal)
+- Every closed paper trade appears automatically, newest first, with premium points, net rupees (before or after charges), NIFTY points in the trade's direction, R and your verdict.
+- Numbers: trades and reviewed count, win rate, net P&L and charges paid, average win and loss, profit factor, rupees per trade, longest losing streak (red above your limit of 3), and R from NIFTY points.
+- Review of each trade in your Trade Analysis Order: Bias, Market Objective (Origin PDA → Target PDA), HTF PDA, Market Structure, Context, PDA Hierarchy, HTF Friction, Gann Box, Entry (CL1 · ST, CL2 · ST + Re, CL3 · ST + 2Re), planned SL in NIFTY points, Risk, Execution, Outcome, Learning; Rules followed (your Win rule then labels it: Valid win, Valid but unsuccessful, Profitable but the rule change is not validated, Rule violation); Loss category; Psychology (observable behaviour); Notes; Reviewed.
+- Each review is its own row in Google Drive (`journal/paper/<seed>-<market start>/<trade>`), so a review written on the phone never overwrites the market running on the PC. Reviews save 0.7 s after typing stops.
+- R = NIFTY points gained in the trade's direction ÷ planned SL in NIFTY points. NIFTY levels are recorded from app 0.8.0; older trades show "not recorded".
+- Download CSV: every trade with its review, oldest first, for Google Sheets or Excel.
 
 ## 5 years of history (any seed)
 - Every simulated market opens with just over 5 years of 1-minute candles (1,310 trading days, from late Nov 2021) and one more year of daily candles before that, so D, W and M show about 6 years and every intraday timeframe shows 5 years.
@@ -116,7 +124,8 @@ If the local server cannot start, the batch file opens the offline version inste
 - `tests/gatekeeper.test.ts` (with `tests/gasMock.ts`, stand-ins for Google's services): setup code, password never stored, 15-minute lock after 5 wrong tries, no data without a device pass, sign out one/all devices, password change and reset, 180-day sign-out, reading the rows saved inside Claude, safe splitting of big documents, only the market-running device may change the market, three devices opening one market and a take-over.
 - `tests/paper.test.ts`: market fill at the ask, closed-trade record with points, rupees and Zerodha charges (long and short), futures without charges, brackets on premium and on NIFTY levels, limit and cancel, refusals in plain English, save after orders and fills, the account restored after a reload on another device, old saved markets without an account.
 - `tests/engine.parity.test.ts` compares v2's paper-account fields exactly; v3's new closed-trade fields are left out of that comparison.
-- Result on 20 Dec 2026: 85/85 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
+- `tests/journal.test.ts`: win rate, net, averages, profit factor, charges; losing streak in time order; R from NIFTY points (long/short, CE/PE); the Win rule labels; CSV quoting; one row per review and reviews from two devices both kept; NIFTY levels on closed trades; signed numbers without "+-0.00".
+- Result on 20 Dec 2026: 95/95 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
 
 ## Changing the code (needs Node.js)
 ```

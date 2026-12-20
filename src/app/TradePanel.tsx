@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
-import { f2, inr } from './format';
+import { f2, inr, sgn } from './format';
 
 export interface TicketPreset { kind: 'CE' | 'PE'; strike: number; nonce: number }
 type Kind = 'CE' | 'PE' | 'FUT';
@@ -142,7 +142,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
         {!positions.length ? <p className="note">No open positions.</p> : positions.map(p => (
           <div className="t-row" key={p.key}>
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
-            <div className="t-right"><span className={'mono ' + pnlClass(p.pnl)}>{inr(p.pnl)}</span><br /><small className={'mono ' + pnlClass(p.pts)}>{p.pts >= 0 ? '+' : '−'}{f2(Math.abs(p.pts))} pts</small></div>
+            <div className="t-right"><span className={'mono ' + pnlClass(p.pnl)}>{inr(p.pnl)}</span><br /><small className={'mono ' + pnlClass(p.pts)}>{sgn(p.pts)} pts</small></div>
             <button className="btn small" disabled={!canTrade} onClick={() => { const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
           </div>
         ))}
@@ -168,7 +168,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             <div className="t-row" key={c.id}>
               <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {c.closedAt}</small>
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)}>{c.pts >= 0 ? '+' : '−'}{f2(Math.abs(c.pts))} pts</small></div>
+              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)}>{sgn(c.pts)} pts</small></div>
             </div>
           ))}
           {anyFut && chargesInPnl && <p className="note">Futures charges are not counted yet.</p>}

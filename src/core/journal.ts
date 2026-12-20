@@ -1,0 +1,106 @@
+// Paper journal (R4): the user's review of each closed trade, and the numbers across trades.
+// Terms are the user's own (PDA, CL1 = ST, CL2 = ST + Re, CL3 = ST + 2Re, HTF Friction, Gann Box...).
+import type { DocDef } from './storage/docs';
+import type { ClosedTrade } from './data/SimSource';
+
+export const LOSS_CATEGORIES = ['Valid Loss', 'Execution Error', 'Context Error', 'Bias Error', 'PDA Hierarchy Error', 'Friction Error',
+  'Confirmation Error', 'Risk Error', 'Rule Violation'] as const;
+export const PSYCHOLOGY = ['Hesitation', 'Early entry', 'Chase', 'Skip', 'SL move', 'Revenge', 'FOMO', 'Early close', 'Interference'] as const;
+export const ENTRY_CL = [['CL1', 'CL1 · ST'], ['CL2', 'CL2 · ST + Re'], ['CL3', 'CL3 · ST + 2Re']] as const;
+/** The user's Trade Analysis Order (text fields, in this order). */
+export const ANALYSIS_FIELDS = [
+  ['bias', 'Bias'], ['objective', 'Market Objective (Origin PDA → Target PDA)'], ['htfPda', 'HTF PDA'], ['structure', 'Market Structure'],
+  ['context', 'Context'], ['hierarchy', 'PDA Hierarchy'], ['friction', 'HTF Friction'], ['gann', 'Gann Box']
+] as const;
+export const AFTER_FIELDS = [['risk', 'Risk'], ['execution', 'Execution'], ['outcome', 'Outcome'], ['learning', 'Learning']] as const;
+
+export interface JournalEntryV1 {
+  tradeId: number;
+  bias: string; objective: string; htfPda: string; structure: string; context: string; hierarchy: string; friction: string; gann: string;
+  entryCl: '' | 'CL1' | 'CL2' | 'CL3';
+  risk: string; execution: string; outcome: string; learning: string;
+  /** Planned stop in NIFTY points (the user backtests in index points). */
+  plannedSlPts: number | null;
+  rulesFollowed: boolean | null;
+  category: '' | (typeof LOSS_CATEGORIES)[number];
+  psychology: string[];
+  notes: string;
+  reviewedAt: string | null;
+}
+
+export const JOURNAL_ENTRY: DocDef<JournalEntryV1> = {
+  schema: 'journal-entry',
+  version: 1,
+  defaults: () => ({ tradeId: 0, bias: '', objective: '', htfPda: '', structure: '', context: '', hierarchy: '', friction: '', gann: '', entryCl: '',
+    risk: '', execution: '', outcome: '', learning: '', plannedSlPts: null, rulesFollowed: null, category: '', psychology: [], notes: '', reviewedAt: null }),
+  migrations: {}
+};
+
+/** One row per reviewed trade: journal/paper/<world>/<trade id>. A world = one seed started at one time. */
+export const worldKey = (seed: number, createdAt: string) => `${seed}-${createdAt.replace(/[^0-9]/g, '').slice(0, 14)}`;
+export const journalPrefix = (wk: string) => `journal/paper/${wk}/`;
+export const journalPath = (wk: string, tradeId: number) => `${journalPrefix(wk)}${tradeId}`;
+
+export const netOf = (t: ClosedTrade, withCharges: boolean) => t.gross - (withCharges && t.charges != null ? t.charges : 0);
+
+/** +1 when the trade gains as NIFTY rises (long CE, long FUT, short PE), −1 otherwise. */
+export function niftyDir(t: ClosedTrade): number {
+  const type = t.inst?.type ?? (/ PE$/.test(t.name) ? 'PE' : / CE$/.test(t.name) ? 'CE' : 'FUT');
+  return (type === 'PE' ? -1 : 1) * t.dir;
+}
+/** NIFTY points the trade's direction gained (null when the levels were not recorded). */
+export function niftyPts(t: ClosedTrade): number | null {
+  if (t.spotIn == null || t.spotOut == null) return null;
+  return Math.round((t.spotOut - t.spotIn) * niftyDir(t) * 100) / 100 || 0;   // || 0: no −0
+}
+export function rMultiple(t: ClosedTrade, e: JournalEntryV1 | undefined): number | null {
+  const pts = niftyPts(t), sl = e?.plannedSlPts;
+  return pts == null || !sl || sl <= 0 ? null : Math.round(pts / sl * 100) / 100 || 0;
+}
+
+/** The user's Win rule: a win made by breaking a rule does not validate the rule change. */
+export function verdict(net: number, rulesFollowed: boolean | null): string {
+  if (rulesFollowed === null) return '';
+  if (rulesFollowed) return net > 0 ? 'Valid win' : 'Valid but unsuccessful';
+  return net > 0 ? 'Profitable, but the rule change is not validated' : 'Rule violation';
+}
+
+export interface JournalStats {
+  trades: number; wins: number; losses: number; winRate: number | null; net: number; avgWin: number | null; avgLoss: number | null;
+  profitFactor: number | null; expectancy: number | null; maxLossStreak: number; currentLossStreak: number;
+  reviewed: number; rTrades: number; totalR: number | null; avgR: number | null; charges: number;
+}
+
+/** trades: newest first (as the paper account keeps them). */
+export function journalStats(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): JournalStats {
+  const chrono = [...trades].reverse();
+  let wins = 0, losses = 0, sumW = 0, sumL = 0, net = 0, streak = 0, maxStreak = 0, reviewed = 0, rN = 0, rSum = 0, charges = 0;
+  for (const t of chrono) {
+    const n = netOf(t, withCharges); net += n; charges += t.charges ?? 0;
+    if (n > 0) { wins++; sumW += n; streak = 0; } else { losses++; sumL += n; streak++; maxStreak = Math.max(maxStreak, streak); }
+    const e = entries[t.id]; if (e?.reviewedAt) reviewed++;
+    const r = rMultiple(t, e); if (r != null) { rN++; rSum += r; }
+  }
+  const n = chrono.length;
+  return {
+    trades: n, wins, losses, winRate: n ? wins / n : null, net, avgWin: wins ? sumW / wins : null, avgLoss: losses ? sumL / losses : null,
+    profitFactor: sumL < 0 ? sumW / -sumL : null, expectancy: n ? net / n : null, maxLossStreak: maxStreak, currentLossStreak: streak,
+    reviewed, rTrades: rN, totalR: rN ? Math.round(rSum * 100) / 100 : null, avgR: rN ? Math.round(rSum / rN * 100) / 100 : null, charges
+  };
+}
+
+const csvCell = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+/** All trades with their review, oldest first, for Google Sheets or Excel. */
+export function journalCsv(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): string {
+  const head = ['Trade', 'Opened (sim)', 'Closed (sim)', 'Instrument', 'Side', 'Lots', 'Qty', 'Entry', 'Exit', 'Premium pts', 'Gross Rs', 'Charges Rs',
+    withCharges ? 'Net Rs (after charges)' : 'Net Rs (before charges)', 'NIFTY in', 'NIFTY out', 'NIFTY pts', 'Planned SL (NIFTY pts)', 'R',
+    'Rules followed', 'Verdict', 'Loss category', 'Entry CL', 'Psychology', ...ANALYSIS_FIELDS.map(f => f[1]), ...AFTER_FIELDS.map(f => f[1]), 'Notes', 'Exit reason'];
+  const rows = [...trades].reverse().map(t => {
+    const e = entries[t.id], n = netOf(t, withCharges);
+    return [t.id, t.openedAt, t.closedAt, t.name, t.dir > 0 ? 'Long' : 'Short', t.lots, t.qty, t.entry, t.exit, t.pts, t.gross, t.charges ?? '', Math.round(n * 100) / 100,
+      t.spotIn ?? '', t.spotOut ?? '', niftyPts(t) ?? '', e?.plannedSlPts ?? '', rMultiple(t, e) ?? '',
+      e?.rulesFollowed == null ? '' : e.rulesFollowed ? 'Yes' : 'No', verdict(n, e?.rulesFollowed ?? null), e?.category ?? '', e?.entryCl ?? '', (e?.psychology ?? []).join('; '),
+      ...ANALYSIS_FIELDS.map(f => e?.[f[0]] ?? ''), ...AFTER_FIELDS.map(f => e?.[f[0]] ?? ''), e?.notes ?? '', t.exitWhy];
+  });
+  return [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}

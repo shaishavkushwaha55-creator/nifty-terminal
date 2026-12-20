@@ -3,13 +3,14 @@ import { f2, inr, pct } from './format';
 interface Props {
   spot: number; change: number; paperBalance: number; saveText: string; saveOk: boolean;
   onSettings: () => void;
+  workspace: 'trade' | 'journal'; onWorkspace: (w: 'trade' | 'journal') => void;
 }
 
-const WORKSPACES: { name: string; soon?: string }[] = [
-  { name: 'Trade' }, { name: 'Journal', soon: 'Release 4' }, { name: 'Sim Lab', soon: 'Release 3' }, { name: 'Data', soon: 'Release 2' }
+const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [
+  { name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }, { name: 'Sim Lab', soon: 'a later release (Market Lab is in the side panel)' }, { name: 'Data', soon: 'a later release' }
 ];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings }: Props) {
+export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, workspace, onWorkspace }: Props) {
   return (
     <header className="topbar">
       <div className="ribbon sim" />
@@ -17,7 +18,8 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
         <div className="brand" title="MAARG: Khoji ko maarg mil jayega. (The seeker will find the path.)"><span className="logo" aria-hidden="true">M</span><span className="brand-name">MAARG</span><span className="brand-tag">Khoji ko maarg mil jayega.</span></div>
         <nav aria-label="Workspaces" className="tabs">
           {WORKSPACES.map(w => (
-            <button key={w.name} className={w.soon ? '' : 'on'} disabled={!!w.soon} title={w.soon ? 'Coming in ' + w.soon : undefined}>{w.name}</button>
+            <button key={w.name} className={w.id && w.id === workspace ? 'on' : ''} disabled={!!w.soon} aria-pressed={w.id ? w.id === workspace : undefined}
+              title={w.soon ? 'Coming in ' + w.soon : undefined} onClick={() => w.id && onWorkspace(w.id)}>{w.name}</button>
           ))}
         </nav>
         <div className="tick mono" aria-live="off">

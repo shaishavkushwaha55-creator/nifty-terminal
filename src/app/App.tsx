@@ -19,6 +19,8 @@ import { SettingsDialog } from './SettingsDialog';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { SimClock } from './SimClock';
 import { Splitter } from './Splitter';
+import { JournalView } from './JournalView';
+import { worldKey } from '../core/journal';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
 function useMediaQuery(q: string) {
@@ -160,6 +162,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeedState] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
+  const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
@@ -280,20 +283,23 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     await saveDoc(store, SIM_WORLD, PATHS.world, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setNotice(`New simulated market started (seed ${seed}).`);
   };
-  const doExport = async () => {
-    await persistWorld();
-    const file = await exportAll(store), text = JSON.stringify(file, null, 1);
-    const name = `maarg-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  /** Hands a file to the user: a normal download on the website, Claude's downloads capability inside Claude. */
+  const download = async (name: string, text: string, mime: string) => {
     const c = claudeHost();
-    if (c) {             // inside Claude, files are handed over by the downloads capability
+    if (c) {
       const dl = await c.use!('downloads') as { save(f: { filename: string; data: Blob | string }): Promise<unknown> } | null;
-      if (!dl) { setNotice('Downloads are not available here. Use Copy backup instead.'); return; }
-      try { await dl.save({ filename: name, data: new Blob([text], { type: 'application/json' }) }); } catch { setNotice('The download was not saved. Use Copy backup instead.'); }
+      if (!dl) { setNotice('Downloads are not available here.'); return; }
+      try { await dl.save({ filename: name, data: new Blob([text], { type: mime }) }); } catch { setNotice('The download was not saved.'); }
       return;
     }
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const url = URL.createObjectURL(new Blob([text], { type: mime }));
     const a = document.createElement('a'); a.href = url; a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  const doExport = async () => {
+    await persistWorld();
+    const file = await exportAll(store);
+    await download(`maarg-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(file, null, 1), 'application/json');
   };
   const doCopy = async () => {
     try { await persistWorld(); await navigator.clipboard.writeText(JSON.stringify(await exportAll(store), null, 1)); return true; } catch { return false; }
@@ -347,7 +353,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
 
   return (
     <div className="app">
-      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} />
+      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs} />
       {other && !holding && (
         <div className="banner warn" role="status">
           <span>This market is running on another device ({other.label}, last saved {clockTime(new Date(other.at))}). Nothing you do here is saved until you take it over.</span>
@@ -355,7 +361,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         </div>
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
-      <main className={'workspace' + (narrow ? ' narrow' : '')}
+      {ws === 'journal' && <JournalView src={src} store={store} worldKey={worldKey(world.seed, world.createdAt)} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl}
+        onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
+      <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
         <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={tickKey} playing={playing} speed={speed} live={tick.live} session={session} onOpenNow={openNow} src={src}
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}

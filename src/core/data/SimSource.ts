@@ -8,6 +8,9 @@ import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, 
 export interface ClosedTrade {
   id: number; name: string; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number;
   charges: number | null; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string;
+  /** NIFTY at entry and exit (from app 0.8.0; null for older trades). */
+  spotIn?: number | null; spotOut?: number | null;
+  inst?: { type: 'FUT' | 'CE' | 'PE'; K?: number; exp?: number };
 }
 export interface PaperSnapshot { v: 1; step: number; state: unknown }
 /* eslint-disable @typescript-eslint/no-explicit-any */

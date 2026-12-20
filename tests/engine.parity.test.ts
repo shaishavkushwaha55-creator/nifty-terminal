@@ -55,11 +55,11 @@ describe('engine: v2 aur v3 same seed pe same', () => {
 });
 
 /** v2's paper account fields only. v3 adds closed-trade records (A.closed, A.cid, A.ver) and each position's
- *  open time (t0, why0) for the Paper journal; everything v2 had must still match exactly. */
+ *  open time and NIFTY level (t0, why0, s0) for the Paper journal; everything v2 had must still match exactly. */
 function legacyAccount(A: any) {
   const { closed: _c, cid: _i, ver: _v, ...rest } = A;
   const pos: any = {};
-  for (const k of Object.keys(A.pos)) { const { t0: _t, why0: _w, ...p } = A.pos[k]; pos[k] = p; }
+  for (const k of Object.keys(A.pos)) { const { t0: _t, why0: _w, s0: _s, ...p } = A.pos[k]; pos[k] = p; }
   return { ...rest, pos };
 }
 function snapMarket(mk: any) {

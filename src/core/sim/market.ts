@@ -233,14 +233,14 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   }
   function fill(inst: any, side: number, qty: number, px: number, why?: string) {
     const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q;
-    if (q === 0 || Math.sign(q) === side) { if (q === 0) { p.t0 = stamp(); p.why0 = why || ''; } p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
+    if (q === 0 || Math.sign(q) === side) { if (q === 0) { p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); } p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
     else {
       const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir; p.real += r; A.real += r;
       A.closed.unshift({ id: A.cid++, name: iname(inst), inst, dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px,
         pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl),
-        openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '' });
+        openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot() });
       if (A.closed.length > 5000) A.closed.pop();
-      if (qty > Math.abs(q)) { p.avg = px; p.t0 = stamp(); p.why0 = why || ''; }
+      if (qty > Math.abs(q)) { p.avg = px; p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); }
     }
     p.q += side * qty; if (p.q === 0) p.avg = 0;
     A.ver++;
