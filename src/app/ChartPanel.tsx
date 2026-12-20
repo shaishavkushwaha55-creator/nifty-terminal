@@ -7,7 +7,9 @@ import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
-import { geoOf, minutesText, newPatchPoints, nextPid, planPatch, pts as ptsText, signedRupees, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { geoOf, minutesText, newPatchPoints, nextPid, planPatch, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
+import { roundTripCharges } from '../core/calc/charges';
+import type { Drawing } from '../chart/drawings';
 import type { PatchView } from '../chart/Chart';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
@@ -30,6 +32,8 @@ interface Props {
   presets: Preset[]; onPresets: (p: Preset[]) => void;
   // Long/Short patch (0.12.0)
   risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void; picked: { type: 'CE' | 'PE'; K: number } | null;
+  /** "Trade this patch": fill the paper order ticket from a patch (0.13.0). */
+  onTradePatch: (d: Drawing, r: PatchPlan) => void;
 }
 /** Favourites until the user picks their own: the most used tools and the zone templates. */
 const DEFAULT_FAVS = [favTool('trend'), favTool('hline'), favTool('rect'), favPreset('p-fvg'), favPreset('p-ob'), favPreset('p-liq')];
@@ -63,27 +67,46 @@ export function ChartPanel(p: Props) {
       onContext: info => cbs.current.onContext(info),
       onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
-      onTextRequest: r => setTextReq(r)
+      onTextRequest: r => setTextReq(r),
+      sessionSeconds: () => cbs.current.src.sessionSeconds(),
+      // open paper positions: a thin line at the NIFTY level of the entry, with NIFTY points and live ₹ (one truth: the position)
+      positionLines: () => {
+        const P = cbs.current, spot = P.src.tick().spot;
+        return P.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => {
+          const opt = x.type === 'CE' || x.type === 'PE', up = x.type === 'PE' ? x.qty < 0 : x.qty > 0;
+          const ptsMove = (spot - (x.spotIn as number)) * (up ? 1 : -1);
+          const q = Math.abs(x.qty), ch = opt && P.risk.charges ? roundTripCharges(x.qty > 0 ? x.avg : x.ltp, x.qty > 0 ? x.ltp : x.avg, q).total : 0;
+          const pnl = x.pnl - ch;
+          const name = opt ? `${(x.K as number).toLocaleString('en-IN')} ${x.type}` : 'FUT';
+          return { g0: x.g0, p: x.spotIn as number, pnl,
+            text: `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${Math.abs(x.lots)} @${x.avg.toFixed(2)}`,
+            pnlText: `${ptsMove >= 0 ? '+' : '−'}${Math.abs(ptsMove).toFixed(1)} pts · ${signedRupees(pnl)}` };
+        });
+      }
     });
     c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
     c.style = p.drawStyle; c.showDrawings = p.chart.drawings !== false; c.setDrawings(p.ds);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
-      return { pts: newPatchPoints(kind, at, P.risk.rr, m.day), patch: { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
-        contract: pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' } : null, lots: null, inTrade: false } };
+      const patch = { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
+        contract: pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' as const } : null, lots: null, inTrade: false };
+      const pts = newPatchPoints(kind, at, P.risk.rr, m.day);
+      const tp = tpForRupeeRR(geoOf(kind, pts), patch, m, P.risk); if (tp != null) pts[1].p = tp;          // RR in ₹, like the panel shows it
+      return { pts, patch };
     };
     c.patchView = (d): PatchView | null => {
       if (!d.patch) return null;
       const m = mktRef.current, geo = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch(geo, d.patch, m, cbs.current.risk);
-      const at = (late: boolean, t: number) => (late ? m.clock(geo.g1) : m.clock(geo.g0 + t));
-      const avg = (late: boolean, t: number) => (late ? 'after the patch' : m.clock(geo.g0 + t));
+      const w = (g: number) => whenText(m, g, geo.g0);
+      const at = (late: boolean, t: number) => (late ? w(geo.g1) : w(geo.g0 + t));
+      const avg = (late: boolean, t: number) => (late ? 'after the patch' : w(geo.g0 + t));
       return {
-        pid: d.patch.pid, inTrade: d.patch.inTrade, warn: !r.rrOk, isDefault: r.isDefault,
+        pid: d.patch.pid, inTrade: d.patch.inTrade || r.mode === 'POSITION', warn: !r.rrOk, isDefault: r.isDefault, linked: r.mode === 'POSITION', closed: !!d.patch.closed,
         tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedRupees(r.tpNet)} · ${at(r.tpLate, r.tpT)}`, tpPos: r.tpNet >= 0,
         slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedRupees(r.slNet)} · ${at(r.slLate, r.slT)}`, slPos: r.slNet >= 0,
         chip: `${d.patch.pid} · ${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
         tpAvgG: r.tpLate ? null : geo.g0 + r.h.tTP, slAvgG: r.slLate ? null : geo.g0 + r.h.tSL,
-        ruler: `${m.clock(geo.g0)} → ${m.clock(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
+        ruler: `${w(geo.g0)} → ${w(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
       };
     };
     p.chartRef.current = c;
@@ -196,7 +219,9 @@ export function ChartPanel(p: Props) {
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
           <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected}
-            side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()} />
+            side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
+            prefs={p.chart.patchPanel ?? {}} onPrefs={pp => p.onChart({ patchPanel: pp })}
+            onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />
         )}
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
           <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}

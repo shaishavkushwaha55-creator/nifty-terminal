@@ -201,7 +201,8 @@ export class DrawingSet {
   undo() { const s = this.past.pop(); if (!s) return; this.future.push(this.snap()); this.restore(s); }
   redo() { const s = this.future.pop(); if (!s) return; this.past.push(this.snap()); this.restore(s); }
 
-  add(d: Drawing) { this.checkpoint(); this.items[d.id] = d; this.version++; this.onChange([d.id], [], false); }
+  /** checkpoint=false for drawings the app makes by itself (a trade's patch): not an undo step. */
+  add(d: Drawing, checkpoint = true) { if (checkpoint) this.checkpoint(); this.items[d.id] = d; this.version++; this.onChange([d.id], [], false); }
   /** Changes one drawing. checkpoint=false while dragging (the drag start made the undo step). */
   update(id: string, patch: Partial<Drawing>, checkpoint = true) {
     const d = this.items[id]; if (!d) return;

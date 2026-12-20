@@ -12,7 +12,7 @@ const design = (held: Record<string, number> = {}): PatchMarket => ({
   prem: (c, S, g) => optionPrice({ type: c.type, spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }),
   greeks: (c, S, g) => { const x = greeks({ type: c.type, spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }); return { delta: x.delta, gamma: x.gamma, thetaDay: x.thetaPerDay, vega: x.vega, iv: x.iv }; },
   expiryFor: () => 7, expiryLabel: () => '21 Mar (W)', strikeStep: 50, lotSize: 65, freezeQty: 1800, balance: 236180, sigma: 3.3,
-  positionLots: (c: PatchContract) => held[`${c.K}${c.type}`] ?? 0, day: 375, clock: hhmm
+  positionLots: (c: PatchContract) => held[`${c.K}${c.type}`] ?? 0, positionAvg: () => null, dayLabel: () => '14 Mar', day: 375, clock: hhmm, spot: 25032.4, now: 97
 });
 const RISK = { minLoss: 20000, maxLoss: 30000, rr: 2, charges: true };
 const P1 = geoOf('short', [{ g: 15, p: 25070 }, { g: 165, p: 25020 }, { g: 165, p: 25092 }]);
@@ -52,6 +52,27 @@ describe('Long/Short patch: the approved design numbers', () => {
   });
 });
 
+describe('Long/Short patch: trades (0.13.0)', () => {
+  it('a held position uses its real average price; break-even win rate', () => {
+    const m = { ...design({ '25050PE': 41 }), positionAvg: () => 158 };
+    const r = planPatch(P1, P1data, m, RISK);
+    expect([r.pe, r.peFromPosition, r.peModel.toFixed(2)]).toEqual([158, true, '160.75']);
+    expect(r.breakEven).toBeCloseTo(Math.abs(r.slNet) / (r.tpNet + Math.abs(r.slNet)), 10);
+    const idea = planPatch(P1, P1data, design(), RISK);
+    expect(idea.peFromPosition).toBe(false);
+  });
+  it('which patch a trade is', async () => {
+    const { sideOfTrade } = await import('../src/core/patch');
+    expect([sideOfTrade('CE', true), sideOfTrade('PE', true), sideOfTrade('CE', false), sideOfTrade('PE', false)]).toEqual(['long', 'short', 'short', 'long']);
+  });
+  it('auto patch: entry at the fill, SL from the bracket NIFTY stop, else 30 pts; TP = SL × RR or the bracket target', async () => {
+    const { autoPatchPoints } = await import('../src/core/patch');
+    expect(autoPatchPoints('long', 60, 24000, [], 2)).toEqual([{ g: 60, p: 24000 }, { g: 360, p: 24060 }, { g: 360, p: 23970 }]);
+    expect(autoPatchPoints('short', 60, 24000, [24040], 2)).toEqual([{ g: 60, p: 24000 }, { g: 360, p: 23920 }, { g: 360, p: 24040 }]);
+    expect(autoPatchPoints('long', 60, 24000, [24100, 23980], 2)).toEqual([{ g: 60, p: 24000 }, { g: 360, p: 24100 }, { g: 360, p: 23980 }]);
+  });
+});
+
 describe('Long/Short patch: making and moving', () => {
   it('default contract: current expiry ATM of the entry, Long CE buy, Short PE buy', () => {
     expect(contractOf(P1, undefined, design())).toEqual({ c: { type: 'PE', K: 25050, exp: 7, side: 'buy' }, isDefault: true });
@@ -68,13 +89,62 @@ describe('Long/Short patch: making and moving', () => {
     expect(movePatchHandle('long', pts, 3, { g: 70, p: 80 })[0].g).toBe(59);            // start stays before the end
     expect(movePatchHandle('long', pts, 0, { g: 50, p: 125 })).toEqual([{ g: 0, p: 119.95 }, { g: 50, p: 120 }, { g: 50, p: 90 }]);
     expect(movePatchHandle('short', [{ g: 0, p: 100 }, { g: 60, p: 80 }, { g: 60, p: 110 }], 4, { g: 60, p: 95 })[2].p).toBe(100.05);
-    expect(movePatchHandle('long', pts, 2, { g: 500, p: 130 })[1].g).toBe(374);          // the end stays before 15:30 of the same day
-    expect(movePatchHandle('long', [{ g: 400, p: 100 }, { g: 460, p: 120 }, { g: 460, p: 90 }], 1, { g: 300, p: 125 })[0].g).toBe(375);   // the start stays on that day
+    expect(movePatchHandle('long', pts, 2, { g: 500, p: 130 })[1].g).toBe(500);          // free in time: may run into the next session
+    expect(movePatchHandle('long', [{ g: 400, p: 100 }, { g: 460, p: 120 }, { g: 460, p: 90 }], 1, { g: 300, p: 125 })[0].g).toBe(300);
+    expect(movePatchHandle('long', pts, 5, { g: -20.4, p: 95 })).toEqual([{ g: -20, p: 95 }, { g: 60, p: 120 }, { g: 60, p: 90 }]);   // entry at the start
+    expect(movePatchHandle('long', pts, 2, { g: 2000, p: 400 })[1]).toEqual({ g: 2000, p: 400 });                                    // any size
   });
   it('names and sigma', () => {
     expect(nextPid([undefined, 'P1', 'P7', 'x'])).toBe('P8');
     expect(nextPid([])).toBe('P1');
     const bars = [{ g: 0, c: 100 }, { g: 1, c: 102 }, { g: 2, c: 100 }, { g: 375, c: 500 }, { g: 376, c: 502 }];
     expect(sigmaFromBars(bars)).toBeCloseTo(Math.sqrt(16 / 3), 6);                      // the jump between sessions is left out
+  });
+});
+
+describe('Trades and patches share the paper position (0.13.0)', () => {
+  it('a fill makes a 1:RR patch, once; a pending patch is linked instead; a closed position marks its patch', async () => {
+    const { syncTradePatches } = await import('../src/core/patch');
+    const pos = { key: '7|25050|PE', type: 'PE', K: 25050, exp: 7, qty: 130, g0: 60, spotIn: 25070, niftyExits: [] as number[] };
+    const a = syncTradePatches([], [pos], 2);
+    expect(a).toEqual([{ op: 'create', side: 'short', pts: [{ g: 60, p: 25070 }, { g: 360, p: 25010 }, { g: 360, p: 25100 }],
+      patch: { pid: 'P1', contract: { type: 'PE', K: 25050, exp: 7, side: 'buy' }, lots: null, inTrade: true, pos: { key: '7|25050|PE', g0: 60 } } }]);
+    const made = { id: 'd1', kind: 'short', patch: (a[0] as any).patch };
+    expect(syncTradePatches([made], [pos], 2)).toEqual([]);                                     // again: nothing
+    expect(syncTradePatches([{ ...made, patch: { ...made.patch } }], [pos], 2)).toEqual([]);
+    const pend = { id: 'd2', kind: 'short', patch: { pid: 'P4', contract: { type: 'PE' as const, K: 25050, exp: 7, side: 'buy' as const }, lots: 3, inTrade: false, pending: true } };
+    const b = syncTradePatches([pend], [pos], 2);
+    expect(b).toEqual([{ op: 'update', id: 'd2', patch: { ...pend.patch, pending: false, closed: false, inTrade: true, pos: { key: '7|25050|PE', g0: 60 } },
+      pts: [{ g: 60, p: 25070 }, { g: 360, p: 25010 }, { g: 360, p: 25100 }] }]);                                   // no old points: a fresh 1:RR from the fill
+    const pend2 = { ...pend, pts: [{ g: 50, p: 25080 }, { g: 300, p: 25000 }, { g: 300, p: 25110 }] };
+    expect((syncTradePatches([pend2], [pos], 2)[0] as any).pts).toEqual([{ g: 60, p: 25070 }, { g: 300, p: 25000 }, { g: 300, p: 25110 }]);   // entry moves to the fill, TP/SL kept
+    const { tradableNow } = await import('../src/core/patch');
+    expect(tradableNow({ side: 'long', g0: 0, g1: 10, en: 100, tp: 120, sl: 90 }, 105)).toBeNull();
+    expect(tradableNow({ side: 'long', g0: 0, g1: 10, en: 100, tp: 120, sl: 90 }, 125)).toMatch(/past the TP/);
+    expect(tradableNow({ side: 'short', g0: 0, g1: 10, en: 100, tp: 80, sl: 110 }, 111)).toMatch(/past the SL/);
+    expect(syncTradePatches([made], [], 2)).toEqual([{ op: 'update', id: 'd1', patch: { ...made.patch, inTrade: false, closed: true } }]);
+    expect(syncTradePatches([{ ...made, patch: { ...made.patch, closed: true, inTrade: false } }], [], 2)).toEqual([]);
+    expect(syncTradePatches([], [{ ...pos, type: 'FUT', K: undefined, exp: undefined }], 2)).toEqual([]);           // futures: entry line only
+  });
+});
+
+describe('RR in ₹ (0.13.0)', () => {
+  it('the TP for a 1:2 ₹ RR is further than 1:2 in points for an option buyer', async () => {
+    const { tpForRupeeRR } = await import('../src/core/patch');
+    const m = design();
+    const tp = tpForRupeeRR(P3, P3data, m, RISK)!;
+    const r = planPatch({ ...P3, tp }, P3data, m, RISK);
+    expect(r.rr).toBeGreaterThanOrEqual(2);
+    expect(r.rr).toBeLessThan(2.01);
+    expect(tp - P3.en).toBeGreaterThan(2 * (P3.en - P3.sl));                                     // more than 60 points
+    expect(tpForRupeeRR(P3, P3data, m, { ...RISK, rr: 50 })).toBeNull();                           // not reachable
+  });
+  it('a trade patch uses the ₹ RR target unless the bracket has a target', async () => {
+    const { syncTradePatches } = await import('../src/core/patch');
+    const pos = { key: 'k', type: 'CE', K: 25000, exp: 7, qty: 65, g0: 180, spotIn: 24990, niftyExits: [24960] };
+    const a = syncTradePatches([], [pos], 2, 375, () => 25077.5) as any[];
+    expect(a[0].pts.map((q: any) => q.p)).toEqual([24990, 25077.5, 24960]);
+    const b = syncTradePatches([], [{ ...pos, niftyExits: [24960, 25100] }], 2, 375, () => 25077.5) as any[];
+    expect(b[0].pts[1].p).toBe(25100);
   });
 });

@@ -3,14 +3,22 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
 import { f2, inr, sgn } from './format';
+import { suggestLots } from '../core/calc/lots';
+import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 
-export interface TicketPreset { kind: 'CE' | 'PE'; strike: number; nonce: number }
+export interface TicketPreset {
+  kind: 'CE' | 'PE'; strike: number; nonce: number;
+  /** From a patch ("Trade this patch", 0.13.0): expiry, side, lots and a NIFTY-level target and stop. */
+  exp?: number; side?: 1 | -1; lots?: number; niftyTarget?: number; niftyStop?: number; from?: string; patchEnd?: number;
+}
 type Kind = 'CE' | 'PE' | 'FUT';
 type OType = 'MKT' | 'LMT' | 'SL';
 
 interface Props {
   src: SimSource; tickKey: number; canTrade: boolean; chargesInPnl: boolean;
   onCharges: (on: boolean) => void; preset: TicketPreset | null;
+  /** Risk range for the lots suggestion (0.13.0). */
+  risk: RiskPrefs;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -18,7 +26,7 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk }: Props) {
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
   const [kind, setKind] = useState<Kind>('CE');
@@ -33,6 +41,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const [tgt, setTgt] = useState('');
   const [stop, setStop] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [patchEnd, setPatchEnd] = useState<number | null>(null);       // the patch's end, when the ticket came from a patch
 
   // an expiry that has passed drops out of the list: fall back to the nearest one
   const expOk = expiries.some(e => e.d === exp);
@@ -40,7 +49,14 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   // a click on the option chain fills the ticket
   useEffect(() => {
     if (!preset) return;
-    setKind(preset.kind); setStrike(preset.strike); setExp(expiries[0]?.d ?? exp); setSide(1); setMsg(null);
+    setKind(preset.kind); setStrike(preset.strike); setExp(preset.exp ?? expiries[0]?.d ?? exp); setSide(preset.side ?? 1); setMsg(null);
+    if (preset.lots) setLots(String(preset.lots));
+    setPatchEnd(preset.patchEnd ?? null);
+    if (preset.niftyTarget != null || preset.niftyStop != null) {
+      setOtype('MKT'); setBracket(true); setBmode('nifty');
+      setTgt(preset.niftyTarget != null ? String(preset.niftyTarget) : ''); setStop(preset.niftyStop != null ? String(preset.niftyStop) : '');
+      setMsg({ ok: true, text: `Filled from patch ${preset.from ?? ''}: check the order and place it. The fill links to that patch.` });
+    }
   }, [preset?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const strikes = useMemo(() => (kind === 'FUT' ? [] : src.strikes(expOk ? exp : expiries[0]?.d ?? 0, 12)), [kind, exp, expOk, src, Math.round(src.getOptionChain(0).atm / 50)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -69,6 +85,24 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     }
     return null;
   };
+
+  // Lots by risk (0.13.0): the most lots whose loss at the stop stays within your maximum, and within your balance.
+  // Premium stop: exact (entry − stop) × lot size. NIFTY stop: the option model reprices the contract at that NIFTY level by 15:15.
+  const riskLots = useMemo(() => {
+    if (kind === 'FUT' || !bracket) return null;
+    const s = num(stop); if (!(s > 0)) return null;
+    const e = Number.isFinite(entryRef) ? entryRef : q.ask;
+    if (bmode === 'premium') {
+      if (side < 0 || !(s < e)) return null;
+      const r = suggestLots({ entryPrem: e, slPrem: s, lotSize: src.lotSize, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: src.getBalance().available, freezeQty: 1800 });
+      return { lots: r.lots, risk: r.risk, inRange: r.inRange, by: r.bind, note: 'at the stop premium' };
+    }
+    const m = src.patchMarket(), g = src.mk.S.cursor as number, ps = sideOfTrade(kind, side > 0), dir = ps === 'long' ? 1 : -1;
+    if ((s - spot) * dir >= 0) return null;
+    const t = num(tgt), end = patchEnd != null && patchEnd > g ? patchEnd : newPatchPoints(ps, { g, p: spot }, risk.rr, m.day)[1].g;
+    const r = planPatch({ side: ps, g0: g, g1: end, en: spot, tp: t > 0 ? t : spot + dir * Math.abs(spot - s) * risk.rr, sl: s }, { pid: '', contract: { type: kind, K: strike, exp, side: side > 0 ? 'buy' : 'sell' }, lots: null, inTrade: false }, m, risk);
+    return { lots: r.lot.lots, risk: r.lot.risk, inRange: r.lot.inRange, by: r.lot.bind, note: `if NIFTY reaches ${f2(s)} by ${m.clock(end)}` };
+  }, [kind, bracket, bmode, stop, tgt, side, strike, exp, tickKey, risk, patchEnd]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const place = () => {
     const bad = check(); if (bad) { setMsg({ ok: false, text: bad }); return; }
@@ -131,6 +165,12 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
               <label>Stop<input inputMode="decimal" value={stop} onChange={e => setStop(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : 'premium'} /></label>
             </div>
           </>)}
+          {riskLots && (
+            <p className={'note tight risk-lots' + (riskLots.inRange ? '' : ' warn-t')}>
+              By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}
+              {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
+            </p>
+          )}
           <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : ''}Available {inr(bal)}</p>
           <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} onClick={place}>{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>

@@ -26,7 +26,11 @@ export interface PatchView {
   pid: string; inTrade: boolean; warn: boolean; isDefault: boolean;
   tpL1: string; tpL2: string; tpPos: boolean; slL1: string; slL2: string; slPos: boolean; chip: string; chipMode: string;
   tpAvgG: number | null; slAvgG: number | null; ruler: string;
+  /** an open paper position belongs to this patch: its entry line is drawn by the position, not by the patch */
+  linked: boolean; closed: boolean;
 }
+/** An open paper position on the NIFTY chart (0.13.0): a thin line at the NIFTY level where it was entered, with live P&L. */
+export interface PositionLine { g0: number | null; p: number; text: string; pnl: number; pnlText: string }
 export const TP_COL = '#089981', SL_COL = '#f23645';
 export interface ChartCallbacks {
   overlays?: () => Overlay[];
@@ -37,6 +41,9 @@ export interface ChartCallbacks {
   onDrawingSelect?: (ids: string[]) => void;
   onToolDone?: () => void;
   onTextRequest?: (req: { anchor: Anchor } | { id: string }) => void;
+  /** Open positions to mark on the chart, and seconds since 09:15 for the candle countdown (null = closed or history). */
+  positionLines?: () => PositionLine[];
+  sessionSeconds?: () => number | null;
 }
 /** end = index of the bar at the right edge (fractional; past the last bar = empty space).
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
@@ -230,6 +237,8 @@ export class Chart {
       ctx.globalAlpha = 1; ctx.fillStyle = C.text; ctx.font = '11px Manrope, Inter, sans-serif'; ctx.textAlign = 'right'; ctx.fillText('Hidden stop orders (X-ray)', pw - 4, G.bot - 6); ctx.textAlign = 'left';
     }
     this.drawDrawings();
+    const posLines = this.cb.positionLines ? this.cb.positionLines() : [];
+    for (const l of posLines) this.drawPositionLine(l);
     const ov = this.cb.overlays ? this.cb.overlays() : [];
     ov.forEach(o => this.hline(o.p, o.color || C.you, o.dash || [], o.label));
     const lastP = feed.spot(), lb = B[NB - 1], lastCol = lb && lb.c >= lb.o ? C.up : C.dn;
@@ -252,7 +261,13 @@ export class Chart {
       const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] ? d.pts.map(q => q.p) : [];
       for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p));
     }
-    if (lastP >= G.ymin && lastP <= G.ymax) this.axisTag(lastP, lastCol, this.fmtP(lastP));
+    for (const l of posLines) if (l.p >= G.ymin && l.p <= G.ymax) this.axisTag(l.p, C.you, this.fmtP(l.p));
+    if (lastP >= G.ymin && lastP <= G.ymax) {
+      this.axisTag(lastP, lastCol, this.fmtP(lastP));
+      const cd = this.countdown();                                   // time left in the forming candle, like TradingView
+      if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
+        ctx.fillStyle = '#fff'; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(cd, G.pw + 5, y); }
+    }
     if (st.cross && st.cross.x < pw && st.cross.y < ph) {
       const x = st.cross.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
       let y = st.cross.y;
@@ -268,6 +283,31 @@ export class Chart {
       }
     }
     this.legend();
+  }
+  /** Time left in the forming candle of this timeframe (sim clock; candles start at 09:15). Intraday and D only. */
+  private countdown(): string | null {
+    const sec = this.cb.sessionSeconds?.(); if (sec == null) return null;
+    const tf = this.st.tf, n = tf === 'D' ? 375 : typeof tf === 'number' ? tf : 0; if (!n) return null;
+    const m = Math.floor(sec / 60), start = Math.floor(m / n) * n, end = Math.min(start + n, 375);
+    const left = Math.max(0, end * 60 - sec), h = Math.floor(left / 3600), mm = Math.floor(left % 3600 / 60), ss = left % 60;
+    const two = (x: number) => String(Math.floor(x)).padStart(2, '0');
+    return h ? `${h}:${two(mm)}:${two(ss)}` : `${two(mm)}:${two(ss)}`;
+  }
+  private drawPositionLine(l: PositionLine) {
+    const { ctx, G, C } = this;
+    if (l.p < G.ymin || l.p > G.ymax) return;
+    const y = Math.round(this.yOfP(l.p)) + 0.5, x0 = l.g0 == null ? 0 : Math.max(0, this.px({ g: l.g0, p: l.p }).x);
+    if (x0 >= G.pw) return;
+    ctx.save(); ctx.strokeStyle = C.you; ctx.lineWidth = 1; ctx.globalAlpha = 0.9; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(G.pw, y); ctx.stroke();
+    if (l.g0 != null && x0 > 0) { ctx.fillStyle = C.you; ctx.beginPath(); ctx.arc(x0, y, 2.5, 0, Math.PI * 2); ctx.fill(); }
+    ctx.globalAlpha = 1; ctx.font = '600 10.5px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle';
+    const w1 = ctx.measureText(l.text).width, w2 = ctx.measureText(l.pnlText).width, w = w1 + w2 + 22, x = Math.max(4, G.pw - w - 8);   // at the right edge, left of the axis
+    ctx.fillStyle = C.bg; ctx.globalAlpha = 0.9; ctx.fillRect(x, y - 9, w, 18); ctx.globalAlpha = 1;
+    ctx.strokeStyle = C.you; ctx.strokeRect(x + 0.5, y - 8.5, w - 1, 17);
+    ctx.fillStyle = C.ink; ctx.fillText(l.text, x + 6, y);
+    ctx.fillStyle = l.pnl > 0 ? TP_COL : l.pnl < 0 ? SL_COL : C.text; ctx.fillText(l.pnlText, x + 16 + w1, y);
+    ctx.restore();
   }
   private axisTag(p: number, col: string, txt: string, cross?: boolean) {
     const { ctx, G } = this, y = this.yOfP(p);
@@ -425,15 +465,18 @@ export class Chart {
       if (sel) { ctx.globalAlpha = 0.85; ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); }
     };
     zone(b.yT, TP_COL); zone(b.yS, SL_COL);
+    this.patchGlow(d, b, sel || inTrade ? 1 : 0.7);
     ctx.globalAlpha = a;
     if (!inTrade && !sel) { ctx.strokeStyle = C.axis; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(b.x0 + 0.5, b.top + 0.5, w - 1, b.bot - b.top - 1); ctx.setLineDash([]); }
-    ctx.strokeStyle = sel ? C.ink : C.axis; ctx.lineWidth = sel ? 1.5 : 1;                              // entry line
-    ctx.beginPath(); ctx.moveTo(b.x0, b.yE); ctx.lineTo(b.x1, b.yE); ctx.stroke();
+    if (!v?.linked) {                                                                              // entry line (a position draws its own)
+      ctx.strokeStyle = sel ? C.ink : C.axis; ctx.lineWidth = sel ? 1.5 : 1;
+      ctx.beginPath(); ctx.moveTo(b.x0, b.yE); ctx.lineTo(b.x1, b.yE); ctx.stroke();
+    }
     ctx.globalAlpha = 1;
     if (!v) return;
     ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
     if (!sel) {                                                                                       // small tag under the patch
-      const t = v.pid + (v.warn ? ' ⚠' : '') + (v.inTrade ? '' : ' idea'), tw = ctx.measureText(t).width + 10;
+      const t = v.pid + (v.warn ? ' ⚠' : '') + (v.closed ? ' closed' : v.inTrade ? '' : ' idea'), tw = ctx.measureText(t).width + 10;
       ctx.fillStyle = C.bg; ctx.globalAlpha = 0.9; ctx.fillRect(b.x0, b.bot + 4, tw, 16); ctx.globalAlpha = 1;
       ctx.strokeStyle = v.warn ? '#ffb020' : C.lbl; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, b.bot + 4.5, tw - 1, 15);
       ctx.fillStyle = C.text; ctx.fillText(t, b.x0 + 5, b.bot + 12); return;
@@ -464,6 +507,38 @@ export class Chart {
     ctx.fillStyle = C.ink; ctx.fillText(mode, mx, cy);
     ctx.font = '600 10.5px "JetBrains Mono", Consolas, monospace'; ctx.fillStyle = C.axis;            // the time ruler
     ctx.fillText(v.ruler, b.x0, b.bot + 13);
+  }
+  /** Candles inside a patch light up where they enter it (0.13.0): the part of a candle inside the TP or SL zone glows,
+   *  brighter the deeper it went; touching the entry, TP or SL line gives a short soft highlight in its own colour.
+   *  Drawn from the bars on every frame, so it follows the forming candle. Only candles in the patch's time span. */
+  private patchGlow(d: Drawing, b: { x0: number; x1: number; yE: number; yT: number; yS: number }, k: number) {
+    const { ctx, B, NB, G, C } = this, sp = this.span();
+    const E = d.pts[0].p, T = d.pts[1].p, S = d.pts[2].p, up = T > E;
+    const iA = Math.max(0, Math.floor(indexOfG(B, NB, d.pts[0].g, sp)), Math.floor(this.iOfX(0))), iB = Math.min(NB - 1, Math.ceil(indexOfG(B, NB, d.pts[1].g, sp)) - 1, Math.ceil(this.iOfX(G.pw)));
+    if (iB < iA) return;
+    const w = Math.max(3, this.view.bw);                                               // the whole bar slot, so the light shows beside the candle
+    const dark = parseInt(C.bg.slice(1, 3), 16) < 128;
+    const touch = (x: number, y: number, col: string) => {
+      ctx.save(); ctx.globalAlpha = 0.95 * k; ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.shadowColor = col; ctx.shadowBlur = 8; ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(x - w / 2 - 1, y); ctx.lineTo(x + w / 2 + 1, y); ctx.stroke(); ctx.restore();
+    };
+    for (let i = iA; i <= iB; i++) {
+      const bar = B[i], x = this.xOfI(i); if (!bar) continue;
+      for (const [L, col] of [[T, TP_COL], [S, SL_COL]] as [number, string][]) {
+        const reach = L > E ? Math.min(bar.h, L) - E : E - Math.max(bar.l, L);            // how far this candle pushed into the zone
+        if (reach <= 0) continue;
+        const depth = Math.min(1, reach / Math.max(0.01, Math.abs(L - E)));
+        const yA = this.yOfP(E), yB = this.yOfP(L > E ? E + reach : E - reach);
+        const g = ctx.createLinearGradient(0, yA, 0, yB);                                 // light from the entry towards the deepest point
+        g.addColorStop(0, col + '00'); g.addColorStop(1, col);
+        ctx.save(); ctx.globalCompositeOperation = dark ? 'screen' : 'source-over'; ctx.globalAlpha = (0.10 + 0.40 * depth) * k; ctx.fillStyle = g;
+        ctx.fillRect(x - w / 2, Math.min(yA, yB), w, Math.max(1, Math.abs(yB - yA))); ctx.restore();
+      }
+      if (bar.l <= E && bar.h >= E) touch(x, b.yE, C.ink);                             // entry touched
+      if (up ? bar.h >= T : bar.l <= T) touch(x, b.yT, TP_COL);                       // TP reached
+      if (up ? bar.l <= S : bar.h >= S) touch(x, b.yS, SL_COL);                       // SL reached
+    }
+    ctx.globalAlpha = 1;
   }
   /** Fib levels on screen: the level, its price and y, lowest value first. */
   private fibLines(d: Drawing): { l: Level; p: number; y: number }[] {
@@ -596,7 +671,7 @@ export class Chart {
     if (d.kind === 'hline') return [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }];
     if (d.kind === 'vline') return [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }];
     if (d.kind === 'rect' || d.kind === 'gann') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
-    if (isPatch(d.kind)) { const q = this.patchBox(d), xs = P[0].x, xe = P[1].x; return [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }]; }
+    if (isPatch(d.kind)) { const q = this.patchBox(d), xs = P[0].x, xe = P[1].x; return [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }, { x: xs, y: q.yE }]; }
     return P;
   }
   /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */

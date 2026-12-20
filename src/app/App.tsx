@@ -24,7 +24,9 @@ import { worldKey } from '../core/journal';
 import { useDrawings } from './useDrawings';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
-import { DEFAULT_STYLE, type DrawStyle, type ToolKind } from '../chart/drawings';
+import { DEFAULT_STYLE, newId, type DrawStyle, type ToolKind } from '../chart/drawings';
+import { syncTradePatches, tpForRupeeRR, type OpenOption, type PatchContract, type PatchItem } from '../core/patch';
+import type { TicketPreset } from './TradePanel';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
 function useMediaQuery(q: string) {
@@ -170,7 +172,26 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
-  const { ds, version: dsVersion } = useDrawings(store, wk);
+  const { ds, version: dsVersion, ready: dsReady } = useDrawings(store, wk);
+  // Trades and patches share one truth, the paper position (0.13.0): a fill makes or links its patch, a close marks it.
+  // Only the device that runs the market does this, and only after the drawings are loaded (so nothing is made twice).
+  const patchVer = useRef(-1);
+  const [paperKey, setPaperKey] = useState(0);
+  useEffect(() => {
+    if (!holding || !dsReady) return;
+    const ver = src.mk.A.ver as number; if (ver === patchVer.current) return; patchVer.current = ver;
+    const opens: OpenOption[] = src.positionsDetailed().map(x => ({ key: x.key, type: x.type, K: x.K, exp: x.exp, qty: x.qty, g0: x.g0, spotIn: x.spotIn, niftyExits: x.niftyExits }));
+    const items: PatchItem[] = ds.list().filter(d => d.patch).map(d => ({ id: d.id, kind: d.kind, patch: d.patch, pts: d.pts }));
+    const m = src.patchMarket(), risk = { minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl };
+    const solve = (side: 'long' | 'short', p: { g: number; p: number }[], c: PatchContract) =>
+      tpForRupeeRR({ side, g0: p[0].g, g1: p[1].g, en: p[0].p, tp: p[1].p, sl: p[2].p }, { pid: '', contract: c, lots: null, inTrade: true }, m, risk);
+    for (const a of syncTradePatches(items, opens, settings.risk.rr, m.day, solve)) {
+      if (a.op === 'update') ds.update(a.id, a.pts ? { patch: a.patch, pts: a.pts } : { patch: a.patch }, false);
+      else { const now = new Date().toISOString();
+        ds.add({ id: newId(), kind: a.side, pts: a.pts, style: { ...DEFAULT_STYLE }, patch: a.patch, folder: null, hidden: false, locked: false, tfs: null, tf0: settings.chart.tf, created: now, updated: now }, false); }
+    }
+  }, [tickKey, paperKey, holding, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [ticketReq, setTicketReq] = useState<TicketPreset | null>(null);
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
@@ -245,6 +266,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const paperTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     src.onPaper = () => {
+      setPaperKey(k => k + 1);                                  // a fill: patches follow the position (0.13.0)
       void persistWorld();
       if (sync && !paperTimer.current) paperTimer.current = setTimeout(() => { paperTimer.current = null; void persistWorld().then(() => sync.flush()); }, 1500);
     };
@@ -385,6 +407,11 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
           ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
           presets={presets} onPresets={savePresets} picked={picked}
+          onTradePatch={(d, r) => {
+            if (d.patch) ds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
+            setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
+            if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true });
+          }}
           risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }}
           onRisk={r => update({ ...settings, risk: { ...settings.risk, ...(r.minLoss != null ? { minLoss: r.minLoss } : {}), ...(r.maxLoss != null ? { maxLoss: r.maxLoss } : {}), ...(r.rr != null ? { rr: r.rr } : {}), ...(r.charges != null ? { chargesInPnl: r.charges } : {}) } })} />
         {narrow
@@ -394,7 +421,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
-          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} />}
+          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
+          risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }} />}
       </main>
       <footer className="statusbar">
         <span className="pill sim">SIM</span>

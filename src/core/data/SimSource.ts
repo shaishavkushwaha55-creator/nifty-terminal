@@ -63,6 +63,13 @@ export class SimSource implements DataSource {
     return tick;
   }
 
+  /** Seconds since 09:15 of the live session (for the candle countdown); null when the market is closed or the chart shows history. */
+  sessionSeconds(): number | null {
+    if (!this.mk.isLive() || this.atClose) return null;
+    const n = this.mk.now(), inMin = this.mk.eng.step % this.stepsPerTick, secs = (inMin === 0 ? this.stepsPerTick : inMin) * (60 / this.stepsPerTick);
+    return n.m * 60 + secs;
+  }
+
   advance(steps = this.stepsPerTick) {
     this.mk.liveSteps(steps);
     this.mk.expiries();   // also extends the trading calendar ahead of the sim (it was only built ~120 days ahead)
@@ -247,8 +254,12 @@ export class SimSource implements DataSource {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
       const p = A.pos[k], q = this.mk.quote(p.inst);
+      const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
       return { key: k, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
-        pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string };
+        pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
+        /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
+        K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
+        spotIn: (p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits };
     });
   }
   closedTrades(): ClosedTrade[] { return this.mk.A.closed as ClosedTrade[]; }
@@ -280,6 +291,9 @@ export class SimSource implements DataSource {
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
       strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
+      positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
+      dayLabel: g => mk.dlabel(Math.floor(g / DAY)) as string,
+      spot: mk.spot() as number, now: mk.S.cursor as number,
       day: DAY, clock: g => { const t = 555 + Math.round(((g % DAY) + DAY) % DAY); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); }
     };
   }

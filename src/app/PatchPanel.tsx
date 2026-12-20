@@ -1,8 +1,8 @@
 // Long/Short patch panel (R5, app 0.12.0): everything about one patch, as in the approved design
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
-import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, RR_CHOICES, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
 
 interface Props {
   d: Drawing; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void;
@@ -10,39 +10,77 @@ interface Props {
   onClose: () => void; onDelete: () => void;
   /** Which side of the chart the panel sits on (away from the patch). */
   side: 'left' | 'right';
+  /** Width (px) and minimized, kept in settings so the panel opens the same way next time. */
+  prefs: { w?: number; min?: boolean }; onPrefs: (p: { w?: number; min?: boolean }) => void;
+  /** Fill the paper order ticket from this patch (contract, lots, NIFTY target and stop). */
+  onTrade: () => void;
 }
 
-export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, side }: Props) {
+export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, side, prefs, onPrefs, onTrade }: Props) {
   const kind = d.kind as 'long' | 'short', geo = geoOf(kind, d.pts), data = d.patch as PatchData;
   const r = useMemo(() => planPatch(geo, data, m, risk), [d, m, risk]); // eslint-disable-line react-hooks/exhaustive-deps
   const locked = isLocked(d, ds.folders), short = kind === 'short';
   const setData = (p: Partial<PatchData>) => ds.update(d.id, { patch: { ...data, ...p } });
   const setContract = (c: Partial<PatchContract>) => setData({ contract: { ...r.c, ...c } });
-  const clock = m.clock, L = (v: number) => Math.round(v).toLocaleString('en-IN');
-  const scale = risk.maxLoss * 1.25, pc = (v: number) => `${Math.max(0, Math.min(100, v / scale * 100)).toFixed(1)}%`;
-  const day0 = m.day - (geo.g0 % m.day), tl = (min: number) => `${Math.max(0, Math.min(100, min / day0 * 100)).toFixed(1)}%`;
-  const at = (late: boolean, t: number) => (late ? clock(geo.g1) : clock(geo.g0 + t));
-  const avgClock = (t: number) => (geo.g0 % m.day + t >= m.day ? 'after 15:30' : clock(geo.g0 + t));
+  const when = (g: number) => whenText(m, g, geo.g0), L = (v: number) => Math.round(v).toLocaleString('en-IN');
+  const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked;
+  const box = useRef<HTMLElement>(null);
+  // drag the inner edge to resize; the width is saved
+  const startResize = (e: React.PointerEvent) => {
+    const el = box.current; if (!el) return; e.preventDefault();
+    const x0 = e.clientX, w0 = el.getBoundingClientRect().width, max = Math.max(320, (el.parentElement?.getBoundingClientRect().width ?? 900) - 60);
+    let w = w0;
+    const move = (ev: PointerEvent) => { w = Math.round(Math.min(max, Math.max(300, side === 'right' ? w0 - (ev.clientX - x0) : w0 + (ev.clientX - x0)))); el.style.width = w + 'px'; };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); onPrefs({ ...prefs, w }); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
   const strikeList = useMemo(() => { const s = strikes(r.c.exp); return s.includes(r.c.K) ? s : [...s, r.c.K].sort((a, b) => a - b); }, [r.c.exp, r.c.K]); // eslint-disable-line react-hooks/exhaustive-deps
+  const scale = risk.maxLoss * 1.25, pc = (v: number) => `${Math.max(0, Math.min(100, v / scale * 100)).toFixed(1)}%`;
+  const day0 = m.day - (geo.g0 % m.day), span = Math.max(day0, r.dur), tl = (min: number) => `${Math.max(0, Math.min(100, min / span * 100)).toFixed(1)}%`;
+  const at = (late: boolean, t: number) => (late ? when(geo.g1) : when(geo.g0 + t));
+  const avgClock = (t: number) => when(geo.g0 + t);
+  const style = prefs.w ? { width: prefs.w } : undefined;
+  if (prefs.min) return (
+    <section ref={box} className={'patch-panel min ' + side} role="dialog" aria-label={`Patch ${data.pid}, minimized`}>
+      <div className="pp-head">
+        <span className="pp-id">{data.pid}</span>
+        <span className={'pp-side ' + (short ? 'dn' : 'up')}>{short ? 'SHORT ↓' : 'LONG ↑'}</span>
+        <span className="mono small">{contractText(r.c)} ×{r.lots}</span>
+        <span className="mono small up">TP {signedRupees(r.tpNet)}</span>
+        <span className="mono small dn">SL {signedRupees(r.slNet)}</span>
+        <span className={'mono small' + (r.rrOk ? '' : ' warn-t')}>RR {Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}{r.rrOk ? '' : ' ⚠'}</span>
+        {inTrade && <span className="pp-mode position">IN</span>}
+        <button className="pp-x pp-right" aria-label="Expand the patch details" title="Expand" onClick={() => onPrefs({ ...prefs, min: false })}>▢</button>
+        <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
+      </div>
+    </section>
+  );
   const custom = !RR_CHOICES.includes(risk.rr);
   return (
-    <section className={'patch-panel ' + side} role="dialog" aria-label={`Patch ${data.pid}`}>
+    <section ref={box} className={'patch-panel ' + side} style={style} role="dialog" aria-label={`Patch ${data.pid}`}>
+      <div className={'pp-resize ' + side} onPointerDown={startResize} title="Drag to resize" aria-hidden="true" />
       <div className="pp-head">
         <span className="pp-id">{data.pid}</span>
         <span className={'pp-side ' + (short ? 'dn' : 'up')}>{short ? 'SHORT ↓' : 'LONG ↑'}</span>
         <span className="mono pp-contract">{contractText(r.c)}</span>
-        <button className={'pp-in' + (data.inTrade ? ' on' : '')} aria-pressed={data.inTrade} disabled={locked} onClick={() => setData({ inTrade: !data.inTrade })}
-          title="IN trade: you have taken this trade (here or in the Zerodha app). Idea: only a plan.">IN trade<span className="pp-knob"><i /></span></button>
+        <button className={'pp-in' + (inTrade ? ' on' : '')} aria-pressed={inTrade} disabled={locked || linked} onClick={() => setData({ inTrade: !data.inTrade })}
+          title={linked ? 'IN while your paper position in this contract is open' : 'IN trade: you have taken this trade (here or in the Zerodha app). Idea: only a plan.'}>IN trade<span className="pp-knob"><i /></span></button>
+        <button className="sbt" aria-pressed={d.hidden} onClick={() => ds.update(d.id, { hidden: !d.hidden })} title="Hide only the drawing; the trade, its numbers and monitoring stay">{d.hidden ? 'Show' : 'Hide'}</button>
         <button className="sbt" aria-pressed={d.locked} onClick={() => ds.update(d.id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
-        <button className="sbt danger" disabled={locked} onClick={onDelete}>Delete</button>
+        <button className="sbt danger" disabled={locked || linked} title={linked ? 'Close the position first; the patch is its plan' : undefined} onClick={onDelete}>Delete</button>
+        <button className="pp-x" aria-label="Minimize the patch details" title="Minimize" onClick={() => onPrefs({ ...prefs, min: true })}>–</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
-      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {clock(geo.g0)} → {clock(geo.g1)} · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}{r.isDefault ? ' · default contract' : ''}</div>
+      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)} · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}{r.isDefault ? ' · default contract' : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
+      {!linked && !data.closed && (() => { const why = tradableNow(geo, m.spot), far = Math.abs(m.spot - geo.en); return (
+        <div className="pp-row"><button className="btn small primary" disabled={locked || !!why} title={why ?? 'Fills the paper order ticket with this contract, these lots and a NIFTY-level target and stop. You check it and place it.'} onClick={onTrade}>Trade this patch</button>
+          <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c)}, NIFTY target ${pts(geo.tp)}, stop ${pts(geo.sl)}.${far >= 1 ? ` NIFTY is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>
+      ); })()}
 
       <div className="pp-grid">
         <div className="pp-col">
           <div className="pp-3">
-            <div className="pp-card"><b>ENTRY</b><span className="mono big">{pts(geo.en)}</span><small className="mono">prem ₹{r.pe.toFixed(2)}</small></div>
+            <div className="pp-card"><b>ENTRY</b><span className="mono big">{pts(geo.en)}</span><small className="mono" title={r.peFromPosition ? `Your average fill. Model at this level: ₹${r.peModel.toFixed(2)}` : 'Model premium at this NIFTY level and time'}>prem ₹{r.pe.toFixed(2)}{r.peFromPosition ? ' avg' : ''}</small></div>
             <div className="pp-card tp"><b>TP</b><span className="mono big">{pts(geo.tp)}</span><small className="mono">{pts(r.a)} pts</small></div>
             <div className="pp-card sl"><b>SL</b><span className="mono big">{pts(geo.sl)}</span><small className="mono">{pts(r.b)} pts</small></div>
           </div>
@@ -63,7 +101,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
                 <div className={'pp-lim' + (r.lot.bind === 'paise' ? ' on' : '')}>Balance limit <b className="mono">{r.lot.nFund ?? '–'}</b> lots</div>
               </div>
             )}
-            <div className="pp-row small"><span className="muted">Loss at SL by {clock(geo.g1)} (no charges)</span><b className="mono dn pp-right">−{rupees(r.grossRisk)}</b></div>
+            <div className="pp-row small"><span className="muted">Loss at SL by {when(geo.g1)} (no charges)</span><b className="mono dn pp-right">−{rupees(r.grossRisk)}</b></div>
             <div className="pp-band" aria-hidden="true"><i style={{ left: pc(risk.minLoss), width: `calc(${pc(risk.maxLoss)} - ${pc(risk.minLoss)})` }} /><s style={{ left: pc(r.grossRisk) }} className={r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? 'ok' : 'warn'} /></div>
             <div className="pp-row tiny muted"><span>₹0</span><span>{rupees(risk.minLoss)}–{L(risk.maxLoss)} {r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? '✓' : r.grossRisk < risk.minLoss ? 'below the range' : 'above the range'}</span><span>{rupees(scale)}</span></div>
             {r.mode === 'AUTO' && !r.lot.inRange && (
@@ -112,15 +150,16 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
               <s className="tp" style={{ left: tl(r.h.tTP) }} />
               <s className="sl" style={{ left: tl(r.h.tSL) }} />
             </div>
-            <div className="pp-row tiny muted"><span>{clock(geo.g0)}</span><span>{clock(geo.g1)} patch end</span><span>15:30</span></div>
+            <div className="pp-row tiny muted"><span>{when(geo.g0)}</span><span>{when(geo.g1)} patch end</span>{r.dur < day0 && <span>15:30</span>}</div>
             <div className="pp-2 small">
               <div><span className="muted">TP average time</span><div className="mono up">{minutesText(r.h.tTP)} → {avgClock(r.h.tTP)}</div></div>
               <div><span className="muted">SL average time</span><div className="mono dn">{minutesText(r.h.tSL)} → {avgClock(r.h.tSL)}</div></div>
             </div>
             <p className={'pp-warn ' + (r.tpLate ? '' : 'ok')}>{r.tpLate
-              ? `The average time to TP is ${minutesText(r.h.tTP - r.dur)} longer than the patch. TP may well not come by the patch end, so the TP ₹ is counted at the patch end (${clock(geo.g1)}).`
+              ? `The average time to TP is ${minutesText(r.h.tTP - r.dur)} longer than the patch. TP may well not come by the patch end, so the TP ₹ is counted at the patch end (${when(geo.g1)}).`
               : 'Both average times are inside the patch.'}</p>
-            <p className="small">Chance TP or SL is hit inside the patch: <b className="mono">{Math.round(r.pIn * 100)}%</b> · TP first <b className="mono">{Math.round(r.pTP * 100)}%</b></p>
+            {r.breakEven != null && <p className="small">Break-even win rate at these ₹: <b className="mono">{Math.round(r.breakEven * 100)}%</b> <span className="muted">(after theta{risk.charges ? ' and charges' : ''}). Your setup has to win more often than this.</span></p>}
+            <p className="tiny muted">Random-walk baseline, not a forecast (no edge): TP first {Math.round(r.pTP * 100)}% · TP or SL inside the patch {Math.round(r.pIn * 100)}%. The times assume NIFTY moves without direction at σ {m.sigma.toFixed(1)} pts a minute; real days trend, reverse and are faster near the open and close.</p>
           </div>
 
           <div className="pp-box">
