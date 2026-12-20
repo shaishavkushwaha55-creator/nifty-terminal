@@ -7,7 +7,8 @@ import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
-import { geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
+import { MiniMonitor } from './MiniMonitor';
+import { barsBetween, contractText, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
 import { roundTripCharges } from '../core/calc/charges';
 import type { Drawing } from '../chart/drawings';
 import type { PatchView } from '../chart/Chart';
@@ -38,7 +39,6 @@ interface Props {
 /** Favourites until the user picks their own: the most used tools and the zone templates. */
 const DEFAULT_FAVS = [favTool('trend'), favTool('hline'), favTool('rect'), favPreset('p-fvg'), favPreset('p-ob'), favPreset('p-liq')];
 export const magnetModeOf = (c: SettingsV2['chart']): MagnetMode => c.magnetMode ?? (c.magnet ? 'strong' : 'off');
-const NEXT_MAGNET: Record<MagnetMode, MagnetMode> = { off: 'weak', weak: 'strong', strong: 'off' };
 
 export function ChartPanel(p: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -47,6 +47,26 @@ export function ChartPanel(p: Props) {
   // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
   const mkt = useMemo<PatchMarket>(() => p.src.patchMarket(), [p.src, p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const mktRef = useRef(mkt); mktRef.current = mkt;
+  // the mini monitor: every IN patch (or one on an open position) with live ₹ and where NIFTY is between SL and TP
+  const monitorRows = useMemo<MonitorRow[]>(() => {
+    const m = mkt, positions = p.src.positionsDetailed(), m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number };
+    const out: MonitorRow[] = [];
+    for (const d of p.ds.list()) {
+      if (!d.patch || d.patch.closed) continue;
+      const geo = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch(geo, d.patch, m, p.risk), linked = r.mode === 'POSITION';
+      if (!d.patch.inTrade && !linked) continue;
+      const pr = patchProgress(geo, barsBetween(m1.bars, m1.n, geo.g0, Math.min(geo.g1, m.now + 1)), linked, m.now < geo.g1 ? m.spot : null);
+      let pnl: number | null = null;
+      if (linked) {
+        const ps = positions.find(x => x.K === r.c.K && x.type === r.c.type && x.exp === r.c.exp && (x.qty > 0) === (r.c.side === 'buy'));
+        if (ps) pnl = Math.round(ps.pnl - (p.risk.charges ? roundTripCharges(ps.qty > 0 ? ps.avg : ps.ltp, ps.qty > 0 ? ps.ltp : ps.avg, Math.abs(ps.qty)).total : 0));
+      } else if (pr.started) pnl = pnlAt(r, m.prem(r.c, m.spot, m.now), p.risk.charges);
+      out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
+        pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
+        pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr });
+    }
+    return out;
+  }, [mkt, p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
 
   type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
@@ -54,6 +74,8 @@ export function ChartPanel(p: Props) {
   const [tplOpen, setTplOpen] = useState(false);
   const [activePreset, setActivePreset] = useState<string | null>(null);
   const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.5, y: 0 };
+  // starring a tool or template shows the floating favourites bar again (even after it was closed with ×)
+  const setFavs = (f: string[]) => p.onChart({ favorites: f, ...(f.length > favorites.length ? { favBar: true } : {}) });
   const pickTool = (k: ToolKind) => { const c = p.chartRef.current; if (c) c.oneShot = null; setActivePreset(null); p.onTool(k); };
   const pickPreset = (pr: Preset) => {
     const c = p.chartRef.current; if (!c) return;
@@ -69,6 +91,7 @@ export function ChartPanel(p: Props) {
       onToolDone: () => cbs.current.onTool(null),
       onTextRequest: r => setTextReq(r),
       sessionSeconds: () => cbs.current.src.sessionSeconds(),
+      snapLevels: () => cbs.current.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
       // open paper positions: a thin line at the NIFTY level of the entry, with NIFTY points and live ₹ (one truth: the position)
       positionLines: () => {
         const P = cbs.current, spot = P.src.tick().spot;
@@ -177,10 +200,6 @@ export function ChartPanel(p: Props) {
         {toggle('volume', 'Volume', 'Show volume')}
         {toggle('vwap', 'VWAP', 'Session VWAP')}
         {toggle('xray', 'X-ray', 'Show hidden stop orders and large-player activity (simulator only)')}
-        <button className={'tb' + (magnetModeOf(p.chart) !== 'off' ? ' on' : '')} aria-pressed={magnetModeOf(p.chart) !== 'off'}
-          title="Magnet: Weak snaps when the pointer is near a candle's open, high, low or close; Strong always snaps. Hold Ctrl while drawing to flip it; hold Shift to keep a line level, upright or at 45°."
-          onClick={() => { const m = NEXT_MAGNET[magnetModeOf(p.chart)]; p.onChart({ magnetMode: m, magnet: m !== 'off' }); }}>
-          Magnet{magnetModeOf(p.chart) === 'off' ? '' : magnetModeOf(p.chart) === 'weak' ? ': Weak' : ': Strong'}</button>
         <div className="spacer" />
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
@@ -210,19 +229,23 @@ export function ChartPanel(p: Props) {
       </div>
       <div className="chart-wrap">
         <DrawingToolbar tool={p.tool} onTool={t => (t ? pickTool(t) : p.onTool(null))} ds={p.ds} version={p.dsVersion} shown={p.chart.drawings !== false}
-          onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} templatesOpen={tplOpen} onTemplates={() => setTplOpen(!tplOpen)} />
-        {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={f => p.onChart({ favorites: f })}
+          onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} templatesOpen={tplOpen} onTemplates={() => setTplOpen(!tplOpen)}
+          magnet={magnetModeOf(p.chart)} onMagnet={m => p.onChart({ magnetMode: m, magnet: m !== 'off' })}
+          favorites={favorites} onFavorites={setFavs} />
+        {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
         <div className="chart-host" ref={host} />
+        <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
+          side={p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })() ? 'left' : 'right'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
           <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected}
             side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
             prefs={p.chart.patchPanel ?? {}} onPrefs={pp => p.onChart({ patchPanel: pp })}
             progress={(() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return null; const geo = geoOf(d.kind as 'long' | 'short', d.pts);
-              const m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number }, bars = m1.bars.slice(0, m1.n).filter(x => x.g >= geo.g0 && x.g < geo.g1);
+              const m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number }, bars = barsBetween(m1.bars, m1.n, geo.g0, geo.g1);
               if (!bars.length) return null; const last = m1.bars[m1.n - 1];
               return patchProgress(geo, bars, planPatch(geo, d.patch, mkt, p.risk).mode === 'POSITION', last && last.g < geo.g1 ? mkt.spot : null); })()}
             onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />

@@ -19,6 +19,8 @@ export interface SettingsV2 {
     drawings?: boolean; magnetMode?: MagnetMode; favorites?: string[]; favBar?: boolean; favPos?: { x: number; y: number };
     /** Patch details panel (0.13.0): width in px and minimized. */
     patchPanel?: { w?: number; min?: boolean };
+    /** Mini live monitor open (0.14.0). */
+    monitor?: boolean;
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
@@ -74,4 +76,8 @@ export const DRAWING_FOLDERS: DocDef<{ folders: Folder[] }> = { schema: 'drawing
 /** Drawing templates (0.10.0), shared by every market and device. seeded: the starter templates were added once. */
 export const DRAWING_PRESETS: DocDef<{ presets: Preset[]; seeded: boolean }> = { schema: 'drawing-presets', version: 1, defaults: () => ({ presets: [], seeded: false }), migrations: {} };
 
-export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default' };
+/** Live sync (0.14.0): where the device that runs the market is now, written every 2 s while it plays. */
+export interface SimLive { steps: number; playing: boolean; speed: number; at: string }
+export const SIM_LIVE: DocDef<SimLive> = { schema: 'sim-live', version: 1, defaults: () => ({ steps: 0, playing: false, speed: 1, at: '' }), migrations: {} };
+
+export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default', live: 'sim/live' };

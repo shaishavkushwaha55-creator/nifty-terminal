@@ -20,5 +20,7 @@ export function usePresets(store: Store) {
     setPresets(next);
     void saveDoc(store, DRAWING_PRESETS, presetsPath, { presets: next, seeded: true }).catch(() => undefined);
   }, [store]);
-  return { presets, save };
+  /** Live sync: templates changed on another device. */
+  const applyRemote = useCallback((list: Preset[]) => setPresets(list), []);
+  return { presets, save, applyRemote };
 }

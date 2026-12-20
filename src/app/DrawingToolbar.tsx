@@ -1,6 +1,6 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
+import { type MagnetMode, COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
@@ -27,17 +27,42 @@ interface BarProps {
   ds: DrawingSet; version: number; shown: boolean; onShown: (on: boolean) => void;
   selected: string[]; onDelete: () => void;
   templatesOpen: boolean; onTemplates: () => void;
+  /** Magnet in the drawing rail, like TradingView (0.14.0); favourites: a star on each tool. */
+  magnet: MagnetMode; onMagnet: (m: MagnetMode) => void;
+  favorites: string[]; onFavorites: (f: string[]) => void;
 }
-export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates }: BarProps) {
+const MAGNET_ICON = I('M6 4v7a6 6 0 0012 0V4M6 4h4v7a2 2 0 004 0V4h4M6 8h4M14 8h4');
+export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates, magnet, onMagnet, favorites, onFavorites }: BarProps) {
   void version;
+  const [magOpen, setMagOpen] = useState<{ x: number; y: number } | null>(null);   // the rail scrolls, so the menu is placed on the page
+  const fav = (k: ToolKind) => favorites.includes(favTool(k));
+  const toggleFav = (k: ToolKind) => onFavorites(fav(k) ? favorites.filter(f => f !== favTool(k)) : [...favorites, favTool(k)]);
   return (
     <div className="draw-bar" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
       <button className={'db' + (tool === null ? ' on' : '')} aria-pressed={tool === null} title="Cursor: select, move and resize drawings (Esc)" onClick={() => onTool(null)}>{TOOL_ICON.cursor}</button>
       {TOOLS.map(t => (
-        <button key={t.kind} className={'db' + (tool === t.kind ? ' on' : '')} aria-pressed={tool === t.kind} aria-label={t.label}
-          title={t.label + (t.key ? ` (${t.key})` : '') + (t.points === 2 ? ': drag, or click two points' : ': click once')}
-          onClick={() => onTool(tool === t.kind ? null : t.kind)}>{TOOL_ICON[t.kind]}</button>
+        <span key={t.kind} className="db-wrap">
+          <button className={'db' + (tool === t.kind ? ' on' : '')} aria-pressed={tool === t.kind} aria-label={t.label}
+            title={t.label + (t.key ? ` (${t.key})` : '') + (t.points === 2 ? ': drag, or click two points' : ': click once')}
+            onClick={() => onTool(tool === t.kind ? null : t.kind)}>{TOOL_ICON[t.kind]}</button>
+          <button className={'db-star' + (fav(t.kind) ? ' on' : '')} aria-pressed={fav(t.kind)} aria-label={`${fav(t.kind) ? 'Remove' : 'Add'} ${t.label} ${fav(t.kind) ? 'from' : 'to'} favourites`}
+            title={fav(t.kind) ? 'In the favourites bar' : 'Add to the favourites bar'} onClick={() => toggleFav(t.kind)}>{STAR(fav(t.kind))}</button>
+        </span>
       ))}
+      <span className="db-wrap">
+        <button className={'db' + (magnet !== 'off' ? ' on' : '')} aria-pressed={magnet !== 'off'} aria-haspopup="menu" aria-expanded={!!magOpen}
+          aria-label={`Magnet: ${magnet === 'off' ? 'off' : magnet === 'weak' ? 'weak' : 'strong'}`}
+          title="Magnet: Weak snaps near a candle's open, high, low or close; Strong always snaps. Hold Ctrl to flip it while drawing, and to snap a patch to your trade's entry line."
+          onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setMagOpen(magOpen ? null : { x: r.right + 6, y: r.top }); }}>{MAGNET_ICON}{magnet !== 'off' && <i className="db-badge">{magnet === 'weak' ? 'W' : 'S'}</i>}</button>
+        {magOpen && (
+          <span className="db-menu" role="menu" aria-label="Magnet" style={{ left: magOpen.x, top: magOpen.y }}>
+            {([['off', 'Magnet off'], ['weak', 'Weak magnet'], ['strong', 'Strong magnet']] as [MagnetMode, string][]).map(([m, l]) => (
+              <button key={m} role="menuitemradio" aria-checked={magnet === m} className={magnet === m ? 'on' : ''} onClick={() => { onMagnet(m); setMagOpen(null); }}>{l}</button>
+            ))}
+            <small>Hold Ctrl to flip it while drawing</small>
+          </span>
+        )}
+      </span>
       <button className={'db' + (templatesOpen ? ' on' : '')} aria-pressed={templatesOpen} aria-label="Templates and favourites" title="Templates and favourites: star tools and templates for the floating bar" onClick={onTemplates}>{STAR(templatesOpen)}</button>
       <span className="db-sep" />
       <button className="db" disabled={!ds.canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" onClick={() => ds.undo()}>{I('M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3')}</button>

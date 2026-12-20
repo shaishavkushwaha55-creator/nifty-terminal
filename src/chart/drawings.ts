@@ -182,6 +182,10 @@ export class DrawingSet {
     this.folders = {}; for (const f of folders) this.folders[f.id] = f;
     this.past = []; this.future = []; this.version++;
   }
+  /** Live sync (0.14.0): a drawing or the folders from another device. No undo step, nothing saved again. */
+  putRemote(d: Drawing) { this.items[d.id] = d; this.version++; }
+  dropRemote(id: string) { if (this.items[id]) { delete this.items[id]; this.version++; } }
+  foldersRemote(list: Folder[]) { this.folders = {}; for (const f of list) this.folders[f.id] = f; this.version++; }
   list(): Drawing[] { return Object.values(this.items).sort((a, b) => a.created.localeCompare(b.created)); }
   folderList(): Folder[] { return Object.values(this.folders).sort((a, b) => a.name.localeCompare(b.name)); }
   private snap() { return JSON.stringify({ i: this.items, f: this.folders }); }

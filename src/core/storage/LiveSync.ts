@@ -1,0 +1,67 @@
+// Live sync between devices (0.14.0). Every few seconds this device asks the gatekeeper what changed since the last
+// time, and takes the newer documents (drawings, patches, templates, settings, and the market for a following device).
+// Needs the gatekeeper v2 ("changes"); with an older gatekeeper it switches itself off and everything works as before.
+import type { Envelope } from './Store';
+import type { Gateway, GatewayStore } from './Gateway';
+import type { SyncStore } from './SyncStore';
+
+export interface LiveChange { path: string; env: Envelope | null }
+export type LiveStatus = 'starting' | 'on' | 'unsupported' | 'error';
+interface ChangesAnswer { now: number; items: { path: string; t: number; json?: string; removed?: boolean }[]; reset?: boolean }
+
+export class LiveSync {
+  private since = -1;
+  private busy = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = true;
+  status: LiveStatus = 'starting';
+  onChanges: (c: LiveChange[]) => void | Promise<void> = () => undefined;
+  /** The gatekeeper's list did not reach back far enough: everything was loaded again. */
+  onReset: () => void | Promise<void> = () => undefined;
+  onStatus: (s: LiveStatus) => void = () => undefined;
+  /** overlapMs: ask a little further back each time, so a write that finished during the last question is not missed. */
+  constructor(readonly gate: Gateway, readonly remote: GatewayStore, readonly store: SyncStore, readonly overlapMs = 5_000) {}
+
+  private set(s: LiveStatus) { if (this.status !== s) { this.status = s; this.onStatus(s); } }
+
+  /** One round: ask, take what is new and not this device's own, report it. */
+  async poll(): Promise<void> {
+    if (this.busy) return; this.busy = true;
+    try {
+      const first = this.since < 0;
+      const r = await this.gate.call<ChangesAnswer>('changes', { since: first ? -1 : Math.max(0, this.since - this.overlapMs) });
+      if (first) { this.since = r.now; this.set('on'); return; }
+      if (r.reset) { await this.remote.load(); this.since = r.now; this.set('on'); await this.onReset(); return; }
+      this.since = r.now;
+      const out: LiveChange[] = [];
+      for (const it of r.items || []) {
+        let env: Envelope | null = null;
+        if (!it.removed) { try { env = JSON.parse(it.json || '') as Envelope; } catch { continue; } }
+        const known = this.remote.jsonOf(it.path);
+        if (env ? known === it.json : known == null) continue;            // this device's own write, or already taken
+        this.remote.setRemote(it.path, env);
+        if (await this.store.acceptRemote(it.path, env)) out.push({ path: it.path, env });
+      }
+      this.set('on');
+      if (out.length) await this.onChanges(out);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code === 'bad_request') { this.set('unsupported'); this.stop(); }     // gatekeeper v1: no live sync
+      else this.set('error');
+    } finally { this.busy = false; }
+  }
+
+  /** Every 2.5 s while the page is visible, every 15 s when it is in the background. */
+  start(visibleMs = 2_500, hiddenMs = 15_000) {
+    if (!this.stopped) return; this.stopped = false;
+    const loop = async () => {
+      if (this.stopped) return;
+      await this.poll();
+      if (this.stopped) return;
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      this.timer = setTimeout(loop, hidden ? hiddenMs : visibleMs);
+    };
+    void loop();
+  }
+  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = null; }
+}

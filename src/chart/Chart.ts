@@ -46,6 +46,8 @@ export interface ChartCallbacks {
   /** Open positions to mark on the chart, and seconds since 09:15 for the candle countdown (null = closed or history). */
   positionLines?: () => PositionLine[];
   sessionSeconds?: () => number | null;
+  /** NIFTY levels a point snaps to while Ctrl is held (0.14.0): the entry levels of open trades. */
+  snapLevels?: () => number[];
 }
 /** end = index of the bar at the right edge (fractional; past the last bar = empty space).
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
@@ -149,7 +151,15 @@ export class Chart {
   private magnetNow(): MagnetMode { const m = this.st.magnetMode; return this.mods.ctrl ? (m === 'off' ? 'strong' : 'off') : m; }
   private ppp() { return (this.G.bot - this.G.top) / (this.G.ymax - this.G.ymin); }
   /** Pixel → time/price anchor, snapped to the nearest open/high/low/close by the magnet. */
+  /** With Ctrl held: the nearest trade-entry level within 12 px, if any (free movement otherwise). */
+  private snapToEntry(p: number): number | null {
+    if (!this.mods.ctrl || !this.cb.snapLevels) return null;
+    const y = this.yOfP(p); let best: number | null = null, dy = 12;
+    for (const l of this.cb.snapLevels()) { const d = Math.abs(this.yOfP(l) - y); if (d <= dy) { dy = d; best = l; } }
+    return best;
+  }
   private anchorAt(x: number, y: number, magnet = true): Anchor {
+    if (magnet) { const e = this.snapToEntry(this.pOfY(y)); if (e != null) return { g: gOfIndex(this.B, this.NB, this.iOfX(x), this.span()), p: e }; }
     let idx = this.iOfX(x), p = this.pOfY(y);
     const bi = Math.round(idx);
     if (magnet && bi >= 0 && bi < this.NB) { const s = magnetPrice(this.B[bi], p, this.magnetNow(), this.ppp()); if (s != null) { p = s; idx = bi; } }
@@ -842,9 +852,16 @@ export class Chart {
       if (drag?.k === 'area' && this.area) { this.area.x1 = p.x; this.area.y1 = p.y; this.requestDraw(); return; }
       if (drag && this.ds && drag.k === 'move') {
         if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
-        const dIdx = (p.x - drag.x0) / view.bw, dP = this.pOfY(p.y) - this.pOfY(drag.y0), sp = this.span();
+        const dIdx = (p.x - drag.x0) / view.bw, sp = this.span();
+        let dP = this.pOfY(p.y) - this.pOfY(drag.y0);
+        // Ctrl: a patch's entry snaps to an open trade's entry level (0.14.0)
+        const lead = (drag.ids as string[]).map(id => this.ds!.items[id]).find(d => d && isPatch(d.kind));
+        if (lead) { const e0 = (drag.pts[lead.id] as Anchor[])[0].p, s = this.snapToEntry(e0 + dP); if (s != null) dP = s - e0; }
         const shift = (q: Anchor) => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 });
-        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(shift).map(q => (isPatch(d.kind) ? { g: Math.round(q.g), p: q.p } : q)) }), false);
+        // a patch moves as a whole by the same number of minutes, so it never shrinks (on 1h/4h the last candle of the day is shorter)
+        const gFrom = gOfIndex(this.B, this.NB, this.iOfX(drag.x0), sp), dG = Math.round(gOfIndex(this.B, this.NB, this.iOfX(p.x), sp) - gFrom);
+        const shiftPatch = (q: Anchor) => ({ g: Math.round(q.g + dG), p: Math.round((q.p + dP) * 100) / 100 });
+        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(isPatch(d.kind) ? shiftPatch : shift) }), false);
         this.requestDraw(); return;
       }
       if (drag && this.ds && drag.k === 'handle') {

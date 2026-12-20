@@ -3,6 +3,7 @@ import { loadGatekeeper } from './gasMock';
 import { Gateway, GatewayStore, validLink } from '../src/core/storage/Gateway';
 import { MemoryStore } from '../src/core/storage/Store';
 import { SyncStore, LOCK_PATH, type Lock } from '../src/core/storage/SyncStore';
+import { LiveSync } from '../src/core/storage/LiveSync';
 import { loadDoc, saveDoc } from '../src/core/storage/docs';
 import { PATHS, SETTINGS, SIM_WORLD } from '../src/core/storage/schemas';
 
@@ -213,5 +214,77 @@ describe('terminal ↔ gatekeeper', () => {
     await saveDoc(s, SETTINGS, PATHS.settings, SETTINGS.defaults());
     await s.flush();
     expect(out).toBe(true);
+  });
+});
+
+describe('live sync between devices (gatekeeper v2, 0.14.0)', () => {
+  const envOf = (data: unknown, at: string) => ({ schema: 'x', version: 1, savedAt: at, app: 'test', data });
+  it('"changes" lists what changed after a time, with the new documents and removals', () => {
+    const g = ready();
+    const t0 = g.post({ op: 'changes', token: g.token, since: -1 });
+    expect(t0).toMatchObject({ ok: true, items: [] });
+    const put = (path: string, data: unknown) => g.post({ op: 'put', token: g.token, device: 'pc', docs: [{ path, savedAt: 'x', json: JSON.stringify(envOf(data, 'x')) }] });
+    g.clock.t += 1000; put('drawings/sim/w/d1', { n: 1 });
+    g.clock.t += 1000; put('settings/main', { theme: 'paper' });
+    g.clock.t += 1000; put('drawings/sim/w/d1', { n: 2 });
+    const c = g.post({ op: 'changes', token: g.token, since: t0.now });
+    expect(c.items.map((i: { path: string }) => i.path)).toEqual(['drawings/sim/w/d1', 'settings/main']);    // one entry per document, newest copy
+    expect(JSON.parse(c.items[0].json).data).toEqual({ n: 2 });
+    g.clock.t += 1000; g.post({ op: 'remove', token: g.token, path: 'drawings/sim/w/d1' });
+    const c2 = g.post({ op: 'changes', token: g.token, since: c.now });
+    expect(c2.items).toEqual([{ path: 'drawings/sim/w/d1', t: g.clock.t, removed: true }]);
+    expect(g.post({ op: 'changes', token: g.token, since: c2.now }).items).toEqual([]);
+    expect(g.post({ op: 'changes', since: 0 }).code).toBe('signed_out');                                       // no pass, no data
+  });
+  it('asks for a full reload when its short list does not reach back far enough', () => {
+    const g = ready();
+    const t0 = g.post({ op: 'changes', token: g.token, since: -1 }).now;
+    g.cache.delete('changes');                                                                                 // the cache was emptied
+    g.clock.t += 1000;
+    expect(g.post({ op: 'changes', token: g.token, since: t0 })).toMatchObject({ ok: true, reset: true });
+    expect(g.post({ op: 'changes', token: g.token, since: g.clock.t }).reset).toBeUndefined();
+  });
+  it('a phone sees the PC\'s drawing within one round, and not its own writes', async () => {
+    const g = ready();
+    const dev = async (id: string) => {
+      const gate = new Gateway(URL, g.token, g.fetchLike), remote = new GatewayStore(gate, id); await remote.load();
+      const store = new SyncStore(new MemoryStore(), remote); store.flushDelay = 0;
+      const live = new LiveSync(gate, remote, store, 0); const seen: string[] = [];
+      live.onChanges = c => { seen.push(...c.map(x => `${x.path}:${x.env ? JSON.stringify(x.env.data) : 'gone'}`)); };
+      return { store, live, seen };
+    };
+    const pc = await dev('pc'), phone = await dev('phone');
+    await pc.live.poll(); await phone.live.poll();                                                            // both start listening
+    g.clock.t += 1000;
+    await pc.store.put('drawings/sim/w/d9', envOf({ id: 'd9' }, new Date(g.clock.t).toISOString())); await pc.store.flush();
+    await phone.live.poll(); await pc.live.poll();
+    expect(phone.seen).toEqual(['drawings/sim/w/d9:{"id":"d9"}']);
+    expect(pc.seen).toEqual([]);                                                                               // its own write is not news
+    expect((await phone.store.get('drawings/sim/w/d9'))?.data).toEqual({ id: 'd9' });
+    // the later save wins: the PC saved after the phone's unsent change, so the PC's copy replaces it
+    phone.store.flushDelay = 60_000;
+    await phone.store.put('drawings/sim/w/d9', envOf({ id: 'd9', mine: true }, new Date(g.clock.t + 5).toISOString()));
+    g.clock.t += 1000;
+    await pc.store.put('drawings/sim/w/d9', envOf({ id: 'd9', pc: true }, new Date(g.clock.t).toISOString())); await pc.store.flush();
+    await phone.live.poll();
+    expect((await phone.store.get('drawings/sim/w/d9'))?.data).toEqual({ id: 'd9', pc: true });
+    expect(phone.store.pending).toBe(0);
+    // the phone saves after the PC: its unsent change is kept and sent
+    await phone.store.put('drawings/sim/w/d9', envOf({ id: 'd9', phone2: true }, new Date(g.clock.t + 9000).toISOString()));
+    g.clock.t += 1000;
+    await pc.store.put('drawings/sim/w/d9', envOf({ id: 'd9', pc2: true }, new Date(g.clock.t).toISOString())); await pc.store.flush();
+    await phone.live.poll();
+    expect((await phone.store.get('drawings/sim/w/d9'))?.data).toEqual({ id: 'd9', phone2: true });
+    await phone.store.flush(); await pc.live.poll();
+    expect((await pc.store.get('drawings/sim/w/d9'))?.data).toEqual({ id: 'd9', phone2: true });
+    expect(phone.live.status).toBe('on');
+  });
+  it('an old gatekeeper (v1) switches live sync off quietly', async () => {
+    const g = ready();
+    const fetchV1 = async (u: string, init: { body: string }) => { const b = JSON.parse(init.body); return b.op === 'changes' ? { ok: true, status: 200, text: async () => JSON.stringify({ ok: false, code: 'bad_request' }) } : g.fetchLike(u, init as never); };
+    const gate = new Gateway(URL, g.token, fetchV1 as never), remote = new GatewayStore(gate, 'pc');
+    const live = new LiveSync(gate, remote, new SyncStore(new MemoryStore(), remote));
+    await live.poll();
+    expect(live.status).toBe('unsupported');
   });
 });

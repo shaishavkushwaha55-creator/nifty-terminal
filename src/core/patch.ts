@@ -293,3 +293,21 @@ export function patchProgress(geo: PatchGeo, bars: { g: number; h: number; l: nu
   if (started && !decided && spot != null) { const mv = (spot - geo.en) * (up ? 1 : -1); nowPct = mv >= 0 ? Math.min(1, mv / a) : -Math.min(1, -mv / b); }
   return { started, gEntry, fav, adv, favPct: a ? fav / a : 0, advPct: b ? adv / b : 0, decided, gHit, nowPct };
 }
+
+/** The bars between two global minutes (binary search: the 1-minute series is long). */
+export function barsBetween<T extends { g: number }>(bars: T[], n: number, g0: number, g1: number): T[] {
+  const lower = (g: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].g < g) lo = m + 1; else hi = m; } return lo; };
+  return bars.slice(lower(g0), lower(g1));
+}
+/** ₹ P&L of a patch's contract if its premium is `prem` now (sign by Buy/Sell, charges if on). */
+export function pnlAt(r: Pick<PatchPlan, 'c' | 'pe' | 'q'>, prem: number, charges: boolean): number {
+  const buy = r.c.side === 'buy', gross = (buy ? 1 : -1) * (prem - r.pe) * r.q;
+  return Math.round(charges ? gross - (buy ? roundTripCharges(r.pe, prem, r.q).total : roundTripCharges(prem, r.pe, r.q).total) : gross);
+}
+
+/** One row of the mini monitor (design "Panel: mini live monitor"). */
+export interface MonitorRow {
+  id: string; pid: string; side: 'long' | 'short'; contract: string; lots: number;
+  pending: boolean; away: number; decided: PatchProgress['decided']; favPct: number; advPct: number; nowPct: number | null;
+  pnl: number | null; risk: number; warn: boolean; rr: number;
+}

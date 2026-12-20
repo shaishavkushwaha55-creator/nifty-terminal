@@ -13,7 +13,7 @@ export interface Lock { deviceId: string; label: string; at: string }
 export const LOCK_PATH = 'sync/lock';
 export const LOCK_STALE_MS = 3 * 60_000;      // a device silent this long has let go of the market
 
-const newer = (a: Envelope | null, b: Envelope | null) => (!a ? b : !b ? a : (a.savedAt >= b.savedAt ? a : b));
+const newer = (a: Envelope | null, b: Envelope | null) => (!a ? b : !b ? a : (a.savedAt > b.savedAt ? a : b));   // a tie: Drive's copy (no needless re-send)
 
 export class SyncStore implements Store {
   readonly kind = 'drive' as const;
@@ -38,7 +38,20 @@ export class SyncStore implements Store {
   async put<T>(path: string, env: Envelope<T>) {
     await this.local.put(path, env);
     this.dirty.add(path);
-    this.schedule(5_000);
+    this.schedule(this.flushDelay);
+  }
+  /** How long a change waits before it goes to Drive (several changes close together go in one round). */
+  flushDelay = 1_500;
+  /** A copy from another device (live sync, 0.14.0). The later save wins: if this device has an unsent change that was
+   *  saved after the other device's copy, it is kept (and sent); otherwise the other device's copy replaces it. */
+  async acceptRemote(path: string, env: Envelope | null): Promise<boolean> {
+    if (this.dirty.has(path)) {
+      const mine = await this.local.get(path);
+      if (mine && (!env || mine.savedAt >= env.savedAt)) return false;
+      this.dirty.delete(path);
+    }
+    if (env) await this.local.put(path, env); else await this.local.remove(path);
+    return true;
   }
   async list(prefix: string) {
     const [a, b] = await Promise.all([this.local.list(prefix), this.remote.list(prefix)]);

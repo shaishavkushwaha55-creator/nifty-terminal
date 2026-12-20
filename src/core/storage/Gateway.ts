@@ -74,6 +74,9 @@ export class GatewayStore implements RemoteStore {
     this.docs.delete(path);
     await this.serial(() => this.gate.call('remove', { path }));
   }
+  /** Live sync: the copy this device knows (as the gatekeeper stores it), and taking a newer one. */
+  jsonOf(path: string): string | null { const e = this.docs.get(path); return e ? JSON.stringify(e) : null; }
+  setRemote(path: string, env: Envelope | null) { if (env) this.docs.set(path, env); else this.docs.delete(path); }
   /** Writes go one at a time, in order. */
   private serial<R>(run: () => Promise<R>): Promise<R> {
     const p = this.queue.then(run, run);

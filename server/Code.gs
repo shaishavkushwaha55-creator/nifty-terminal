@@ -1,5 +1,7 @@
 /**
- * NIFTY Terminal — Gatekeeper ("Darbaan"), version 1 (20 Dec 2026).
+ * NIFTY Terminal — Gatekeeper ("Darbaan"), version 2 (21 Dec 2026).
+ *   v2: live sync between devices: every write is noted in a short change list (CacheService), and
+ *   "changes" returns what changed since a time, with the new documents. The spreadsheet layout is unchanged.
  *
  * What this is: a small program that lives in YOUR Google account (Google Apps Script).
  * The terminal website talks to it. It checks your user ID and password, and only then
@@ -20,7 +22,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 1;
+var GATE_VERSION = 2;
 var CHUNK = 45000;           // a cell holds 50,000 characters
 var MAX_COLS = 26;           // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
 var MAX_FAILS = 5;
@@ -31,6 +33,9 @@ var SEEN_EVERY_MS = 6 * 60 * 60 * 1000;
 var LOCK_PATH = 'sync/lock';
 var LOCK_STALE_MS = 3 * 60 * 1000;
 var HASH_ROUNDS = 400;
+var LOG_KEY = 'changes';      // the recent-changes list for live sync (v2)
+var LOG_MAX = 400;           // entries kept
+var LOG_TTL = 21600;         // seconds (6 hours, the cache maximum)
 
 // ---------------------------------------------------------------- run this once from the editor
 /** Checks access to your spreadsheet and shows a one-time setup code (valid 30 minutes). */
@@ -67,6 +72,7 @@ function handle_(req) {
   switch (req.op) {
     case 'whoami': return { ok: true, id: getJson_('auth').id, session: s.sid };
     case 'load': return { ok: true, docs: loadDocs_() };
+    case 'changes': return changes_(Number(req.since));
     case 'put': return withLock_(function () { return putDocs_(req.docs || [], String(req.device || '')); });
     case 'remove': return withLock_(function () { return removeDoc_(String(req.path || '')); });
     case 'devices': return { ok: true, devices: listSessions_(s.sid) };
@@ -247,6 +253,7 @@ function putDocs_(docs, device) {
     writeRow_(sh, r + 1, vals, width);
     rows[r] = vals;
     if (path === LOCK_PATH) { try { lock = JSON.parse(doc.json).data; } catch (x) { /* keep old */ } }
+    logChange_(path, false);
   }
   return { ok: true };
 }
@@ -257,7 +264,41 @@ function removeDoc_(path) {
     var blank = []; while (blank.length < rows[i].length) blank.push('');
     writeRow_(sh, i + 1, blank, rows[i].length);
   }
+  logChange_(path, true);
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- live sync (v2)
+function readLog_() {
+  var raw = CacheService.getScriptCache().get(LOG_KEY);
+  try { var log = raw ? JSON.parse(raw) : null; if (log && log.items) return log; } catch (x) { /* start again */ }
+  return null;
+}
+function writeLog_(log) { CacheService.getScriptCache().put(LOG_KEY, JSON.stringify(log), LOG_TTL); }
+/** Called inside the write lock after every write or removal. */
+function logChange_(path, removed) {
+  var log = readLog_() || { start: now_(), items: [] };
+  log.items.push({ p: path, t: now_(), r: removed ? 1 : 0 });
+  while (log.items.length > LOG_MAX) log.start = log.items.shift().t;
+  writeLog_(log);
+}
+/** What changed after `since` (ms), with the new documents. since < 0: only the server time (a device starting to listen).
+ *  reset: the list does not reach back that far (the cache was emptied): load everything again. */
+function changes_(since) {
+  var t = now_(), log = readLog_();
+  if (!log) { log = { start: t, items: [] }; writeLog_(log); }       // a device starts listening: the list starts now
+  if (!(since >= 0)) return { ok: true, now: t, items: [] };
+  if (since < log.start) return { ok: true, now: t, items: [], reset: true };
+  var last = {}, order = [];
+  for (var i = 0; i < log.items.length; i++) { var e = log.items[i]; if (e.t > since) { if (!(e.p in last)) order.push(e.p); last[e.p] = e; } }
+  if (!order.length) return { ok: true, now: t, items: [] };
+  var rows = readRows_(sheet_()), json = {};
+  for (var r = 1; r < rows.length; r++) {
+    var p = rows[r][0];
+    if (typeof p === 'string' && p && p.charAt(0) !== '_' && p in last) json[p] = rows[r].slice(2).map(function (v) { return v == null ? '' : String(v); }).join('');
+  }
+  var items = order.map(function (p) { return json[p] ? { path: p, t: last[p].t, json: json[p] } : { path: p, t: last[p].t, removed: true }; });
+  return { ok: true, now: t, items: items };
 }
 
 function writeRow_(sh, row, vals, width) {

@@ -3,12 +3,13 @@ import { SimSource } from '../core/data/SimSource';
 import type { Tick } from '../core/data/DataSource';
 import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
-import { SyncStore, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
+import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
+import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
 import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, type SavedLogin } from '../core/storage/Gateway';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
-import { PATHS, SETTINGS, SIM_WORLD, type SettingsV2, type SimWorldV2 } from '../core/storage/schemas';
+import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
@@ -24,7 +25,7 @@ import { worldKey } from '../core/journal';
 import { useDrawings } from './useDrawings';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
-import { DEFAULT_STYLE, newId, type DrawStyle, type ToolKind } from '../chart/drawings';
+import { DEFAULT_STYLE, drawingsPrefix, newId, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
 import { syncTradePatches, tpForRupeeRR, type OpenOption, type PatchContract, type PatchItem } from '../core/patch';
 import type { TicketPreset } from './TradePanel';
 
@@ -172,7 +173,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
-  const { ds, version: dsVersion, ready: dsReady } = useDrawings(store, wk);
+  const { ds, version: dsVersion, ready: dsReady, applyRemote: applyRemoteDrawing, applyFolders } = useDrawings(store, wk);
   // Trades and patches share one truth, the paper position (0.13.0): a fill makes or links its patch, a close marks it.
   // Only the device that runs the market does this, and only after the drawings are loaded (so nothing is made twice).
   const patchVer = useRef(-1);
@@ -195,7 +196,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
-  const { presets, save: savePresets } = usePresets(store);
+  const { presets, save: savePresets, applyRemote: applyRemotePresets } = usePresets(store);
   const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
@@ -248,13 +249,70 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   }, [sync]); // eslint-disable-line react-hooks/exhaustive-deps
   const takeOver = async () => { try { await claimNow(); restart(); } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); } };
 
+  // ----- live sync between devices (0.14.0) -----
+  // The device that runs the market writes where it is (sim/live) every 2 s while playing; every device asks the
+  // gatekeeper every 2.5 s what changed and takes it: drawings, patches, templates, settings (not the layout, which
+  // is per device), the lock, and — on a following device — the market itself, so its chart keeps moving.
+  const live = useMemo(() => (account && sync && sync.remote instanceof GatewayStore ? new LiveSync(account.gate, sync.remote, sync) : null), [account, sync]);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus | 'off'>(live ? 'starting' : 'off');
+  const applyRef = useRef<(c: LiveChange[]) => void>(() => undefined);
+  applyRef.current = (changes: LiveChange[]) => {
+    const prefix = drawingsPrefix(wk);
+    let paper = false;
+    for (const { path, env } of changes) {
+      if (path === PATHS.settings && env) {
+        const merged = { ...(env.data as SettingsV2), layout: settings.layout };
+        remoteSettings.current = JSON.stringify(merged);
+        setSettings(merged); src.setCapital(merged.paper.capital); src.breakMs = merged.sim.breakSec * 1000;
+      } else if (path.startsWith(prefix)) {
+        const id = path.slice(prefix.length);
+        if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
+        else applyRemoteDrawing(id, env ? env.data as Drawing : null);
+      } else if (path === presetsPath && env) applyRemotePresets((env.data as { presets: Preset[] }).presets || []);
+      else if (path === LOCK_PATH && env) {
+        const lock = env.data as Lock;
+        if (holdingRef.current && lock.deviceId !== myId && lock.at > claimedAt.current) { src.pause(); setPlaying(false); setHolding(false); setOther(lock); }
+        else if (!holdingRef.current && lock.deviceId !== myId) setOther(lock);
+      } else if (!holdingRef.current && path === PATHS.world && env) {
+        const w = env.data as SimWorldV2;
+        if (w.seed !== world.seed || w.createdAt !== world.createdAt) { restart(); return; }     // a new market was started there
+        if (src.follow(w.steps, w.actions || []) === 'rebuild') { restart(); return; }
+        src.restorePaper(w.paper); paper = true;
+      } else if (!holdingRef.current && path === PATHS.live && env) {
+        const l = env.data as SimLive;
+        if (src.follow(l.steps, src.actions) === 'rebuild') { restart(); return; }
+        setPlaying(false); setFollowSpeed(l.playing ? l.speed : 0);
+      }
+    }
+    if (paper) setPaperKey(k => k + 1);
+    setTickKey(k => k + 1);
+  };
+  const [followSpeed, setFollowSpeed] = useState<number | null>(null);    // a following device: the other device's speed (0 = paused)
+  useEffect(() => {
+    if (!live) return;
+    live.onChanges = c => applyRef.current(c);
+    live.onReset = () => restart();
+    live.onStatus = setLiveStatus;
+    live.start();
+    return () => live.stop();
+  }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the device that runs the market: where it is, every 2 s while playing, and at once on pause or a step
+  const writeLive = useCallback(async () => {
+    if (!sync || !live || !holdingRef.current || live.status === 'unsupported') return;
+    try { await saveDoc(store, SIM_LIVE, PATHS.live, { steps: src.steps, playing: src.playing, speed: src.currentSpeed, at: new Date().toISOString() }); await sync.flush(); } catch { /* the next round tries again */ }
+  }, [sync, live, store, src]);
+  useEffect(() => { if (!playing || !live) return; const t = setInterval(() => void writeLive(), 2_000); return () => clearInterval(t); }, [playing, live, writeLive]);
+  useEffect(() => { if (holding) void writeLive(); }, [playing, holding]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // saving
   const persistWorld = useCallback(async () => {
     if (!holdingRef.current) return;                            // never overwrite the device that runs the market
     try { const w = { ...world, steps: src.steps, actions: src.actions, paper: src.paperSnapshot() }; await saveDoc(store, SIM_WORLD, PATHS.world, w); setSaved({ ok: true, at: new Date() }); }
     catch { setSaved({ ok: false, at: null }); }
   }, [store, src, world]);
+  const remoteSettings = useRef('');                          // settings just taken from another device: not saved back (no echo)
   useEffect(() => {
+    if (JSON.stringify(settings) === remoteSettings.current) return;
     const t = setTimeout(async () => {
       try { await saveDoc(store, SETTINGS, PATHS.settings, settings); setSaved({ ok: true, at: new Date() }); } catch { setSaved({ ok: false, at: null }); }
     }, 400);
@@ -276,7 +334,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     if (!sync || !holding) return;
     const t = setInterval(async () => {
       try {
-        const lock = await sync.readLock(true);
+        const lock = await sync.readLock(live?.status !== 'on');
         if (lock && lock.deviceId !== myId && lock.at > claimedAt.current) {
           src.pause(); setPlaying(false); setHolding(false); setOther(lock); return;
         }
@@ -284,7 +342,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
       } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); }
     }, 60_000);
     return () => clearInterval(t);
-  }, [sync, holding, src, myId, persistWorld, claimNow]);
+  }, [sync, holding, src, myId, persistWorld, claimNow, live]);
   useEffect(() => {
     const save = async () => { await persistWorld(); if (sync && holdingRef.current) await sync.flush(); };
     const h = () => { if (document.visibilityState === 'hidden') void save(); };
@@ -307,7 +365,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(speed); setPlaying(true); }
   };
   const setSpeed = (sp: number) => { setSpeedState(sp); src.setSpeed(sp); };
-  const step = () => { if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); };
+  const step = () => { if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };
   const openNow = () => { src.openNextSession(); persistWorld(); };
 
   const newWorld = async (seed: number) => {
@@ -391,7 +449,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
       <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs} />
       {other && !holding && (
         <div className="banner warn" role="status">
-          <span>This market is running on another device ({other.label}, last saved {clockTime(new Date(other.at))}). Nothing you do here is saved until you take it over.</span>
+          <span>{liveStatus === 'on'
+            ? `Following the market on ${other.label} live${followSpeed === 0 ? ' (paused there)' : followSpeed ? ` (${speedLabel(followSpeed)})` : ''}. Drawings, patches and settings you change here go there too. To play, pause or trade here, take the market over.`
+            : `This market is running on another device (${other.label}, last saved ${clockTime(new Date(other.at))}). ${liveStatus === 'unsupported' ? 'Live following needs the gatekeeper update (Darbaan v2). ' : ''}The market here does not move until you take it over.`}</span>
           <button className="btn primary" onClick={() => void takeOver()}>Use the market here</button>
         </div>
       )}
@@ -428,7 +488,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         <span className="pill sim">SIM</span>
         <span className={'pill ' + (tick.market === 'closed' ? 'closed' : 'open')}>{tick.market === 'closed' ? 'Market closed' : 'Market open'}</span>
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
-        <span className="muted">{playing ? speedLabel(speed) : 'Paused'}</span>
+        <span className="muted">{playing ? speedLabel(speed) : !holding && followSpeed ? `Following · ${speedLabel(followSpeed)}` : 'Paused'}</span>
+        {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         <span className="muted">Simulated market. Not real NIFTY data.</span>
         <span className="spacer" />
         <span className="muted">{account ? `Signed in as ${account.id} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>

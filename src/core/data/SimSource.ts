@@ -172,6 +172,18 @@ export class SimSource implements DataSource {
     if (target > this.steps) this.mk.liveSteps(target - this.steps);
     this.mk.expiries(); this.mk.check();
   }
+  /** A following device (0.14.0): catch up with the device that runs the market. Same seed + same actions + same steps
+   *  = the same market. 'rebuild' when this copy cannot get there by going forward (it is ahead, or an action was added
+   *  at a step it has already passed): open the market again from Drive. */
+  follow(target: number, actions: WorldAction[]): 'ok' | 'rebuild' {
+    const fresh = actions.slice(this.actions.length);
+    if (fresh.some(a => a.step < this.steps)) return 'rebuild';
+    if (target < this.steps) return fresh.length ? 'rebuild' : 'ok';               // behind us: the next update catches up
+    if (target === this.steps && !fresh.length) return 'ok';
+    this.replay(target, fresh);
+    this.emit();
+    return 'ok';
+  }
   /** Latest engine events, newest first, with their sim date. */
   events(limit = 40) {
     const mk = this.mk;
