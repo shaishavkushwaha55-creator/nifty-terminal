@@ -1,0 +1,332 @@
+// Canvas chart: TypeScript port of v2's chart.js (pan, zoom, axis scaling, pinch, crosshair,
+// volume, VWAP, footprint, X-ray). Drawing tools are intentionally not included (decision of 20 Dec 2026).
+// The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
+import type { ChartPalette } from './themes';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
+const MIN_BW = 0.4;
+
+export type TF = 1 | 5 | 15 | 60 | 240 | 'D' | 'W' | 'M';
+export interface FeedBar { g: number; d: number; m: number; o: number; h: number; l: number; c: number; v: number; buyV?: number; sellV?: number; stopV?: number; fp?: Record<number, [number, number]> | null; ev?: string[]; i1?: number }
+export interface ChartFeed {
+  TF: Record<string, number>;
+  bars(tf: TF): { bars: FeedBar[]; n: number };
+  days: Date[]; MON: string[]; WD: string[];
+  hhmm(m: number): string; dlabel(d: number): string;
+  spot(): number; isLive(): boolean; vwapAt(i: number): number;
+  stops(): { trig: number; s: number; q: number }[] | null;
+  label: string;
+}
+export interface Overlay { p: number; color?: string; dash?: number[]; label?: string }
+export interface ChartCallbacks {
+  overlays?: () => Overlay[];
+  onContext?: (info: { x: number; y: number; price: number | null }) => void;
+  onBarSelect?: (bar: FeedBar | null) => void;
+  onViewChange?: () => void;
+}
+/** end = index of the bar at the right edge (fractional; past the last bar = empty space).
+ *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
+interface View { bw: number; end: number | null; follow: boolean; off: number; autoY: boolean; ymin: number; ymax: number }
+
+export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean }
+
+export class Chart {
+  readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; selBar: number | null } = {
+    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, views: {}, cross: null, selBar: null
+  };
+  private cv: HTMLCanvasElement; private ctx: CanvasRenderingContext2D;
+  private G: any = null; private B: FeedBar[] = []; private NB = 0; private W = 0; private H = 0;
+  private view!: View; private C!: ChartPalette;
+  private drag: any = null; private pinch: any = null; private pointers = new Map<number, { x: number; y: number }>();
+  private ro: ResizeObserver; private raf = 0;
+
+  constructor(private host: HTMLElement, private feed: ChartFeed, private pal: ChartPalette, private cb: ChartCallbacks = {}) {
+    this.cv = document.createElement('canvas');
+    this.cv.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
+    this.cv.setAttribute('role', 'img');
+    this.cv.setAttribute('aria-label', 'Price chart');
+    host.appendChild(this.cv);
+    this.ctx = this.cv.getContext('2d')!;
+    this.bind();
+    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(host);
+  }
+  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.cv.remove(); }
+  setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
+  setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
+  set(s: Partial<ChartState>) { Object.assign(this.st, s); this.st.selBar = null; this.draw(); }
+  /** Coalesce redraws to one per animation frame. */
+  requestDraw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
+
+  // ----- helpers -----
+  private fmtP = (p: number) => p.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  private fmt0 = (p: number) => Math.round(p).toLocaleString('en-IN');
+  private isMobile = () => this.W < 560;
+  private getView(): View {
+    const k = this.st.tf + '|' + this.st.type;
+    if (!this.st.views[k]) this.st.views[k] = { bw: this.st.type === 'flow' ? (this.isMobile() ? 70 : 96) : (this.isMobile() ? 6 : 8), end: null, follow: true, off: 0, autoY: true, ymin: 0, ymax: 1 };
+    return this.st.views[k];
+  }
+  private margin = () => Math.max(3, (this.W - 70) / this.view.bw * 0.08);
+  /** Most empty space allowed on the right: the last candle can go past the left edge (a blank chart). */
+  private maxOff = (pw: number) => Math.ceil(pw / this.view.bw) + 1;
+  /** Free scroll in both directions: from the first bar at the right edge to a blank screen after the last bar. */
+  private setEnd(e: number) {
+    const v = this.view, pw = this.G ? this.G.pw : this.W - 70;
+    v.end = Math.max(0, Math.min(this.NB - 1 + this.maxOff(pw), e));
+    v.follow = v.end >= this.NB - 1;
+    if (v.follow) v.off = v.end - (this.NB - 1);
+  }
+  private xOfI = (i: number) => this.G.pw - ((this.view.end as number) - i + 0.5) * this.view.bw;
+  private iOfX = (x: number) => (this.view.end as number) + 0.5 - (this.G.pw - x) / this.view.bw;
+  private yOfP = (p: number) => this.G.top + (this.G.ymax - p) / (this.G.ymax - this.G.ymin) * (this.G.bot - this.G.top);
+  private pOfY = (y: number) => this.G.ymax - (y - this.G.top) / (this.G.bot - this.G.top) * (this.G.ymax - this.G.ymin);
+  private niceStep(range: number, target: number) { const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
+  private timeLabel(b: FeedBar, first: boolean, coarse = false) {
+    const d = this.feed.days[b.d], tf = this.st.tf, MON = this.feed.MON;
+    if (tf === 'M') return d.getMonth() === 0 ? String(d.getFullYear()) : MON[d.getMonth()];
+    if ((tf === 'D' || tf === 'W') && coarse) return MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2);
+    if (tf === 'W' || tf === 'D') return (d.getDate() <= 7 && tf === 'W') || first ? MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2) : d.getDate() + ' ' + MON[d.getMonth()];
+    return b.m === 0 || first ? d.getDate() + ' ' + MON[d.getMonth()] : this.feed.hhmm(b.m);
+  }
+  priceAt(y: number) { return this.G ? this.pOfY(y) : null; }
+
+  // ----- draw -----
+  draw() {
+    const { ctx, feed, st } = this;
+    const r = this.host.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    this.W = Math.max(50, r.width); this.H = Math.max(50, r.height);
+    const W = this.W, H = this.H;
+    if (this.cv.width !== Math.round(W * dpr) || this.cv.height !== Math.round(H * dpr)) { this.cv.width = Math.round(W * dpr); this.cv.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const C = this.C = this.pal; const view = this.view = this.getView();
+    const res = feed.bars(st.tf); this.B = res.bars; this.NB = res.n;
+    const B = this.B, NB = this.NB;
+    const axisW = this.isMobile() ? 70 : 74, axisH = 24, pw = W - axisW, ph = H - axisH;
+    if (view.end == null) { view.off = this.margin(); view.follow = true; }
+    if (view.end == null || view.follow) view.end = NB - 1 + Math.min(view.off, this.maxOff(pw));
+    const G = this.G = { pw, ph, axisW, axisH, top: 0, bot: 0, ymin: 0, ymax: 1 };
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    const i0 = Math.max(0, Math.floor(this.iOfX(0)) - 1), i1 = Math.min(NB - 1, Math.ceil(this.iOfX(pw)) + 1);
+    const showVol = st.vol && st.type === 'candle', flowFoot = st.type === 'flow' ? 34 : 0;
+    G.top = 28; G.bot = ph - (showVol ? ph * 0.2 : 10) - flowFoot;
+    if (view.autoY) {
+      let hi = -Infinity, lo = Infinity;
+      for (let i = i0; i <= i1; i++) { const b = B[i]; if (b.h > hi) hi = b.h; if (b.l < lo) lo = b.l; }
+      if (!isFinite(hi) && view.ymax > view.ymin + 1) { G.ymin = view.ymin; G.ymax = view.ymax; }   // blank screen: keep the last price range
+      else {
+        if (!isFinite(hi)) { hi = feed.spot() + 10; lo = feed.spot() - 10; }
+        if (hi - lo < 4) { hi += 2; lo -= 2; }
+        const pad = (hi - lo) * 0.06; G.ymax = hi + pad; G.ymin = lo - pad; view.ymin = G.ymin; view.ymax = G.ymax;
+      }
+    } else { G.ymin = view.ymin; G.ymax = view.ymax; }
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip();
+    const pstep = this.niceStep(G.ymax - G.ymin, Math.max(3, (G.bot - G.top) / 60));
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+    for (let p = Math.ceil(G.ymin / pstep) * pstep; p <= G.ymax; p += pstep) { const y = Math.round(this.yOfP(p)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); }
+    const lstep = Math.max(1, Math.ceil(90 / view.bw));
+    const tlabels: [number, string][] = [];
+    for (let i = Math.max(0, i0); i <= i1; i++) { if (i % lstep === 0) { const x = Math.round(this.xOfI(i)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); tlabels.push([x, this.timeLabel(B[i], i > 0 && B[i - 1].d !== B[i].d && typeof st.tf === 'number', lstep >= (st.tf === 'W' ? 4 : 15))]); } }
+    if (st.selBar != null && st.selBar >= i0 && st.selBar <= i1) { ctx.fillStyle = C.cross; ctx.globalAlpha = 0.12; ctx.fillRect(this.xOfI(st.selBar) - view.bw / 2, 0, view.bw, ph); ctx.globalAlpha = 1; }
+    if (showVol) {
+      let mv = 1; for (let i = i0; i <= i1; i++) mv = Math.max(mv, B[i].v);
+      const vh = ph * 0.18, bw = Math.max(1, view.bw * 0.7);
+      for (let i = i0; i <= i1; i++) {
+        const b = B[i], h = b.v / mv * vh; ctx.fillStyle = b.c >= b.o ? C.up : C.dn; ctx.globalAlpha = 0.35; ctx.fillRect(this.xOfI(i) - bw / 2, ph - h, bw, h);
+        if (st.xray && b.stopV) { ctx.globalAlpha = 0.9; ctx.fillStyle = C.ink; const sh = b.stopV / mv * vh; ctx.fillRect(this.xOfI(i) - bw / 2, ph - sh, bw, sh); }
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (st.type === 'flow') this.drawFlow(i0, i1); else this.drawCandles(i0, i1);
+    if (st.vwap && typeof st.tf === 'number') {
+      ctx.strokeStyle = C.vwap; ctx.lineWidth = 1.5; ctx.beginPath(); let started = false, lastD: number | null = null;
+      for (let i = i0; i <= i1; i++) {
+        const b = B[i], idx = st.tf === 1 ? i : b.i1; if (idx == null) continue;
+        const v = feed.vwapAt(idx), x = this.xOfI(i), y = this.yOfP(v);
+        if (!started || b.d !== lastD) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); lastD = b.d;
+      }
+      ctx.stroke();
+    }
+    for (let i = i0; i <= i1; i++) {
+      const b = B[i]; if (!b.ev || !b.ev.length) continue;
+      const x = this.xOfI(i); ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textAlign = 'center';
+      const pub = b.ev.includes('flash') ? 'F' : b.ev.includes('news') || b.ev.includes('bignews') ? 'N' : b.ev.includes('open') ? 'O' : '';
+      if (pub) { ctx.fillStyle = C.you; ctx.fillText(pub, x, Math.min(G.bot + 14, this.yOfP(b.l) + 14)); }   // N news, F flash move, O open
+      if (st.xray && view.bw >= 5) { const k = ['push', 'absorb', 'ice', 'leak'].filter(e => b.ev!.includes(e)).pop(); if (k) { ctx.fillStyle = C.hf; ctx.fillText(({ push: 'P', absorb: 'A', ice: 'I', leak: 'L' } as any)[k], x, Math.max(10, this.yOfP(b.h) - 8)); } }
+      ctx.textAlign = 'left';
+    }
+    const stops = st.xray && feed.isLive() && typeof st.tf === 'number' ? feed.stops() : null;
+    if (stops) {
+      const agg: Record<string, number> = {}; let mq = 1;
+      stops.forEach(s => { if (s.trig < G.ymin || s.trig > G.ymax) return; const k = s.trig + '|' + s.s; agg[k] = (agg[k] || 0) + s.q; mq = Math.max(mq, agg[k]); });
+      const wmax = Math.min(90, pw * 0.16), hh = Math.max(2, (G.bot - G.top) / (G.ymax - G.ymin) * 0.9);
+      for (const k in agg) { const [p, s] = k.split('|').map(Number), len = agg[k] / mq * wmax; ctx.fillStyle = s < 0 ? C.dn : C.up; ctx.globalAlpha = 0.55; ctx.fillRect(pw - len, this.yOfP(p) - hh / 2, len, hh); }
+      ctx.globalAlpha = 1; ctx.fillStyle = C.text; ctx.font = '11px Manrope, Inter, sans-serif'; ctx.textAlign = 'right'; ctx.fillText('Hidden stop orders (X-ray)', pw - 4, G.bot - 6); ctx.textAlign = 'left';
+    }
+    const ov = this.cb.overlays ? this.cb.overlays() : [];
+    ov.forEach(o => this.hline(o.p, o.color || C.you, o.dash || [], o.label));
+    const lastP = feed.spot(), lb = B[NB - 1], lastCol = lb && lb.c >= lb.o ? C.up : C.dn;
+    if (lastP >= G.ymin && lastP <= G.ymax) { ctx.strokeStyle = lastCol; ctx.setLineDash([1, 2]); const y = Math.round(this.yOfP(lastP)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.restore();
+    ctx.fillStyle = C.bg; ctx.fillRect(pw, 0, axisW, H); ctx.fillRect(0, ph, W, axisH);
+    ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(pw + 0.5, 0); ctx.lineTo(pw + 0.5, ph); ctx.moveTo(0, ph + 0.5); ctx.lineTo(pw, ph + 0.5); ctx.stroke();
+    ctx.fillStyle = C.axis; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle';
+    for (let p = Math.ceil(G.ymin / pstep) * pstep; p <= G.ymax; p += pstep) { const y = this.yOfP(p); if (y > 8 && y < ph - 8) ctx.fillText(pstep < 1 ? this.fmtP(p) : this.fmt0(p), pw + 6, y); }
+    ctx.textAlign = 'center';
+    let lastX = -1e9; tlabels.forEach(([x, t]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillText(t, x, ph + axisH / 2); lastX = x; } });
+    ctx.textAlign = 'left';
+    ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
+    if (lastP >= G.ymin && lastP <= G.ymax) this.axisTag(lastP, lastCol, this.fmtP(lastP));
+    if (st.cross && st.cross.x < pw && st.cross.y < ph) {
+      const x = st.cross.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
+      let y = st.cross.y;
+      if (st.magnet && bi >= 0 && bi < NB) { const b = B[bi], p = this.pOfY(y); let best = b.c; for (const v of [b.o, b.h, b.l, b.c]) if (Math.abs(v - p) < Math.abs(best - p)) best = v; y = this.yOfP(best); }
+      ctx.strokeStyle = C.cross; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, 0); ctx.lineTo(Math.round(cx) + 0.5, ph); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(pw, Math.round(y) + 0.5); ctx.stroke(); ctx.setLineDash([]);
+      this.axisTag(this.pOfY(y), C.lbl, this.fmtP(this.pOfY(y)), true);
+      if (bi >= 0 && bi < NB) {
+        const b = B[bi], dt = feed.days[b.d], yr = " '" + String(dt.getFullYear()).slice(2);
+        const t = typeof st.tf === 'number' ? feed.WD[dt.getDay()] + ' ' + feed.dlabel(b.d) + yr + '  ' + feed.hhmm(b.m) : feed.WD[dt.getDay()] + ' ' + feed.dlabel(b.d) + yr;
+        ctx.font = '11px "JetBrains Mono", Consolas, monospace'; const tw = ctx.measureText(t).width + 12;
+        ctx.fillStyle = C.lbl; ctx.fillRect(Math.min(pw - tw, Math.max(0, cx - tw / 2)), ph + 2, tw, axisH - 4);
+        ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(t, Math.min(pw - tw / 2, Math.max(tw / 2, cx)), ph + axisH / 2); ctx.textAlign = 'left';
+      }
+    }
+    this.legend();
+  }
+  private axisTag(p: number, col: string, txt: string, cross?: boolean) {
+    const { ctx, G } = this, y = this.yOfP(p);
+    ctx.fillStyle = col; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18);
+    ctx.fillStyle = '#fff'; ctx.font = (cross ? '' : '600 ') + '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(txt, G.pw + 5, y);
+  }
+  private hline(p: number, col: string, dash: number[], label?: string) {
+    const { ctx, G } = this;
+    if (p < G.ymin || p > G.ymax) return; const y = Math.round(this.yOfP(p)) + 0.5;
+    ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(G.pw, y); ctx.stroke(); ctx.setLineDash([]);
+    if (label) { ctx.font = '11px Manrope, Inter, sans-serif'; const w = ctx.measureText(label).width + 10; ctx.fillStyle = col; ctx.fillRect(G.pw - w - 4, y - 9, w, 18); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(label, G.pw - w + 1, y); }
+  }
+  private legend() {
+    const { ctx, st, B, NB, C } = this;
+    const ci = st.cross && st.cross.x < this.G.pw ? Math.round(this.iOfX(st.cross.x)) : NB - 1;
+    const b = B[Math.max(0, Math.min(NB - 1, ci))]; if (!b) return;
+    const prev = B[Math.max(0, Math.min(NB - 1, ci) - 1)], ch = prev ? b.c - prev.c : 0, col = b.c >= b.o ? C.up : C.dn;
+    const tfName = ({ 1: '1m', 5: '5m', 15: '15m', 60: '1h', 240: '4h', D: '1D', W: '1W', M: '1M' } as any)[st.tf];
+    ctx.font = '12px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
+    let x = 8; const y = 12;
+    const put = (t: string, c: string) => { ctx.fillStyle = c; ctx.fillText(t, x, y); x += ctx.measureText(t).width + 6; };
+    put(this.feed.label + ' · ' + tfName + (this.feed.isLive() ? '' : ' · REPLAY'), C.text);
+    if (!this.isMobile() || this.W > 420) { put('O', C.text); put(this.fmt0(b.o), col); put('H', C.text); put(this.fmt0(b.h), col); put('L', C.text); put(this.fmt0(b.l), col); put('C', C.text); put(this.fmt0(b.c), col); put((ch >= 0 ? '+' : '') + this.fmt0(ch), col); }
+    else put('C ' + this.fmt0(b.c), col);
+    if (b.fp && b.buyV != null && b.sellV != null) put('Δ ' + (b.buyV - b.sellV >= 0 ? '+' : '') + (b.buyV - b.sellV), b.buyV >= b.sellV ? C.up : C.dn);
+  }
+  private drawCandles(i0: number, i1: number) {
+    const { ctx, B, C } = this, bw = Math.max(1, Math.round(this.view.bw * 0.72));
+    for (let i = i0; i <= i1; i++) {
+      const b = B[i], x = Math.round(this.xOfI(i)), col = b.c >= b.o ? C.up : C.dn;
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x + 0.5, this.yOfP(b.h)); ctx.lineTo(x + 0.5, this.yOfP(b.l)); ctx.stroke();
+      const yo = this.yOfP(b.o), yc = this.yOfP(b.c); ctx.fillRect(x - Math.floor(bw / 2), Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
+    }
+  }
+  private drawFlow(i0: number, i1: number) {
+    const { ctx, B, C, G, view } = this;
+    const ppp = (G.bot - G.top) / (G.ymax - G.ymin);
+    let row = 1; for (const s of [1, 2, 5, 10, 20, 25, 50, 100, 250, 500]) { row = s; if (s * ppp >= 15) break; }
+    const numbers = view.bw >= 62 && row * ppp >= 12;
+    ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle';
+    for (let i = i0; i <= i1; i++) {
+      const b = B[i], xc = this.xOfI(i), x0 = xc - view.bw / 2 + 1, col = b.c >= b.o ? C.up : C.dn;
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x0 + 3.5, this.yOfP(b.h)); ctx.lineTo(x0 + 3.5, this.yOfP(b.l)); ctx.stroke();
+      ctx.fillRect(x0 + 1, Math.min(this.yOfP(b.o), this.yOfP(b.c)), 5, Math.max(1, Math.abs(this.yOfP(b.c) - this.yOfP(b.o))));
+      if (!b.fp) { if (view.bw > 40) { ctx.fillStyle = C.text; ctx.globalAlpha = 0.6; ctx.textAlign = 'center'; ctx.fillText('no flow data', xc + 3, this.yOfP(b.h) - 8); ctx.textAlign = 'left'; ctx.globalAlpha = 1; } continue; }
+      const rows: Record<number, [number, number]> = {}; let mx = 1, poc: number | null = null, pv = 0;
+      for (const k in b.fp) { const p = +k, key = Math.floor(p / row) * row, r = rows[key] || (rows[key] = [0, 0]); r[0] += b.fp[k as any][0]; r[1] += b.fp[k as any][1]; }
+      for (const k in rows) { const t = rows[k][0] + rows[k][1]; if (t > mx) mx = t; if (t > pv) { pv = t; poc = +k; } }
+      const cx0 = x0 + 9, cw = Math.max(2, view.bw - 12);
+      for (const k in rows) {
+        const p = +k, r = rows[k], yTop = this.yOfP(p + row), yb = this.yOfP(p), hh = Math.max(1, yb - yTop - 1), t = r[0] + r[1];
+        ctx.fillStyle = r[0] >= r[1] ? C.up : C.dn; ctx.globalAlpha = 0.12 + 0.5 * t / mx; ctx.fillRect(cx0, yTop + 0.5, cw * (numbers ? 1 : t / mx), hh); ctx.globalAlpha = 1;
+        if (p === poc) { ctx.strokeStyle = C.poc; ctx.lineWidth = 1.2; ctx.strokeRect(cx0 + 0.5, yTop + 0.5, cw - 1, hh); }
+        if (numbers) {
+          const below = rows[p - row], above = rows[p + row];
+          const buyImb = below && r[0] >= 3 * Math.max(1, below[1]) && r[0] >= 5, sellImb = above && r[1] >= 3 * Math.max(1, above[0]) && r[1] >= 5;
+          const ym = yTop + hh / 2 + 0.5, mid = cx0 + cw / 2;
+          ctx.textAlign = 'right'; ctx.fillStyle = sellImb ? C.dn : C.text; ctx.fillText(String(r[1]), mid - 6, ym);
+          ctx.textAlign = 'center'; ctx.fillStyle = C.text; ctx.fillText('×', mid, ym);
+          ctx.textAlign = 'left'; ctx.fillStyle = buyImb ? C.up : C.text; ctx.fillText(String(r[0]), mid + 6, ym);
+        }
+      }
+      ctx.textAlign = 'center';
+      if (view.bw >= 34 && b.buyV != null && b.sellV != null) { const d = b.buyV - b.sellV; ctx.fillStyle = d >= 0 ? C.up : C.dn; ctx.fillText('Δ ' + (d >= 0 ? '+' : '') + d, xc, G.ph - 24); ctx.fillStyle = C.text; ctx.fillText('V ' + b.v, xc, G.ph - 10); }
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // ----- interactions -----
+  reset() { const v = this.view || this.getView(); v.bw = this.st.type === 'flow' ? (this.isMobile() ? 70 : 96) : (this.isMobile() ? 6 : 8); v.end = null; v.autoY = true; this.draw(); }
+  /** Back to the latest candle with the normal right margin. */
+  goLive() { this.getView().end = null; this.draw(); }
+  private pos = (e: { clientX: number; clientY: number }) => { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  private bind() {
+    const cv = this.cv;
+    cv.addEventListener('contextmenu', e => {
+      e.preventDefault(); const p = this.pos(e);
+      if (this.cb.onContext) this.cb.onContext({ x: e.clientX, y: e.clientY, price: this.G && p.x < this.G.pw && p.y < this.G.ph ? this.pOfY(p.y) : null });
+    });
+    cv.addEventListener('pointerdown', e => {
+      if (e.button === 2) return;
+      cv.setPointerCapture(e.pointerId); const p = this.pos(e); this.pointers.set(e.pointerId, p);
+      if (this.pointers.size === 2) { const [a, b] = [...this.pointers.values()]; this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), bw0: this.view.bw, ci: this.iOfX((a.x + b.x) / 2), cx: (a.x + b.x) / 2 }; this.drag = null; return; }
+      if (!this.G) return;
+      const G = this.G, view = this.view;
+      if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; return; }
+      if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
+      this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() };
+    });
+    cv.addEventListener('pointermove', e => {
+      const p = this.pos(e); if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
+      const view = this.view, G = this.G;
+      if (this.pinch && this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+        view.bw = Math.max(MIN_BW, Math.min(220, this.pinch.bw0 * d / Math.max(10, this.pinch.d0)));
+        this.setEnd(this.pinch.ci - 0.5 + (G.pw - this.pinch.cx) / view.bw); this.draw(); return;
+      }
+      if (e.pointerType === 'mouse' || this.drag) this.st.cross = p;
+      const drag = this.drag;
+      if (!drag) { this.requestDraw(); return; }
+      if (drag.k === 'pan') {
+        const dx = p.x - drag.x0, dy = p.y - drag.y0; if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+        this.setEnd(drag.end0 - dx / view.bw);
+        if (!view.autoY) { const pp = (drag.b - drag.a) / (G.bot - G.top); view.ymin = drag.a + dy * pp; view.ymax = drag.b + dy * pp; }
+      } else if (drag.k === 'y') {
+        const f = Math.exp((p.y - drag.y0) * 0.006), mid = (drag.a + drag.b) / 2, half = (drag.b - drag.a) / 2 * f;
+        view.autoY = false; view.ymin = mid - half; view.ymax = mid + half;
+      } else if (drag.k === 'x') {
+        view.bw = Math.max(MIN_BW, Math.min(220, drag.bw0 * Math.exp((p.x - drag.x0) * 0.008)));
+      }
+      this.requestDraw();
+    });
+    const up = (e: PointerEvent) => {
+      this.pointers.delete(e.pointerId); if (this.pointers.size < 2) this.pinch = null;
+      const drag = this.drag; if (!drag) return;
+      if (drag.k === 'pan' && !drag.moved && performance.now() - drag.t0 < 500) {
+        const p = this.pos(e), i = Math.round(this.iOfX(p.x));
+        if (i >= 0 && i < this.NB) { this.st.selBar = this.st.selBar === i ? null : i; if (this.cb.onBarSelect) this.cb.onBarSelect(this.st.selBar == null ? null : this.B[i]); }
+        if (e.pointerType !== 'mouse') this.st.cross = p;
+      }
+      this.drag = null; this.draw(); if (this.cb.onViewChange) this.cb.onViewChange();
+    };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.drag) { this.st.cross = null; this.requestDraw(); } });
+    cv.addEventListener('wheel', e => {
+      e.preventDefault(); if (!this.G) return; const p = this.pos(e), G = this.G, view = this.view;
+      if (p.x > G.pw && !e.ctrlKey) { const f = Math.exp(e.deltaY * 0.0015), mid = (G.ymin + G.ymax) / 2, half = (G.ymax - G.ymin) / 2 * f; view.autoY = false; view.ymin = mid - half; view.ymax = mid + half; this.requestDraw(); return; }
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.ctrlKey) { this.setEnd((view.end as number) + e.deltaX / view.bw); this.requestDraw(); return; }
+      const ci = this.iOfX(Math.min(p.x, G.pw)), f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
+      view.bw = Math.max(MIN_BW, Math.min(220, view.bw * f));
+      this.setEnd(ci - 0.5 + (G.pw - Math.min(p.x, G.pw)) / view.bw);
+      this.requestDraw();
+    }, { passive: false });
+    cv.addEventListener('dblclick', e => { const p = this.pos(e); if (!this.G) return; if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset(); });
+  }
+}

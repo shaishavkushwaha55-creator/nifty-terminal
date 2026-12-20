@@ -1,0 +1,131 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ChartColors, SettingsV2, ThemeName } from '../core/storage/schemas';
+import { THEME_NAMES, palette } from '../chart/themes';
+import { APP_VERSION } from '../core/storage/docs';
+import { selfCheck } from '../selfcheck';
+import { inr } from './format';
+import { DRIVE } from '../core/storage/driveConfig';
+import { AccountTab } from './AccountTab';
+import type { Account } from './App';
+
+type Tab = 'general' | 'chart' | 'simulation' | 'data' | 'account' | 'diagnostics';
+
+interface Props {
+  settings: SettingsV2; seed: number; storageKind: string; account: Account | null;
+  onChange: (s: SettingsV2) => void; onClose: () => void;
+  onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
+}
+
+export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onNewWorld, onExport, onCopy, onImport }: Props) {
+  const [tab, setTab] = useState<Tab>('general');
+  const [capital, setCapital] = useState(String(settings.paper.capital));
+  const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
+  const [sure, setSure] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [breakSec, setBreakSec] = useState(String(settings.sim.breakSec));
+  const breakOk = breakSec !== '' && Number(breakSec) >= 0 && Number(breakSec) <= 600;
+  const dlg = useRef<HTMLDivElement>(null);
+  useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
+
+  const cap = Number(capital.replace(/[,₹\s]/g, ''));
+  const capOk = Number.isFinite(cap) && cap >= 10000 && cap <= 100000000;
+  const pal = palette(settings.theme, settings.customColors);
+  const setColor = (k: keyof ChartColors, v: string) => onChange({ ...settings, customColors: { ...(settings.customColors || {}), [k]: v } });
+  const checks = tab === 'diagnostics' ? selfCheck() : [];
+
+  const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
+    ...(account ? [['account', 'Account'] as [Tab, string]] : []), ['diagnostics', 'Diagnostics']];
+  return (
+    <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} ref={dlg}>
+        <div className="dialog-head"><h2>Settings</h2><button className="icon-btn" onClick={onClose} aria-label="Close settings">×</button></div>
+        <div className="dialog-body">
+          <nav className="side-tabs" role="tablist" aria-label="Settings sections">
+            {tabs.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}
+          </nav>
+          <div className="tab-body">
+            {tab === 'general' && (<>
+              <h3>Paper trading capital</h3>
+              <label className="field">Starting balance (₹)
+                <input inputMode="numeric" value={capital} onChange={e => setCapital(e.target.value)} aria-invalid={!capOk} />
+              </label>
+              {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
+              <button className="btn primary" disabled={!capOk || cap === settings.paper.capital} onClick={() => onChange({ ...settings, paper: { capital: cap } })}>Save capital</button>
+              <p className="note">Current: {inr(settings.paper.capital)}. This is simulated money for paper trading in the SIM market only.</p>
+              <h3>Language</h3>
+              <p className="note">The terminal interface is in English.</p>
+            </>)}
+            {tab === 'chart' && (<>
+              <h3>Theme</h3>
+              <div className="theme-row">
+                {THEME_NAMES.map(t => {
+                  const p = palette(t.id as ThemeName, null);
+                  return (
+                    <button key={t.id} className={'theme-card' + (settings.theme === t.id ? ' on' : '')} aria-pressed={settings.theme === t.id} onClick={() => onChange({ ...settings, theme: t.id, customColors: null })}>
+                      <span className="sw" style={{ background: p.bg }}><i style={{ background: p.up }} /><i style={{ background: p.dn }} /></span>{t.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <h3>Custom colours</h3>
+              <div className="color-grid">
+                {([['up', 'Up candle'], ['down', 'Down candle'], ['bg', 'Background'], ['grid', 'Grid'], ['text', 'Text']] as [keyof ChartColors, string][]).map(([k, label]) => (
+                  <label key={k} className="color-field">{label}<input type="color" value={k === 'down' ? pal.dn : (pal as unknown as Record<string, string>)[k]} onChange={e => setColor(k, e.target.value)} /></label>
+                ))}
+              </div>
+              <button className="btn" onClick={() => onChange({ ...settings, customColors: null })} disabled={!settings.customColors}>Reset to theme colours</button>
+            </>)}
+            {tab === 'simulation' && (<>
+              <h3>Market hours</h3>
+              <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
+              <label className="field">Pause between sessions (seconds)
+                <input inputMode="numeric" value={breakSec} onChange={e => setBreakSec(e.target.value.replace(/\D/g, ''))} aria-invalid={!breakOk} />
+              </label>
+              {!breakOk && <p className="err">Enter 0 to 600 seconds.</p>}
+              <button className="btn" disabled={!breakOk || Number(breakSec) === settings.sim.breakSec} onClick={() => onChange({ ...settings, sim: { breakSec: Number(breakSec) } })}>Save pause</button>
+              <p className="note">After 15:30 the market shows as closed for this long, then the next session opens at 09:15. Use 0 to open the next session straight away.</p>
+              <h3>Current simulated market</h3>
+              <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>
+              <h3>Start a new simulated market</h3>
+              <label className="field">Seed<input inputMode="numeric" value={newSeed} onChange={e => setNewSeed(e.target.value.replace(/\D/g, ''))} /></label>
+              {!sure
+                ? <button className="btn danger" disabled={!newSeed} onClick={() => setSure(true)}>Start new market</button>
+                : <div className="confirm" role="alert">
+                    <p>Start a new simulated market with seed {newSeed}? The current market and its 5-year chart are replaced. Settings are kept.</p>
+                    <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button><button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
+                  </div>}
+            </>)}
+            {tab === 'data' && (<>
+              <h3>Where your data is saved</h3>
+              {account
+                ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). Your gatekeeper reads and writes it after checking your sign-in. Nothing is kept in this browser except your sign-in. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
+                : storageKind === 'drive'
+                ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). This device keeps a copy for speed. Any device that opens the terminal inside Claude gets the same data. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
+                : <p className="note">{storageKind === 'local' ? 'On this device, inside this browser. ' : 'Only in memory (browser storage is blocked). Data will be lost when you close the page. '}Open the terminal inside Claude to save to Google Drive and use it on any device.</p>}
+              <h3>Backup</h3>
+              <p className="note">One file with all saved data: download it (or copy it, where downloads are blocked), or restore from it. The current data is kept as a backup copy before a restore.</p>
+              <div className="row-gap">
+                <button className="btn" onClick={onExport}>Download backup</button>
+                <button className="btn" onClick={() => { void onCopy().then(ok => setCopied(ok ? 'Backup copied. Paste it into a text file to keep it.' : 'Could not copy here.')); }}>Copy backup</button>
+                <label className="btn file-btn">Restore from backup<input type="file" accept="application/json,.json" onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); }} /></label>
+              </div>
+              {copied && <p className="note" role="status">{copied}</p>}
+            </>)}
+            {tab === 'account' && account && <AccountTab account={account} />}
+            {tab === 'diagnostics' && (<>
+              <h3>Calculation self-check</h3>
+              <p className="note">The calculation core must reproduce the numbers in the approved design. {checks.filter(c => c.ok).length}/{checks.length} correct.</p>
+              <div className="table-box">
+                <table>
+                  <thead><tr><th scope="col">Check</th><th scope="col">Expected</th><th scope="col">Result</th><th scope="col"><span className="sr">Status</span></th></tr></thead>
+                  <tbody>{checks.map(c => <tr key={c.what}><th scope="row">{c.what}</th><td className="mono">{c.expected}</td><td className="mono">{c.got}</td><td className={c.ok ? 'up' : 'down'}>{c.ok ? '✓' : '✕'}</td></tr>)}</tbody>
+                </table>
+              </div>
+              <p className="note">App version {APP_VERSION}.</p>
+            </>)}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

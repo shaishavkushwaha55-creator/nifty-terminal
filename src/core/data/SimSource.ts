@@ -1,0 +1,214 @@
+// SimSource: the v2 market (now TypeScript) exposed as a DataSource.
+import { makeMarket, type Market } from '../sim/market';
+import type { ChartFeed, TF } from '../../chart/Chart';
+import type { LabControls, WorldAction } from '../sim/lab';
+import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
+
+/** The terminal's sim: just over 5 years of realistic 1-minute history (1,310 trading days) after one year of daily-only bars.
+ *  The live market (bots) starts at the same price as before, so saved worlds resume the same way. */
+export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic' as const };
+
+export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
+
+export class SimSource implements DataSource {
+  readonly kind = 'sim' as const;
+  readonly env = 'SIM' as const;
+  readonly mk: Market;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private listeners = new Set<(t: Tick) => void>();
+  stepsPerTick = 20;     // 20 engine steps = one 1-minute candle
+  tickMs = 100;          // timer interval while playing
+  /** Real-time pause between sessions (after 15:30, before the next 09:15). */
+  breakMs = 10_000;
+  private speed = 1;     // multiple of real time: 1 = one sim minute per real minute
+  private acc = 0;       // fractional engine steps not yet run
+  private last = 0;      // clock reading at the previous pump
+  private closedUntil: number | null = null;
+
+  /** clock is injectable for tests; the browser uses performance.now(). */
+  constructor(readonly seed: number, private clock: () => number = () => performance.now()) { this.mk = makeMarket(seed, SIM_HISTORY); }
+
+  private get daySteps() { return this.stepsPerTick * this.mk.DAY; }
+  /** True right after the last minute of a session (15:30) and before the next session's first step. */
+  get atClose() { const st = this.mk.eng.step; return st > 0 && st % this.daySteps === 0; }
+
+  getHistory(tf: Timeframe): Bar[] {
+    const r = this.mk.bars(tf);
+    return r.bars.slice(0, r.n) as Bar[];
+  }
+
+  tick(): Tick {
+    const n = this.mk.now();
+    const tick: Tick = { spot: this.mk.spot(), time: this.mk.hhmm(n.m), date: this.mk.dlabel(n.d), live: this.mk.isLive() };
+    if (tick.live) {
+      // each engine step is 3 seconds; a completed minute shows as the next minute's :00
+      const inMin = this.mk.eng.step % this.stepsPerTick, secs = (inMin === 0 ? this.stepsPerTick : inMin) * (60 / this.stepsPerTick);
+      const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
+      tick.clock = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+      tick.market = this.atClose ? 'closed' : 'open';
+    }
+    return tick;
+  }
+
+  advance(steps = this.stepsPerTick) {
+    this.mk.liveSteps(steps);
+    this.mk.expiries();   // also extends the trading calendar ahead of the sim (it was only built ~120 days ahead)
+    this.mk.check();
+    if (!this.atClose) this.closedUntil = null;
+    this.emit();
+  }
+
+  subscribe(onTick: (t: Tick) => void) {
+    this.listeners.add(onTick);
+    onTick(this.tick());
+    return () => { this.listeners.delete(onTick); };
+  }
+
+  /** speed = multiple of real time (1 = one sim minute per real minute). Time-based, so a throttled
+   *  background tab still keeps the right sim time; the market stops at 15:30 and reopens after breakMs. */
+  play(speed = 1) {
+    this.pause();
+    this.speed = speed; this.last = this.clock();   // acc keeps the part-step progress from before a pause
+    if (this.atClose && this.closedUntil === null) this.closedUntil = this.last + this.breakMs;
+    this.timer = setInterval(() => this.pump(), this.tickMs);
+  }
+  setSpeed(speed: number) { this.speed = speed; }
+  get currentSpeed() { return this.speed; }
+  /** One loop iteration (called by the timer; tests call it directly). */
+  pump() {
+    const now = this.clock();
+    if (this.closedUntil !== null) {
+      if (now < this.closedUntil) { this.last = now; this.emit(); return; }
+      this.closedUntil = null; this.last = now; this.acc = 0;
+      this.advance(1); // first step of the next session: pre-open gap and the 09:15 candle
+      return;
+    }
+    this.acc += (now - this.last) * this.speed * this.stepsPerTick / 60_000;
+    this.last = now;
+    let n = Math.floor(this.acc);
+    if (n <= 0) return;
+    const toClose = this.daySteps - (this.mk.eng.step % this.daySteps);
+    if (n >= toClose) { n = toClose; this.acc = 0; } else this.acc -= n;
+    this.advance(n);
+    if (this.atClose) this.closedUntil = now + this.breakMs;
+  }
+  /** Skip the rest of the break and start the next session now. */
+  openNextSession() { if (this.atClose) { this.closedUntil = null; this.acc = 0; this.last = this.clock(); this.advance(1); } }
+  session(): SessionInfo {
+    if (!this.atClose) return { market: 'open', nextOpen: null, reopensInMs: null };
+    const d = this.mk.now().d + 1;
+    const date = this.mk.days[d];
+    const nextOpen = date ? this.mk.WD[date.getDay()] + ' ' + this.mk.dlabel(d) + ' 09:15' : null;
+    return { market: 'closed', nextOpen, reopensInMs: this.closedUntil === null ? null : Math.max(0, this.closedUntil - this.clock()) };
+  }
+  /** Sim time to the second, moving every real second at 1x (engine steps are 3 s apart). */
+  fineClock(): string {
+    const n = this.mk.now();
+    if (!this.mk.isLive()) return this.mk.hhmm(n.m) + ':00';
+    if (this.atClose) return '15:30:00';
+    const inMin = this.mk.eng.step % this.stepsPerTick;
+    const part = this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : this.acc;
+    const secs = Math.floor(((inMin === 0 ? this.stepsPerTick : inMin) + part) * (60 / this.stepsPerTick));
+    const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
+    return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  }
+  private emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }
+  // ----- Market Lab: controls and commands, recorded with their step for exact replay -----
+  actions: WorldAction[] = [];
+  onAction: ((a: WorldAction) => void) | null = null;
+  controls(): LabControls {
+    const c = this.mk.eng.ctl;
+    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn };
+  }
+  private applyAction(a: WorldAction): string | null {
+    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); return null; }
+    return this.mk.eng.fn.cmd(a.name, a.a);
+  }
+  private record(a: WorldAction) {
+    const last = this.actions[this.actions.length - 1];
+    if (a.kind === 'ctl' && last && last.kind === 'ctl' && last.step === a.step) last.data = { ...last.data, ...a.data };
+    else this.actions.push(a);
+    this.onAction?.(a);
+  }
+  /** Change bot strengths or event frequencies from now on. */
+  setControls(data: Partial<LabControls>) {
+    const a: WorldAction = { step: this.steps, kind: 'ctl', data };
+    this.applyAction(a); this.record(a); this.emit();
+  }
+  /** Make something happen now. Returns an English reason when it cannot. */
+  command(name: Extract<WorldAction, { kind: 'cmd' }>['name'], dir: number): string | null {
+    const a: WorldAction = { step: this.steps, kind: 'cmd', name, a: dir };
+    const why = this.applyAction(a);
+    if (why === null) { this.record(a); this.emit(); }
+    return why;
+  }
+  /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. */
+  replay(target: number, actions: WorldAction[]) {
+    for (const a of [...actions].sort((x, y) => x.step - y.step)) {
+      if (a.step > this.steps) this.mk.liveSteps(a.step - this.steps);
+      this.applyAction(a); this.actions.push(a);
+    }
+    if (target > this.steps) this.mk.liveSteps(target - this.steps);
+    this.mk.expiries(); this.mk.check();
+  }
+  /** Latest engine events, newest first, with their sim date. */
+  events(limit = 40) {
+    const mk = this.mk;
+    return mk.eng.log.slice(0, limit).map(l => ({ date: mk.dlabel(mk.LIVE0 + Math.floor(l.t / mk.DAY)), time: l.time, k: l.k, msg: l.msg }));
+  }
+
+  /** Engine steps done so far (saved to resume the same sim world later). */
+  get steps() { return this.mk.eng.step; }
+  /** Replays the deterministic engine up to a saved step count. */
+  advanceTo(target: number) { const n = target - this.mk.eng.step; if (n > 0) this.advance(n); }
+  setCapital(rupees: number) { this.mk.A.cash0 = rupees; }
+
+  /** Read-only view of the market for the chart. */
+  chartFeed(): ChartFeed {
+    const mk = this.mk;
+    return {
+      TF: mk.TF, days: mk.days, MON: mk.MON, WD: mk.WD, label: 'NIFTY SIM',
+      bars: (tf: TF) => mk.bars(tf) as ReturnType<ChartFeed['bars']>,
+      hhmm: mk.hhmm, dlabel: mk.dlabel, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
+      stops: () => mk.eng.stops
+    };
+  }
+  pause() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      // keep the progress inside the current 3-second step, so the clock does not jump back
+      if (this.closedUntil === null) this.acc = Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000);
+    }
+    this.timer = null; this.closedUntil = null;
+  }
+  get playing() { return this.timer !== null; }
+
+  getOptionChain(width = 6): OptionChain {
+    const ex = this.mk.expiries()[0];
+    const ch = this.mk.chain(ex.d, width);
+    return {
+      spot: ch.spot, atm: ch.atm, expiry: ex.label as string,
+      rows: ch.rows.map(r => ({ K: r.K, ce: r.ce, pe: r.pe }))
+    };
+  }
+
+  placeOrder(o: OrderRequest): OrderResult {
+    const inst = o.instrument.type === 'FUT' ? { type: 'FUT' } : { type: o.instrument.type, K: o.instrument.strike, exp: o.instrument.expiry };
+    const msg = this.mk.place({ inst, side: o.side, lots: o.lots, type: o.type, px: o.price, trig: o.trigger, src: o.source || '' });
+    return { ok: msg === null, message: msg };
+  }
+
+  getPositions(): Position[] {
+    const A = this.mk.A;
+    return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => ({ key: k, name: this.mk.iname(A.pos[k].inst), qty: A.pos[k].q, avg: A.pos[k].avg, realised: A.pos[k].real }));
+  }
+
+  // Paper account cash: starting capital + booked P&L − premium locked in open option buys.
+  // (Futures and option-selling margin are not counted yet; that comes with paper trading.)
+  getBalance(): Balance {
+    const A = this.mk.A;
+    let locked = 0;
+    for (const k in A.pos) { const p = A.pos[k]; if (p.q > 0 && p.inst.type !== 'FUT') locked += p.avg * p.q; }
+    return { available: Math.round(A.cash0 + A.real - locked), asOf: this.tick().time, source: 'paper' };
+  }
+}

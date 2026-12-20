@@ -1,0 +1,345 @@
+function makeSim(seed, opts){
+  opts = opts || {};
+  let rs = (seed >>> 0) || 1;
+  const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const randn = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const OWN = ['mm', 'hf', 'rt', 'nz', 'you'];
+  const zero = () => ({ mm: 0, hf: 0, rt: 0, nz: 0, you: 0 });
+  const start = opts.start || 24000;
+  const S = {
+    SPC: 20, dayLen: 375, step: 0, last: start, prevClose: start, fair: start,
+    bids: new Map(), asks: new Map(), bidPx: [], askPx: [], byId: new Map(),
+    stops: [], nid: 1, prints: [], candles: [], cur: null, log: [],
+    P: {}, volEW: 0.8, liq: 1, liqLow: false, iv: 0.12, hf: { st: 'idle', until: 160 },
+    rtPos: [], dayN: 0, day0: {}, ctl: { fomo: 1, mm: 1, hfAgg: 1, vol: 1, hfOn: true }, ended: false, hfPnl0: 0, flow: 0, pending: null, you: { avg: 0, real: 0 }
+  };
+  OWN.forEach(o => S.P[o] = { q: 0, c: 0 });
+  const pnl = o => S.P[o].c + S.P[o].q * S.last;
+  const clock = t => { const m = 555 + (t % 375); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+  const log = (k, msg) => { const t = S.cur ? S.cur.t : 0; S.log.unshift({ t, time: clock(t), k, msg }); if (S.log.length > 160) S.log.pop(); if (S.cur) S.cur.ev.push(k); };
+
+  function insPx(arr, p, desc) { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (desc ? arr[m] > p : arr[m] < p) lo = m + 1; else hi = m; } if (arr[lo] !== p) arr.splice(lo, 0, p); }
+  function rmPx(arr, p) { const i = arr.indexOf(p); if (i >= 0) arr.splice(i, 1); }
+  const bestBid = () => S.bidPx.length ? S.bidPx[0] : null;
+  const bestAsk = () => S.askPx.length ? S.askPx[0] : null;
+
+  function rest(o) {
+    const book = o.s > 0 ? S.bids : S.asks;
+    if (!book.has(o.p)) { book.set(o.p, []); insPx(o.s > 0 ? S.bidPx : S.askPx, o.p, o.s > 0); }
+    book.get(o.p).push(o); S.byId.set(o.id, o);
+  }
+  function cancel(id) {
+    const o = S.byId.get(id); if (!o) return;
+    const book = o.s > 0 ? S.bids : S.asks, q = book.get(o.p);
+    if (q) { const i = q.indexOf(o); if (i >= 0) q.splice(i, 1); if (!q.length) { book.delete(o.p); rmPx(o.s > 0 ? S.bidPx : S.askPx, o.p); } }
+    S.byId.delete(id);
+  }
+  function cancelWhere(fn) { const ids = []; S.byId.forEach(o => { if (fn(o)) ids.push(o.id); }); ids.forEach(cancel); }
+
+  function trade(px, f, s, taker, maker, fromStop) {
+    S.last = px; const c = S.cur;
+    c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += f;
+    const b = c.fp[px] || (c.fp[px] = [0, 0]); b[s > 0 ? 0 : 1] += f;
+    c.agg[taker] += f; c.pas[maker] += f; if (fromStop) c.stopV += f;
+    if (s > 0) c.buyV += f; else c.sellV += f;
+    if (taker !== 'mm') S.flow += s * f * 0.1;
+    const buyer = s > 0 ? taker : maker, seller = s > 0 ? maker : taker;
+    if (buyer === 'you' || seller === 'you') { if (buyer !== seller) youFill(buyer === 'you' ? 1 : -1, f, px); }
+    S.P[buyer].q += f; S.P[buyer].c -= f * px; S.P[seller].q -= f; S.P[seller].c += f * px;
+    const pr = S.prints[S.prints.length - 1];
+    if (pr && pr.px === px && pr.s === s && pr.o === taker && pr.t === S.step && pr.st === fromStop) pr.f += f;
+    else { S.prints.push({ px, f, s, o: taker, m: maker, st: fromStop, t: S.step, time: clock(c.t) }); if (S.prints.length > 60) S.prints.shift(); }
+  }
+  function youFill(d, f, px) {
+    const Y = S.you, q = S.P.you.q;
+    if (q === 0 || Math.sign(q) === d) { Y.avg = (Y.avg * Math.abs(q) + px * f) / (Math.abs(q) + f); }
+    else { const close = Math.min(f, Math.abs(q)); Y.real += (px - Y.avg) * close * Math.sign(q); if (f > Math.abs(q)) Y.avg = px; }
+  }
+  function take(owner, s, q, lim, fromStop) {
+    let rem = q; const book = s > 0 ? S.asks : S.bids, pxs = s > 0 ? S.askPx : S.bidPx;
+    while (rem > 0 && pxs.length) {
+      const px = pxs[0];
+      if (lim != null && (s > 0 ? px > lim : px < lim)) break;
+      const qu = book.get(px);
+      while (rem > 0 && qu.length) {
+        const r = qu[0], f = Math.min(rem, r.q);
+        trade(px, f, s, owner, r.o, fromStop); r.q -= f; rem -= f;
+        if (r.q === 0) { qu.shift(); S.byId.delete(r.id); }
+      }
+      if (!qu.length) { book.delete(px); pxs.shift(); }
+    }
+    return rem;
+  }
+  function runStops() {
+    let guard = 0, cq = 0, first = null;
+    while (guard++ < 300) {
+      const L = S.last;
+      const i = S.stops.findIndex(st => st.s > 0 ? L >= st.trig : L <= st.trig);
+      if (i < 0) break;
+      const st = S.stops.splice(i, 1)[0];
+      if (first == null) first = st.trig;
+      const H = S.hf;
+      if ((H.st === 'push' || H.st === 'absorb') && st.o !== 'hf' && st.s === H.dir) {
+        const px = S.last + st.s, opp = st.s < 0 ? bestAsk() : bestBid();
+        if (opp == null || (st.s < 0 ? px < opp : px > opp)) rest({ id: S.nid++, o: 'hf', s: -st.s, p: px, q: Math.max(1, st.q) });
+      }
+      take(st.o, st.s, st.q, null, true); cq += st.q;
+      if (st.cb) st.cb(st);
+    }
+    if (cq >= 60) log('cascade', `${fmt(first)} ke paas ${cq} lots ke stop orders trigger hue → market orders bankar book kha gaye, price ${fmt(S.last)} tak gaya`);
+  }
+  const fmt = p => Math.round(p).toLocaleString('en-IN');
+  function market(owner, s, q) { if (q <= 0) return 0; const r = take(owner, s, q, null, false); runStops(); return r; }
+  function limit(owner, s, p, q, extra, postOnly) {
+    p = Math.round(p); if (q <= 0) return null;
+    if (postOnly) { const opp = s > 0 ? bestAsk() : bestBid(); if (opp != null && (s > 0 ? p >= opp : p <= opp)) return null; }
+    const rem = take(owner, s, q, p, false);
+    let id = null;
+    if (rem > 0) { id = S.nid++; rest(Object.assign({ id, o: owner, s, p, q: rem }, extra || {})); }
+    if (rem < q) runStops();
+    return id;
+  }
+  function addStop(owner, s, trig, q, extra) { const st = Object.assign({ id: S.nid++, o: owner, s, trig: Math.round(trig), q }, extra || {}); S.stops.push(st); return st.id; }
+  function cancelStop(id) { const i = S.stops.findIndex(s => s.id === id); if (i >= 0) S.stops.splice(i, 1); }
+
+  function newCandle() {
+    const t = S.candles.length;
+    S.cur = { t, m: t % 375, day: S.dayN, time: clock(t), o: S.last, h: S.last, l: S.last, c: S.last, v: 0, buyV: 0, sellV: 0, fp: {}, agg: zero(), pas: zero(), stopV: 0, ev: [] };
+    S.candles.push(S.cur);
+  }
+  const done = k => S.candles.slice(Math.max(0, S.candles.length - 1 - k), S.candles.length - 1);
+  function swing(k) {
+    const cs = S.candles.slice(-k); let h = -Infinity, l = Infinity;
+    cs.forEach(c => { h = Math.max(h, c.h); l = Math.min(l, c.l); });
+    return { h, l };
+  }
+  function momentum() { const cs = done(4); if (cs.length < 2) return 0; return clamp((cs[cs.length - 1].c - cs[0].o) / 22, -1, 1); }
+
+  function mmStep() {
+    cancelWhere(o => o.o === 'mm');
+    const inv = S.P.mm.q;
+    const liq = clamp((1.55 - S.volEW * 0.5) * S.ctl.mm, 0.15, 2.2);
+    if (liq < 0.6 && !S.liqLow) { S.liqLow = true; if (S.candles.length - (S.liqT || -99) > 12) { S.liqT = S.candles.length; log('liq', `Volatility badhi → market maker ne quotes patle kiye aur spread chauda kiya. Book patli hai, ab chhote orders bhi price hilayenge`); } }
+    if (liq > 0.85) S.liqLow = false;
+    S.liq = liq;
+    const half = S.volEW / S.ctl.mm < 1.1 ? 0 : Math.round(S.volEW * 0.7 / S.ctl.mm);
+    const center = S.last - inv * 0.025 + clamp(S.flow * 0.12, -3, 3) + clamp((S.fair - S.last) * 0.9, -6, 6);
+    const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half;
+    const bf = inv > 320 ? 0.15 : inv > 160 ? 0.5 : 1, af = inv < -320 ? 0.15 : inv < -160 ? 0.5 : 1;
+    for (let i = 0; i < 14; i++) {
+      const base = (5 + 2.6 * i) * liq;
+      limit('mm', 1, b0 - i, Math.max(1, Math.round(base * bf * (0.8 + rnd() * 0.4))), null, true);
+      limit('mm', -1, a0 + i, Math.max(1, Math.round(base * af * (0.8 + rnd() * 0.4))), null, true);
+    }
+  }
+  function nzStep() {
+    cancelWhere(o => o.o === 'nz' && o.exp <= S.step);
+    for (let k = 0; k < 3; k++) if (rnd() < 0.27) {
+      const pb = 0.5 + clamp((S.fair - S.last) / 30, -1, 1) * 0.2;
+      market('nz', rnd() < pb ? 1 : -1, ri(1, 7));
+    }
+    if (rnd() < 0.5) { const s = rnd() < 0.5 ? 1 : -1; limit('nz', s, S.last - s * ri(1, 9), ri(2, 14), { exp: S.step + ri(5, 40) }); }
+  }
+  function rtCandleStart() {
+    S.stops = S.stops.filter(st => st.kind !== 'brk');
+    if (S.candles.length < 6) return;
+    const sw = swing(rnd() < 0.5 ? 12 : 30);
+    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', 1, sw.h + ri(1, 3), ri(4, 12), { kind: 'brk', cb: rtBreakout }); }
+    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', -1, sw.l - ri(1, 3), ri(4, 12), { kind: 'brk', cb: rtBreakout }); }
+  }
+  function rtOpen(s, q, slTrig) {
+    const pos = { s, q, open: true, tp: S.last + s * ri(10, 28), exp: S.step + ri(60, 260) };
+    pos.sl = addStop('rt', -s, slTrig, q, { kind: 'sl', cb: () => { pos.open = false; } });
+    S.rtPos.push(pos);
+  }
+  function rtBreakout(st) { rtOpen(st.s, st.q, st.trig - st.s * ri(9, 14)); }
+  function rtStep() {
+    const mom = momentum();
+    if (rnd() < (0.05 + 0.06 * Math.abs(mom)) * S.ctl.fomo) {
+      const s = rnd() < 0.5 + clamp(0.32 * mom * Math.min(1.6, S.ctl.fomo), -0.45, 0.45) ? 1 : -1, q = ri(2, 8);
+      market('rt', s, q);
+      const sw = swing(ri(4, 14));
+      let trig = s > 0 ? sw.l - ri(1, 3) : sw.h + ri(1, 3);
+      if (rnd() < 0.5) { const r = s > 0 ? Math.floor(S.last / 50) * 50 : Math.ceil(S.last / 50) * 50; if (Math.abs(S.last - r) <= 30) trig = r - s * ri(1, 2); }
+      trig = s > 0 ? Math.min(trig, S.last - 3) : Math.max(trig, S.last + 3);
+      rtOpen(s, q, trig);
+    }
+    for (const p of S.rtPos) {
+      if (!p.open) continue;
+      if ((p.s > 0 ? S.last >= p.tp : S.last <= p.tp) || S.step >= p.exp) { p.open = false; cancelStop(p.sl); market('rt', -p.s, p.q); }
+    }
+    if (S.rtPos.length > 300) S.rtPos = S.rtPos.filter(p => p.open);
+  }
+  function clusters(range) {
+    const L = S.last, bands = {};
+    S.stops.forEach(st => {
+      if (st.o !== 'rt' || Math.abs(st.trig - L) > range || Math.abs(st.trig - L) < 4) return;
+      const side = st.trig < L ? -1 : 1; if ((side < 0 && st.s > 0) || (side > 0 && st.s < 0)) return;
+      const k = side * Math.floor(Math.abs(st.trig - L) / 6);
+      const b = bands[k] || (bands[k] = { side, q: 0, ext: st.trig }); b.q += st.q;
+      b.ext = side < 0 ? Math.min(b.ext, st.trig) : Math.max(b.ext, st.trig);
+    });
+    let best = null; Object.values(bands).forEach(b => { if (!best || b.q > best.q) best = b; });
+    return best;
+  }
+  function hfLevels() {
+    const L = S.last, out = [], sw = swing(12), sw2 = swing(30), recent = S.candles.slice(-30);
+    const add = (p, side, why) => { p = Math.round(p); const d = Math.abs(p - L); if (d >= 4 && d <= 40 && (side < 0 ? p < L : p > L) && !out.some(o => o.p === p)) out.push({ p, side, why }); };
+    add(sw.l - 2, -1, 'pichhle 12 min ka low'); add(sw.h + 2, 1, 'pichhle 12 min ka high');
+    add(sw2.l - 2, -1, 'pichhle 30 min ka low'); add(sw2.h + 2, 1, 'pichhle 30 min ka high');
+    add(Math.floor(L / 50) * 50 - 2, -1, 'round number'); add(Math.ceil(L / 50) * 50 + 2, 1, 'round number');
+    out.forEach(o => { const lvl = o.p + o.side * 2; o.score = recent.filter(c => Math.abs((o.side < 0 ? c.l : c.h) - lvl) <= 3).length + (o.why === 'round number' ? 2 : 0); });
+    return out.sort((a, b) => b.score - a.score);
+  }
+  function startHunt(dir, target, why, forced) {
+    S.hf = { st: "push", dir, target, spent: 0, budget: 260 * S.ctl.hfAgg };
+    S.hfPnl0 = pnl('hf');
+    log('push', `HF${forced ? ' (aapke kehne pe)' : ''}: andaaza hai ki ${fmt(target)} ke ${dir < 0 ? 'neeche' : 'upar'} retail stop-loss jama hain (${why}). Stops dikhte nahi, isliye ye andaaza obvious levels se hai. Price ko wahan ${dir < 0 ? 'neeche' : 'upar'} dhakelne ke liye aggressive ${dir < 0 ? 'selling' : 'buying'} shuru`);
+  }
+  function newDay() {
+    S.dayN++; S.prevClose = S.last;
+    let g = randn() * 0.0045 * S.last; if (rnd() < 0.1) g += (rnd() < 0.5 ? -1 : 1) * ri(60, 150);
+    g = Math.round(g); S.fair += g;
+    cancelWhere(() => true); S.stops = S.stops.filter(st => st.kind === 'sl');
+    if (S.hf.st !== 'idle') S.hf = { st: 'exit', exitBy: S.step + 10 };
+    S.last = Math.round(S.fair);
+    ['mm', 'hf', 'rt', 'nz'].forEach(o => S.day0[o] = pnl(o));
+    log('open', `Naya trading din. Pre-open auction mein price ${g >= 0 ? 'gap up' : 'gap down'} ${Math.abs(g)} pts pe khula (${fmt(S.prevClose)} → ${fmt(S.last)}). Raat bhar pade stop-loss ab trigger ho sakte hain`);
+  }
+  function cmd(name, a) {
+    const H = S.hf;
+    if (name === 'hunt') {
+      if (H.st !== 'idle') return 'HF abhi doosri chaal mein busy hai. Thoda ruko ya pehle "HF exit" dabao.';
+      const lv = hfLevels().filter(l => l.side === a);
+      if (lv.length) startHunt(a, lv[0].p, lv[0].why, true); else startHunt(a, Math.round(S.last + a * 12), 'koi obvious level nahi, 12 pts door', true);
+      return null;
+    }
+    if (name === 'ice') {
+      if (H.st !== 'idle') return 'HF abhi doosri chaal mein busy hai.';
+      const px = Math.round(S.last - a * ri(1, 3));
+      S.hf = { st: 'ice', dir: -a, px, q0: 0, until: S.step + ri(80, 120) }; S.hfPnl0 = pnl('hf');
+      log('ice', `HF (aapke kehne pe): ${fmt(px)} pe chupka hua bada ${a > 0 ? 'BUY' : 'SELL'} iceberg. Book mein sirf 40 lots dikhte hain, bharte hi refill hota hai`);
+      return null;
+    }
+    if (name === 'newsNow') { const j = a * ri(25, 45); S.fair += j; log('news', `Breaking news: asli value ${j > 0 ? 'upar' : 'neeche'} shift (~${Math.abs(j)} pts). Market maker turant quotes khiskata hai, informed traders market orders maarte hain`); return null; }
+    if (name === 'leak') {
+      if (S.pending) return 'Ek news pehle se pipeline mein hai.';
+      S.pending = { at: S.step + ri(80, 110), j: a * ri(25, 45) };
+      if (H.st === 'idle') H.until = 0;
+      log('leak', `Sirf HF ko pata hai: ~4-5 minute mein ${a > 0 ? 'achhi' : 'buri'} news aane wali hai. Dekho wo pehle se kaise position banata hai`);
+      return null;
+    }
+    if (name === 'exit') { if (H.st === 'idle') return 'HF already flat/idle hai.'; cancelWhere(o => o.o === 'hf'); S.hf = { st: 'exit', exitBy: S.step + 5 }; log('exit', 'HF (aapke kehne pe): sab chhodkar nikal raha hai'); return null; }
+    return 'unknown';
+  }
+  const tod = m => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(375 - m) / 40);
+  function hfStep() {
+    const H = S.hf, q = S.P.hf.q;
+    if (H.st === 'idle') {
+      if (S.step < H.until || !S.ctl.hfOn) return;
+      const edge = S.fair - S.last, pn = S.pending;
+      if (pn && pn.at - S.step > 35) {
+        const dir = pn.j > 0 ? -1 : 1;
+        const px = Math.round(S.last + dir * ri(1, 3));
+        S.hf = { st: 'ice', dir, px, q0: 0, until: pn.at - 4, newsAt: pn.at };
+        S.hfPnl0 = pnl('hf');
+        log('ice', `HF ko pehle se pata hai kuch aane wala hai. ${fmt(px)} pe chupka hua bada ${dir < 0 ? 'BUY' : 'SELL'} order (iceberg): book mein sirf 40 lots dikhte hain, bharte hi refill. Price ${dir < 0 ? 'neeche nahi gir pa raha' : 'upar nahi ja pa raha'}: absorption`);
+        return;
+      }
+      const lv = hfLevels().find(l => l.score >= 4 && Math.abs(l.p - S.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= 3);
+      if (lv && rnd() < 0.3 * Math.min(2, S.ctl.hfAgg)) { startHunt(lv.side, lv.p, lv.why, false); return; }
+      H.until = S.step + Math.round(ri(50, 110) / S.ctl.hfAgg);
+      return;
+    }
+    if (H.st === 'push') {
+      const sz = Math.round((ri(5, 10) + Math.floor(H.spent / 80)) * S.ctl.hfAgg);
+      market('hf', H.dir, sz); H.spent += sz;
+      if (!H.pre && Math.abs(S.last - H.target) <= 4) {
+        H.pre = true; const per = Math.ceil((H.spent + 60) / 3);
+        for (let k = 1; k <= 3; k++) limit('hf', -H.dir, H.target + H.dir * k, per);
+        log('trap', `HF ne stops ke thik ${H.dir < 0 ? 'neeche' : 'upar'} (${fmt(H.target + H.dir)} se ${fmt(H.target + H.dir * 3)}) chupchaap bade ${H.dir < 0 ? 'BUY' : 'SELL'} limit orders rakh diye. Ab stops trigger honge to unka maal seedha HF ko milega`);
+      }
+      if (H.dir < 0 ? S.last <= H.target - 1 : S.last >= H.target + 1) {
+        H.st = 'absorb'; H.px = S.last; H.q0 = q; H.until = S.step + ri(20, 34);
+        log('absorb', `Stop-loss trigger ho gaye. Retail ke panic ${H.dir < 0 ? 'sell' : 'buy'} orders HF ke resting orders mein bhar rahe hain (absorption). Isi se lambi ${H.dir < 0 ? 'neeche' : 'upar'} wali wick banti hai`);
+      } else if (H.spent > H.budget) { cancelWhere(o => o.o === 'hf'); H.st = 'exit'; H.exitBy = S.step + 20; log('exit', 'HF: push fail hua, stops tak nahi pahunch paaya. Position kaat raha hai'); }
+      return;
+    }
+    if (H.st === 'absorb' || H.st === 'ice') {
+      const s = -H.dir;
+      if (H.st === 'ice') { cancelWhere(o => o.o === 'hf'); limit('hf', s, H.px, 40); }
+      else if (q * s < 30) { cancelWhere(o => o.o === 'hf' && o.tag === 'abs'); limit('hf', s, S.last + H.dir, 30, { tag: 'abs' }); }
+      const net = (q - (H.q0 || 0)) * s;
+      if (S.step >= H.until || net >= 360) {
+        cancelWhere(o => o.o === 'hf');
+        if (q * s < 15 && (H.newsAt || (S.fair - S.last) * s < 2)) { H.st = 'exit'; H.exitBy = S.step + 30; log('exit', 'HF: absorb mein kaafi maal nahi mila, chhota position nikal raha hai'); return; }
+        H.st = 'markup'; H.px = S.last; H.until = H.newsAt ? H.newsAt + ri(12, 30) : S.step + ri(50, 100);
+        log('markup', `HF ke paas ab ${Math.abs(q)} lots ${s > 0 ? 'long' : 'short'} hain, sasta bharke. Ab bas wait: market maker price ko wapas fair value ki taraf le jaayega aur retail breakout pe ${s > 0 ? 'kharidega' : 'bechega'}`);
+      }
+      return;
+    }
+    if (H.st === 'markup') {
+      const s = -H.dir;
+      if (q * s < 40) market('hf', s, ri(6, 12)); else if (rnd() < 0.2) market('hf', s, ri(2, 5));
+      if (H.newsAt ? S.step >= H.until : ((S.last - S.fair) * s >= -1 || (S.last - H.px) * s >= 30 || S.step >= H.until)) {
+        H.st = 'exit'; H.exitBy = S.step + ri(60, 100);
+        log('exit', `HF: price wapas aa gaya. Ab ${s > 0 ? 'upar ke asks pe bechkar' : 'neeche ke bids pe khareedkar'} chupchaap nikal raha hai, retail ke FOMO orders ko maal de raha hai`);
+      }
+      return;
+    }
+    if (H.st === 'exit') {
+      cancelWhere(o => o.o === 'hf');
+      if (Math.abs(q) <= 6) {
+        if (q) market('hf', -Math.sign(q), Math.abs(q));
+        const made = pnl('hf') - S.hfPnl0;
+        log('flat', `HF flat. Is round ka P&L ≈ ${made >= 0 ? '+' : ''}${fmt(made)} points×lots`);
+        S.hf = { st: 'idle', until: S.step + Math.round(ri(60, 160) / S.ctl.hfAgg) }; return;
+      }
+      const s = -Math.sign(q);
+      if (S.step >= (H.exitBy || 0)) { market('hf', s, Math.min(Math.abs(q), ri(6, 12))); return; }
+      const px = s < 0 ? Math.max(bestAsk() || S.last + 1, Math.round(S.fair)) : Math.min(bestBid() || S.last - 1, Math.round(S.fair));
+      limit('hf', s, px, Math.min(Math.abs(q), 30));
+    }
+  }
+  function candleClose() {
+    const cs = S.candles.slice(-31);
+    if (cs.length > 5) {
+      const d = []; for (let i = 1; i < cs.length; i++) d.push(Math.log(cs[i].c / cs[i - 1].c));
+      const m = d.reduce((a, b) => a + b, 0) / d.length;
+      const sd = Math.sqrt(d.reduce((a, b) => a + (b - m) * (b - m), 0) / d.length);
+      S.iv = 0.88 * S.iv + 0.12 * Math.max(0.08, sd * Math.sqrt(375 * 252) * 1.1 + 0.01);
+    }
+  }
+  function step() {
+    if (S.ended) return;
+    if (S.step % S.SPC === 0) {
+      const t = S.candles.length;
+      if (t > 0 && t % S.dayLen === 0) newDay();
+      newCandle(); rtCandleStart();
+    }
+    const prev = S.last;
+    S.fair += randn() * 2.4 * tod(S.cur.m) * S.ctl.vol + (S.ctl.drift || 0);
+    if (!S.pending && rnd() < 0.0009) S.pending = { at: S.step + ri(70, 130), j: (rnd() < 0.5 ? -1 : 1) * ri(18, 40) };
+    if (S.pending && S.step >= S.pending.at) { const j = S.pending.j; S.pending = null; S.fair += j; log('news', `News public hui: asli value ${j > 0 ? 'upar' : 'neeche'} shift (~${Math.abs(j)} pts). Market maker quotes us taraf khiskata hai, informed traders market orders maarte hain`); }
+    mmStep(); nzStep(); rtStep(); hfStep();
+    S.volEW = 0.94 * S.volEW + 0.06 * Math.abs(S.last - prev);
+    S.flow *= 0.9;
+    S.step++;
+    if (S.step % S.SPC === 0) candleClose();
+  }
+  function N(x) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2); const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; }
+  function bs(Sp, K, T, iv, type) {
+    T = Math.max(T, 1e-7);
+    const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
+    const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
+    const g = nd / (Sp * v), thY = -Sp * nd * iv / (2 * Math.sqrt(T));
+    const perMin = thY / (252 * 375);
+    return type === 'CE' ? { p: c, d: N(d1), g, th: perMin } : { p, d: N(d1) - 1, g, th: perMin };
+  }
+  S.fn = { step, market, limit, addStop, cancel, cancelStop, cancelWhere, bestBid, bestAsk, pnl, clock, bs, fmt, clusters, hfLevels, cmd };
+  ['mm', 'hf', 'rt', 'nz'].forEach(o => S.day0[o] = 0);
+  return S;
+}
+if (typeof module !== 'undefined') module.exports = { makeSim };

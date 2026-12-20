@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SimSource } from '../core/data/SimSource';
+import type { Tick } from '../core/data/DataSource';
+import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
+import { SheetStore, type McpLike } from '../core/storage/SheetStore';
+import { SyncStore, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
+import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, type SavedLogin } from '../core/storage/Gateway';
+import { Login } from './Login';
+import { DRIVE } from '../core/storage/driveConfig';
+import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
+import { PATHS, SETTINGS, SIM_WORLD, type SettingsV2, type SimWorldV2 } from '../core/storage/schemas';
+import { SMART_DEFAULTS } from '../core/sim/lab';
+import { palette } from '../chart/themes';
+import type { Chart } from '../chart/Chart';
+import { TopBar } from './TopBar';
+import { ChartPanel } from './ChartPanel';
+import { Dock } from './Dock';
+import { SettingsDialog } from './SettingsDialog';
+import { ContextMenu, type MenuItem } from './ContextMenu';
+import { SimClock } from './SimClock';
+import { Splitter } from './Splitter';
+
+const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
+function useMediaQuery(q: string) {
+  const [m, setM] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => { const mq = window.matchMedia(q), h = () => setM(mq.matches); mq.addEventListener('change', h); return () => mq.removeEventListener('change', h); }, [q]);
+  return m;
+}
+const typingIn = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+import { clockTime, f2, speedLabel } from './format';
+
+interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null }
+/** Website version: who is signed in on this device. */
+export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void }
+
+/** Inside Claude the page can reach Google Sheets (Drive) through the user's connector. */
+type Claudeish = { use?: (name: string) => Promise<unknown> };
+const claudeHost = () => { const c = (window as unknown as { claude?: Claudeish }).claude; return c && typeof c.use === 'function' ? c : null; };
+async function connectDrive(): Promise<{ sheet: SheetStore } | { error: string } | null> {
+  const c = claudeHost();
+  if (!c) return null;
+  const mcp = await Promise.race([c.use!('mcp'), new Promise<null>(r => setTimeout(() => r(null), 20_000))]) as McpLike | null;
+  if (!mcp) return { error: 'Google Sheets is not available to this page.' };
+  const sheet = new SheetStore(mcp, DRIVE.sheetId);
+  try { await sheet.load(); return { sheet }; } catch (e) { return { error: errText(e) }; }
+}
+
+/** local: this device's copy. The website keeps none (MemoryStore); inside Claude it keeps a browser copy. */
+async function boot(remote: RemoteStore | null, driveError: string | null, local?: Store): Promise<Boot> {
+  const here = local ?? await openBestStore();
+  const store: Store = remote ? new SyncStore(here, remote) : here;
+  const s = await loadDoc(store, SETTINGS, PATHS.settings);
+  const w = await loadDoc(store, SIM_WORLD, PATHS.world);
+  const src = new SimSource(w.data.seed);
+  src.setCapital(s.data.paper.capital);
+  src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
+  if (!src.actions.length) src.setControls({ ...SMART_DEFAULTS });   // a new market starts with smart bots
+  let notice: string | null = null;
+  if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
+  if (s.status === 'newer' || w.status === 'newer') notice = 'Some saved data was created by a newer version of the terminal. It is shown read-only and will not be overwritten.';
+  return { store, settings: s.data, world: { ...w.data, steps: src.steps, actions: src.actions }, src, notice, drive: driveError };
+}
+
+export default function App() {
+  return claudeHost() ? <ClaudeApp /> : <SiteApp />;
+}
+
+/** Website version: sign in, then the market is read from and saved to Google Drive through the gatekeeper. */
+function SiteApp() {
+  const [login, setLogin] = useState<SavedLogin | null>(readLogin);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [b, setB] = useState<Boot | null>(null);
+  const [acct, setAcct] = useState<Account | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [run, setRun] = useState(0);
+  const label = useMemo(deviceLabel, []);
+  useEffect(() => {
+    if (!login) return;
+    let live = true; setB(null); setErr(null);
+    const gate = new Gateway(login.url, login.token);
+    const signOut = (m?: string) => { clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null); };
+    (async () => {
+      const remote = new GatewayStore(gate, deviceId());
+      await remote.load();
+      const res = await boot(remote, null, new MemoryStore());
+      if (live) { setAcct({ id: login.id, gate, signOut }); setB(res); }
+    })().catch(e => {
+      if (!live) return;
+      if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
+      else setErr((e as Error).message || String(e));
+    });
+    return () => { live = false; };
+  }, [login, run]);
+  if (!login) return <Login link={gatewayLink()} message={msg} label={label} onDone={l => { saveLogin(l); setMsg(null); setLogin(l); }} />;
+  if (err) return (
+    <div className="boot"><h1>NIFTY Terminal</h1><p className="err">Could not open your market: {err}</p>
+      <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
+  if (!b || !acct) return <div className="boot"><h1>NIFTY Terminal</h1><p className="muted">Opening your market from Google Drive…</p></div>;
+  return <Terminal key={run} boot={b} account={acct} restart={() => setRun(r => r + 1)} />;
+}
+
+/** Inside Claude: Google Drive through the Sheets connector, with a copy in this browser. */
+function ClaudeApp() {
+  const [b, setB] = useState<Boot | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [stage, setStage] = useState<'drive' | 'market'>('drive');
+  const [run, setRun] = useState(0);              // bumped to start again (e.g. after taking the market over)
+  const skip = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    let live = true; setB(null); setStage('drive');
+    (async () => {
+      const skipped = new Promise<'skip'>(r => { skip.current = () => r('skip'); });
+      const d = await Promise.race([connectDrive(), skipped]);
+      if (!live) return;
+      setStage('market');
+      const sheet = d && d !== 'skip' && 'sheet' in d ? d.sheet : null;
+      const error = d === 'skip' ? 'Skipped for this session.' : d && 'error' in d ? d.error : null;
+      const res = await boot(sheet, error);
+      if (live) setB(res);
+    })().catch(e => { if (live) setErr(String(e && e.message || e)); });
+    return () => { live = false; };
+  }, [run]);
+  if (err) return <div className="boot"><h1>NIFTY Terminal</h1><p className="err">Could not start: {err}</p></div>;
+  if (!b) return (
+    <div className="boot"><h1>NIFTY Terminal</h1>
+      {stage === 'drive'
+        ? <><p className="muted">Connecting to your Google Drive… If Claude asks for permission to use Google Sheets, choose Allow.</p>
+            <button className="btn" onClick={() => skip.current?.()}>Continue on this device only</button></>
+        : <p className="muted">Restoring your simulated market…</p>}
+    </div>);
+  return <Terminal key={run} boot={b} account={null} restart={() => setRun(r => r + 1)} />;
+}
+
+function deviceId(): string {
+  try { const k = 'nifty-device-id'; let id = localStorage.getItem(k); if (!id) { id = Math.random().toString(36).slice(2, 10); localStorage.setItem(k, id); } return id; }
+  catch { return 'session-' + Math.random().toString(36).slice(2, 8); }
+}
+function deviceLabel(): string {
+  const u = navigator.userAgent;
+  const os = /Android/.test(u) ? 'Android' : /iPhone|iPad/.test(u) ? 'iPhone/iPad' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'device';
+  const br = /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome' : /Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : 'browser';
+  return `${os} · ${br}`;
+}
+
+function Terminal({ boot, account, restart }: { boot: Boot; account: Account | null; restart: () => void }) {
+  const { store } = boot;
+  const sync = store instanceof SyncStore ? store : null;
+  const [syncState, setSyncState] = useState<SyncState>(sync ? { kind: 'ok', at: null } : { kind: 'off' });
+  const [holding, setHolding] = useState(!sync);              // this device runs the market (always true without Drive)
+  const holdingRef = useRef(holding); holdingRef.current = holding;
+  const [other, setOther] = useState<Lock | null>(null);
+  const myId = useMemo(deviceId, []), myLabel = useMemo(deviceLabel, []);
+  const claimedAt = useRef('');
+  const [src, setSrc] = useState(boot.src);
+  const [world, setWorld] = useState(boot.world);
+  const [settings, setSettings] = useState(boot.settings);
+  const [tick, setTick] = useState<Tick>(() => boot.src.tick());
+  const [tickKey, setTickKey] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeedState] = useState(1);
+  const [showSettings, setShowSettings] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
+  const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
+  const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
+  const chartRef = useRef<Chart | null>(null);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const narrow = useMediaQuery('(max-width: 1000px)');
+  const layout = settings.layout;
+  const [dockW, setDockW] = useState(layout.dockWidth);     // live value while dragging
+  const [chartH, setChartH] = useState(layout.chartHeight);
+  const [fs, setFs] = useState(false);                        // chart is full screen (browser API or fallback)
+  const [winW, setWinW] = useState(window.innerWidth);
+  useEffect(() => { const h = () => setWinW(window.innerWidth); window.addEventListener('resize', h); return () => window.removeEventListener('resize', h); }, []);
+  useEffect(() => { const h = () => setFs(!!document.fullscreenElement && document.fullscreenElement === cardRef.current); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h); }, []);
+
+  const feed = useMemo(() => src.chartFeed(), [src]);
+  const pal = useMemo(() => palette(settings.theme, settings.customColors), [settings.theme, settings.customColors]);
+
+  // theme for the whole app
+  useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
+
+  // live ticks
+  useEffect(() => src.subscribe(t => { setTick(t); setTickKey(k => k + 1); }), [src]);
+  // the market runs from the moment the terminal opens, at real-time speed, until the user pauses it
+  useEffect(() => {
+    src.breakMs = settings.sim.breakSec * 1000;
+    if (!holding) return;                                       // another device runs this market
+    src.play(1); setSpeedState(1); setPlaying(true);
+    return () => src.pause();
+  }, [src, holding]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ----- Google Drive: one device at a time -----
+  const claimNow = useCallback(async () => {
+    if (!sync) return;
+    const at = new Date().toISOString(); claimedAt.current = at;
+    await sync.claim({ deviceId: myId, label: myLabel, at });
+  }, [sync, myId, myLabel]);
+  useEffect(() => {
+    if (!sync) return;
+    sync.onState = setSyncState;
+    sync.onLost = lock => { src.pause(); setPlaying(false); setHolding(false); setOther(lock ?? { deviceId: '', label: 'another device', at: new Date().toISOString() }); };
+    sync.onSignedOut = () => account?.signOut('This device was signed out. Please sign in again.');
+  }, [sync, src, account]);
+  useEffect(() => {
+    if (!sync) return;
+    (async () => {
+      const lock = await sync.readLock(false);
+      if (lock && lock.deviceId !== myId && Date.now() - Date.parse(lock.at) < LOCK_STALE_MS) { setOther(lock); setHolding(false); }
+      else { await claimNow(); setHolding(true); }
+    })().catch(e => setSyncState({ kind: 'error', message: errText(e) }));
+  }, [sync]); // eslint-disable-line react-hooks/exhaustive-deps
+  const takeOver = async () => { try { await claimNow(); restart(); } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); } };
+
+  // saving
+  const persistWorld = useCallback(async () => {
+    if (!holdingRef.current) return;                            // never overwrite the device that runs the market
+    try { const w = { ...world, steps: src.steps, actions: src.actions }; await saveDoc(store, SIM_WORLD, PATHS.world, w); setSaved({ ok: true, at: new Date() }); }
+    catch { setSaved({ ok: false, at: null }); }
+  }, [store, src, world]);
+  useEffect(() => {
+    const t = setTimeout(async () => {
+      try { await saveDoc(store, SETTINGS, PATHS.settings, settings); setSaved({ ok: true, at: new Date() }); } catch { setSaved({ ok: false, at: null }); }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [settings, store]);
+  useEffect(() => { if (!playing) return; const t = setInterval(persistWorld, sync ? 5000 : 15000); return () => clearInterval(t); }, [playing, persistWorld, sync]);
+  useEffect(() => { src.onAction = () => { void persistWorld().then(() => sync?.flush()); }; return () => { src.onAction = null; }; }, [src, persistWorld, sync]);
+  useEffect(() => {                                             // every minute: check who runs the market, save to Drive
+    if (!sync || !holding) return;
+    const t = setInterval(async () => {
+      try {
+        const lock = await sync.readLock(true);
+        if (lock && lock.deviceId !== myId && lock.at > claimedAt.current) {
+          src.pause(); setPlaying(false); setHolding(false); setOther(lock); return;
+        }
+        await persistWorld(); await claimNow(); await sync.flush();
+      } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); }
+    }, 60_000);
+    return () => clearInterval(t);
+  }, [sync, holding, src, myId, persistWorld, claimNow]);
+  useEffect(() => {
+    const save = async () => { await persistWorld(); if (sync && holdingRef.current) await sync.flush(); };
+    const h = () => { if (document.visibilityState === 'hidden') void save(); };
+    document.addEventListener('visibilitychange', h); window.addEventListener('pagehide', save);
+    return () => { document.removeEventListener('visibilitychange', h); window.removeEventListener('pagehide', save); };
+  }, [persistWorld, sync]);
+
+  // keyboard: Alt+R resets the chart view, Shift+F toggles full screen
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'r' || e.key === 'R')) { e.preventDefault(); chartRef.current?.reset(); }
+      else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'F' || e.key === 'f') && !typingIn(e.target)) { e.preventDefault(); toggleFsRef.current(); }
+    };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, []);
+
+  const update = (s: SettingsV2) => { setSettings(s); src.setCapital(s.paper.capital); src.breakMs = s.sim.breakSec * 1000; setTickKey(k => k + 1); };
+  const togglePlay = () => {
+    if (!holding) { void takeOver(); return; }                 // Play on a device that does not run the market takes it over
+    if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(speed); setPlaying(true); }
+  };
+  const setSpeed = (sp: number) => { setSpeedState(sp); src.setSpeed(sp); };
+  const step = () => { if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); };
+  const openNow = () => { src.openNextSession(); persistWorld(); };
+
+  const newWorld = async (seed: number) => {
+    src.pause(); setPlaying(false);
+    const s2 = new SimSource(seed); s2.setCapital(settings.paper.capital); s2.setControls({ ...SMART_DEFAULTS });
+    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions };
+    await saveDoc(store, SIM_WORLD, PATHS.world, w);
+    setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setNotice(`New simulated market started (seed ${seed}).`);
+  };
+  const doExport = async () => {
+    await persistWorld();
+    const file = await exportAll(store), text = JSON.stringify(file, null, 1);
+    const name = `nifty-terminal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const c = claudeHost();
+    if (c) {             // inside Claude, files are handed over by the downloads capability
+      const dl = await c.use!('downloads') as { save(f: { filename: string; data: Blob | string }): Promise<unknown> } | null;
+      if (!dl) { setNotice('Downloads are not available here. Use Copy backup instead.'); return; }
+      try { await dl.save({ filename: name, data: new Blob([text], { type: 'application/json' }) }); } catch { setNotice('The download was not saved. Use Copy backup instead.'); }
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  const doCopy = async () => {
+    try { await persistWorld(); await navigator.clipboard.writeText(JSON.stringify(await exportAll(store), null, 1)); return true; } catch { return false; }
+  };
+  const doImport = async (f: File) => {
+    try {
+      const file = JSON.parse(await f.text()) as BackupFile;
+      await importAll(store, file);
+      if (sync) await sync.flush();
+      setShowSettings(false); restart();
+    } catch (e) { setNotice('Could not restore: ' + ((e as Error).message || e)); }
+  };
+
+  // ----- layout -----
+  const setLayout = (l: Partial<typeof layout>) => update({ ...settings, layout: { ...layout, ...l } });
+  const toggleFs = () => {
+    const el = cardRef.current; if (!el) return;
+    if (document.fullscreenElement) { document.exitFullscreen().catch(() => undefined); return; }
+    if (fs) { setFs(false); return; }                                   // leave the fallback mode
+    if (document.fullscreenEnabled && el.requestFullscreen) el.requestFullscreen().catch(() => setFs(true));
+    else setFs(true);                                                   // e.g. iPhone: fill the window instead
+  };
+  const toggleFsRef = useRef(toggleFs); toggleFsRef.current = toggleFs;
+  useEffect(() => { if (!fs || document.fullscreenElement) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setFs(false); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [fs]);
+  const openSettings = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined); setFs(false); setShowSettings(true); };
+  const resetLayout = () => { setDockW(DEFAULT_LAYOUT.dockWidth); setChartH(DEFAULT_LAYOUT.chartHeight); setLayout(DEFAULT_LAYOUT); };
+  const maxDock = Math.max(260, Math.min(760, winW - 480));
+  const dockWidth = Math.min(dockW, maxDock);
+  const dockOpen = layout.dockOpen || narrow;
+
+  const menuItems: MenuItem[] = menu ? [
+    { label: 'Reset chart view', hint: 'Alt+R', onClick: () => chartRef.current?.reset() },
+    { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },
+    { label: 'Go to live', onClick: () => chartRef.current?.goLive() },
+    { label: settings.chart.magnet ? 'Turn magnet off' : 'Turn magnet on', onClick: () => update({ ...settings, chart: { ...settings.chart, magnet: !settings.chart.magnet } }) },
+    { label: fs ? 'Exit full screen' : 'Full screen chart', hint: 'Shift+F', onClick: toggleFs },
+    ...(narrow ? [] : [{ label: layout.dockOpen ? 'Hide side panel' : 'Show side panel', onClick: () => setLayout({ dockOpen: !layout.dockOpen }) }]),
+    { label: 'Reset layout', onClick: resetLayout },
+    { label: 'Chart settings…', onClick: openSettings }
+  ] : [];
+
+  const session = src.session();
+  const prev = src.mk.prevClose(), change = (tick.spot - prev) / prev * 100;
+  const balance = src.getBalance().available;
+  const saveText = sync
+    ? syncState.kind === 'saving' ? 'Saving to Google Drive…'
+      : syncState.kind === 'error' ? 'Drive: ' + syncState.message
+      : syncState.kind === 'ok' && syncState.at ? `Saved to Drive ${clockTime(syncState.at)}` : 'Google Drive connected'
+    : saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
+  const saveOk = sync ? syncState.kind !== 'error' : saved.ok;
+
+  return (
+    <div className="app">
+      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} />
+      {other && !holding && (
+        <div className="banner warn" role="status">
+          <span>This market is running on another device ({other.label}, last saved {clockTime(new Date(other.at))}). Nothing you do here is saved until you take it over.</span>
+          <button className="btn primary" onClick={() => void takeOver()}>Use the market here</button>
+        </div>
+      )}
+      {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
+      <main className={'workspace' + (narrow ? ' narrow' : '')}
+        style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
+        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={tickKey} playing={playing} speed={speed} live={tick.live} session={session} onOpenNow={openNow} src={src}
+          onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
+          onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
+          cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
+          dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })} />
+        {narrow
+          ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
+              onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
+          : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
+              onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
+        {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing} />}
+      </main>
+      <footer className="statusbar">
+        <span className="pill sim">SIM</span>
+        <span className={'pill ' + (tick.market === 'closed' ? 'closed' : 'open')}>{tick.market === 'closed' ? 'Market closed' : 'Market open'}</span>
+        <span className="mono">{tick.date} · <SimClock src={src} /></span>
+        <span className="muted">{playing ? speedLabel(speed) : 'Paused'}</span>
+        <span className="muted">Simulated market. Not real NIFTY data.</span>
+        <span className="spacer" />
+        <span className="muted">{account ? `Signed in as ${account.id} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
+      </footer>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
+      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)}
+        onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
+    </div>
+  );
+}

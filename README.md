@@ -1,0 +1,119 @@
+# NIFTY Terminal v3
+
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.6.0 (20 Dec 2026): own website with your own sign-in.
+v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
+Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
+
+## How to open (any device): your own website
+- Open your terminal website (GitHub Pages, address in `docs/SETUP.md` once published) in any browser, on any device. Claude is not needed to use it.
+- Sign in with your own user ID and password. The device then remembers only the sign-in; it keeps no terminal data. Settings › Account lists the signed-in devices and can sign out one or all of them, or change the password.
+- Data path: website → your gatekeeper (Google Apps Script running inside your Google account, `server/Code.gs`) → the spreadsheet NIFTY_Terminal_Data in your Google Drive. The gatekeeper checks the sign-in on every request. It uses the same rows as before, so no data had to move.
+- Security: the password is never stored, only a salted, repeated SHA-256 fingerprint inside your Apps Script. 5 wrong tries lock sign-in for 15 minutes. First setup and a forgotten password need a setup code that only you can see in your Apps Script editor. A device unused for 180 days is signed out. The website code is public on GitHub but holds no passwords, keys or data.
+- One device runs the market at a time. A second device shows "This market is running on another device" and can take it over; the gatekeeper then refuses market saves from the first device, which stops within one save (about 5 seconds).
+- Setup steps: `docs/SETUP.md`.
+
+## How to open inside Claude (older way, still works)
+- Open the terminal inside Claude: https://claude.ai/artifact/Dr1n11PNwDZUJgWknxnzvY (private to your Claude account). Works on any computer or phone where you are signed in to Claude. The first time, Claude asks to let the page use Google Sheets: choose Allow.
+- Your data is saved in your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (a spreadsheet, one row per saved item). Everything saves by itself: to Google Drive every 5 seconds (Google allows about 60 writes a minute), at once on Pause or a Market Lab change, and when the page closes. This device also keeps a copy for speed; on opening, the newer copy wins.
+- One device runs the market at a time. Opening it on a second device shows "This market is running on another device" with a button to take it over there.
+- The seed never changes unless you start a new market yourself (Settings › Simulation), so the 5-year chart stays exactly the same everywhere. A test pins reference prices of the default seed's history so a code change cannot quietly alter it.
+
+## How to open on this PC only (offline)
+1. Double-click `Start Terminal.bat`.
+2. A black window opens (the local server) and the browser opens `http://localhost:51800/`.
+3. Keep the black window open while you use the terminal. Close it to stop.
+
+Only this computer can open that address. No Node.js and no admin rights are needed.
+If the local server cannot start, the batch file opens the offline version instead.
+`Start Terminal Offline.bat` opens `dist\index.html` directly. Data saved there is kept separately from the local-server version, and Google Drive sign-in (Release 2) will not work there. Use `Start Terminal.bat` as the normal way.
+
+## 5 years of history (any seed)
+- Every simulated market opens with just over 5 years of 1-minute candles (1,310 trading days, from late Nov 2021) and one more year of daily candles before that, so D, W and M show about 6 years and every intraday timeframe shows 5 years.
+- The history comes from a statistical model (`src/core/sim/history.ts`), not from the bots: it builds in under a second for any seed. The live market after 27 Nov 2026 is made by the bots.
+- It has market regimes (trend up, trend down, range, volatile, lasting days to weeks), day types (trend, range, reversal, news), opening gaps (some fill during the day), sudden moves with volume spikes, U-shaped intraday volume, and busier expiry days (last 90 minutes).
+- Expiry days follow the real NIFTY rule: Thursday until 28 Aug 2025, Tuesday from 2 Sep 2025, the trading day before on a holiday.
+- The calendar has the real NSE trading holidays for 2021–2026 (from NSE circulars, including late additions such as 15 Jan 2026), so those days have no candles. 2027 is provisional until NSE publishes its list (`src/core/sim/nseHolidays.ts`).
+- Checked over 8 seeds: typical daily move 0.87–1.03 %, gaps above 0.5 % on 8–12 % of days, biggest fall from a high 20–37 %. These are model numbers, not NIFTY data.
+
+## Market Lab (side panel → Market Lab)
+- The live market is made by bots: market makers (liquidity), hedge funds and sharks (stop hunts, traps, icebergs, trading ahead of news), Big Players (institutions working large buy or sell programs for 30–120 minutes, VWAP-style, sometimes a block at the open), retail traders (chasing moves, breakout stops) and noise.
+- Sliders set each group's strength from 0 % to 200 %. News and flash moves can be Off, Rare, Real or Frequent.
+- Real is a model estimate, not measured NIFTY data: minor news about 1.5 times a day, big news about once every 12 trading days (sometimes the hedge fund learns of it a few minutes early), flash moves about once every 8 trading days.
+- Make it happen now: big news up or down, flash move up or down, Big Player buy or sell program, stop hunt up or down.
+- Market events: public events (open, news, flash moves, stop cascades) always; hidden moves (hunts, icebergs, Big Player programs, liquidity changes) only with X-ray on. On the chart: N news, F flash move, O open.
+- Every change and command is saved with the exact engine step, so the same market comes back after a reload. A market saved before 0.4.0 keeps its past; smart bots start from where it stopped.
+
+## How the simulated market runs
+- It opens at real-time speed (1x: a 1-minute candle takes 1 real minute) every time you open the terminal, from exactly where you left it, and keeps running until you press Pause.
+- It does not run while the terminal is closed.
+- Next to the Play/Pause button a badge shows the state: LIVE (green, pulsing), PAUSED (amber) or CLOSED, with the sim time to the second. The button shows what it will do (▶ Play or ❚❚ Pause).
+- Market hours are like NIFTY: 09:15 to 15:30 on trading days, no weekends or holidays, and each new day opens with a gap.
+- At 15:30 it shows "Market closed", waits a short pause (10 s by default, Settings → Simulation, 0 allowed), then opens the next session at 09:15. "Open now" skips the pause.
+- Speeds: 1x (real), 5x, 10x, 60x, 300x, 3,600x, 18,000x. At 1x the price moves every 3 seconds (the engine runs 20 steps per minute).
+- The sim keeps correct time even when its browser tab is in the background; the screen just updates less often there.
+
+## What R1 contains
+| Part | Files | What it does |
+|---|---|---|
+| Local server | `serve.ps1`, `Start Terminal.bat` | Serves `dist` at a fixed localhost address (needed for Google sign-in later) |
+| Chart | `src/chart/Chart.ts`, `themes.ts` | Drag to pan, wheel zoom at the cursor, drag the price axis to scale, drag the time axis to change bar width, double-click an axis to reset, pinch zoom, crosshair, magnet, volume, VWAP, footprint, X-ray. 8 timeframes. 4 themes plus custom colours. No drawing tools (decided separately) |
+| App shell | `src/app/*` | English UI: top bar, chart toolbar, simulator controls, option chain, simulation panel, status bar, right-click menu, settings |
+| Layout | `src/app/App.tsx`, `src/app/Splitter.tsx` | Resizable side panel, hide/show panel, full screen chart, chart height on phones |
+| Settings | `src/app/SettingsDialog.tsx` | Paper capital (default ₹5,00,000, editable), theme and colours, new sim market, backup and restore, diagnostics |
+| Storage | `src/core/storage/*` | Every saved item is a versioned document. Old versions are upgraded by migrations, with a backup copy kept first. Data from a newer app version is never overwritten |
+| Sim clock | `src/core/data/SimSource.ts` | Real-time clock, speeds, market close and next session, resume from the saved seed and step count |
+| Engine, market, calculations | `src/core/sim/*`, `src/core/calc/*` | From Phase 1, unchanged |
+
+## Where data is saved
+- Website (and `Start Terminal.bat`, which now shows the same sign-in page): only Google Drive, through your gatekeeper. Nothing but the sign-in is kept in the browser.
+- Inside Claude: Google Drive through Claude's Sheets connector, plus a copy in the browser. Same spreadsheet, so both ways show the same market.
+- Settings save 0.4 s after a change. The sim saves every 15 s while playing, on Pause, on +1 min, and when the page is closed.
+- Settings are now version 2 (the old saved speed was dropped because the sim always opens at real-time speed). Version 1 data is upgraded automatically and a backup copy is kept.
+- Backup: Settings → Data & Backup → Download backup or Copy backup (one JSON file). Restore keeps a copy of the current data first.
+- Zerodha secrets will never be saved in the browser or on Drive.
+
+## Chart scrolling
+- Scroll freely both ways: past the latest candle until the screen is blank, and back to the oldest candle.
+- While the latest candle is on screen the chart moves with new candles and keeps the empty space you chose on the right. Live (or right-click → Go to live, or Alt+R) brings back the normal view.
+
+## Layout
+- Drag the bar between the chart and the side panel to make either wider. Double-click the bar to reset. Arrow keys work when the bar is focused.
+- The side-panel button in the chart toolbar hides the panel for a full-width chart, and shows it again.
+- Full screen chart: the button at the right of the chart toolbar, or Shift+F. Esc or Shift+F to leave. Opening Settings leaves full screen.
+- On narrow screens (phones) the side panel goes below the chart, and the bar under the chart changes the chart height.
+- Right-click → Reset layout restores the default sizes. All sizes are saved.
+
+## Shortcuts
+- Alt+R: reset chart view
+- Shift+F: full screen chart
+- Right-click on the chart: reset view, copy price, go to live, magnet, chart settings
+- Esc: close a menu or dialog
+
+## Tests
+- `tests/engine.parity.test.ts`: v2 and v3 produce identical output for the same seed.
+- `tests/calc.test.ts`: all numbers of the approved P1 and P3 patches.
+- `tests/simsource.test.ts`: data plug, resume from saved steps, editable capital, chart feed, real-time speed, background-tab timing, market close and next session, a 160-day saved world, the per-second clock.
+- `tests/storage.test.ts`: defaults, save and load, migration with backup (including settings v1 → v2), newer-version protection, backup export and import.
+- `tests/history.test.ts`: NSE holidays and holiday-shifted expiries, 5-year coverage, same seed = same history, history ends where the live market starts, daily move size, gaps, trends both ways, U-shaped volume, expiry-day behaviour, the expiry rule.
+- `tests/lab.test.ts`: smart bots for 10 days without broken numbers, Big Player programs per day, news pace, Off switches, exact replay of Market Lab changes and commands, busy bots, upgrade of an old saved market.
+- `tests/engine.parity.test.ts` now compares event kinds and times with v2 (the messages are in English now); with smart mode off the bots behave exactly as in v2.
+- `tests/sync.test.ts`: Google Drive rows, large documents split over cells, two devices (newer copy wins), the one-device lock, plain-language errors.
+- `tests/history.test.ts` also pins reference prices of seed 20261220's history.
+- `tests/gatekeeper.test.ts` (with `tests/gasMock.ts`, stand-ins for Google's services): setup code, password never stored, 15-minute lock after 5 wrong tries, no data without a device pass, sign out one/all devices, password change and reset, 180-day sign-out, reading the rows saved inside Claude, safe splitting of big documents, only the market-running device may change the market, three devices opening one market and a take-over.
+- Result on 20 Dec 2026: 74/74 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
+
+## Changing the code (needs Node.js)
+```
+npm install
+npm test          # all tests
+npm run dev       # live in the browser
+npm run build     # rebuilds dist\index.html
+```
+`node_modules` is not kept here because it is large. `npm install` brings it back.
+
+## Next releases
+R2 Google Drive sync (done: own website + own sign-in through a gatekeeper in your Google account; the Claude connector way still works), R3 sim realism (done so far: 5-year history with regimes, gaps, expiry days; Market Lab done; replay of past days comes with R4), R4 replay, paper trading and journal, R5 options planner with the approved Long/Short patch, risk monitor and alerts. Kite after the subscription. Mobile later.
+
+## Honesty
+The simulator teaches mechanics. It does not give an edge, and sim P&L is not proof of an edge.
+All sim data is synthetic and is always labelled SIM.

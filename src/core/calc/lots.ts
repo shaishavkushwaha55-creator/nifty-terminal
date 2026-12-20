@@ -1,0 +1,35 @@
+// Lots ka hisaab (tay hua, 20 Dec 2026):
+//   Risk ki seema: sabse bada N jisme (entry premium − SL premium) × lotSize × N ≤ maxLoss.  Charges NAHI gine jaate.
+//   Paise ki seema: sabse bada N jisme N × lotSize × entry premium ≤ balance.              Charges NAHI.
+//   Lots = dono mein chhota. Balance na ho (Kite na juda) to sirf risk ki seema.
+// Slippage nahi jodna (user ka faisla).
+
+export interface LotInput {
+  entryPrem: number;      // entry pe premium (1 unit)
+  slPrem: number;         // SL pe premium (patch end ke time pe, theta ke saath)
+  lotSize: number;        // Kite instrument list se (abhi 65)
+  maxLoss: number;        // range ka upar wala (jaise 30,000)
+  minLoss: number;        // range ka neeche wala (jaise 20,000)
+  balance: number | null; // available balance; null = pata nahi
+  freezeQty: number;      // ek order mein max qty (abhi 1,800)
+}
+export interface LotResult {
+  lots: number; nRisk: number; nFund: number | null; bind: 'risk' | 'paise';
+  riskPerLot: number; risk: number; need: number; inRange: boolean; below: boolean;
+  lotsPerOrder: number; orders: number;
+}
+
+export function suggestLots(i: LotInput): LotResult {
+  const riskPerLot = (i.entryPrem - i.slPrem) * i.lotSize;
+  const nRisk = riskPerLot > 0 ? Math.floor(i.maxLoss / riskPerLot) : 0;
+  const nFund = i.balance == null ? null : Math.floor(i.balance / (i.entryPrem * i.lotSize));
+  const lots = Math.max(0, nFund == null ? nRisk : Math.min(nRisk, nFund));
+  const bind = nFund != null && nFund < nRisk ? 'paise' : 'risk';
+  const risk = Math.round(riskPerLot * lots);
+  const lotsPerOrder = Math.floor(i.freezeQty / i.lotSize);
+  return {
+    lots, nRisk, nFund, bind, riskPerLot, risk, need: Math.round(i.entryPrem * i.lotSize * lots),
+    inRange: risk >= i.minLoss && risk <= i.maxLoss, below: risk < i.minLoss,
+    lotsPerOrder, orders: lots > 0 ? Math.ceil(lots / lotsPerOrder) : 0
+  };
+}

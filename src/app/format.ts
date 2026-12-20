@@ -1,0 +1,11 @@
+export const inr = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
+export const f2 = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const pct = (v: number) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';
+export const clockTime = (d: Date) => d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+export const TF_LIST: { tf: 1 | 5 | 15 | 60 | 240 | 'D' | 'W' | 'M'; label: string }[] = [
+  { tf: 1, label: '1m' }, { tf: 5, label: '5m' }, { tf: 15, label: '15m' }, { tf: 60, label: '1h' },
+  { tf: 240, label: '4h' }, { tf: 'D', label: 'D' }, { tf: 'W', label: 'W' }, { tf: 'M', label: 'M' }
+];
+/** Simulation speeds as multiples of real time (1x = one sim minute per real minute). */
+export const SPEEDS = [1, 5, 10, 60, 300, 3600, 18000];
+export const speedLabel = (s: number) => s === 1 ? '1x (real)' : s.toLocaleString('en-IN') + 'x';

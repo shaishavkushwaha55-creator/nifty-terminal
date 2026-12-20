@@ -1,0 +1,54 @@
+// The documents the terminal saves (R1). New fields get defaults automatically;
+// changes in shape bump the version and add a migration.
+import type { DocDef } from './docs';
+import type { Timeframe } from '../data/DataSource';
+import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
+
+export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
+export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
+
+/** Current settings shape (version 2). v1 had sim: { speed } (speed in sim minutes per real second). */
+export interface SettingsV2 {
+  theme: ThemeName;
+  customColors: Partial<ChartColors> | null;   // user overrides on top of the theme
+  chart: { tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean };
+  paper: { capital: number };
+  sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
+  risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean };
+  /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
+  layout: { dockWidth: number; dockOpen: boolean; chartHeight: number };
+}
+
+export const SETTINGS: DocDef<SettingsV2> = {
+  schema: 'settings',
+  version: 2,
+  defaults: () => ({
+    theme: 'graphite',
+    customColors: null,
+    chart: { tf: 5, type: 'candle', volume: true, vwap: true, xray: false, magnet: false },
+    paper: { capital: 500000 },
+    sim: { breakSec: 10 },
+    risk: { minLoss: 20000, maxLoss: 30000, rr: 2, chargesInPnl: true },
+    layout: { dockWidth: 340, dockOpen: true, chartHeight: 520 }
+  }),
+  migrations: {
+    // v1 → v2: the sim always opens at real-time speed now, so the saved speed is dropped.
+    1: (old) => ({ ...old, sim: { breakSec: 10 } })
+  }
+};
+
+export interface SimWorldV1 { seed: number; steps: number; createdAt: string; engine: string }
+/** v2 (Release 3): every Market Lab change and command with its step, for exact replay. */
+export interface SimWorldV2 extends SimWorldV1 { actions: WorldAction[] }
+
+export const SIM_WORLD: DocDef<SimWorldV2> = {
+  schema: 'sim-world',
+  version: 2,
+  defaults: () => ({ seed: 20261220, steps: 0, createdAt: new Date().toISOString(), engine: 'smart@1', actions: [] }),
+  migrations: {
+    // v1 → v2: the saved market keeps its past; smart bots and real-like events start from where it stopped
+    1: (old) => ({ ...old, engine: 'smart@1', actions: [{ step: old.steps || 0, kind: 'ctl', data: { ...SMART_DEFAULTS } }] })
+  }
+};
+
+export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default' };
