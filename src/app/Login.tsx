@@ -57,7 +57,8 @@ export function Login({ link, message, label, onDone }: Props) {
   return (
     <div className="login-wrap">
       <form className="login" onSubmit={submit} noValidate>
-        <h1>NIFTY Terminal</h1>
+        <h1 className="brand-name">MAARG</h1>
+        <p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p>
         <p className="muted">{stage === 'setup' ? 'First-time setup' : stage === 'link' ? 'Connect your gatekeeper' : 'Sign in'}</p>
 
         {stage === 'checking' && <p className="muted">Contacting your gatekeeper…</p>}

@@ -1,6 +1,10 @@
-# NIFTY Terminal v3
+# MAARG
 
-Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.6.0 (20 Dec 2026): own website with your own sign-in.
+*Khoji ko maarg mil jayega.* (The seeker will find the path.)
+
+MAARG is the name of this terminal since 20 Dec 2026 (formerly "NIFTY Terminal v3"). The folder, the GitHub link, the Drive folder and saved data keep their old names, so nothing had to move.
+
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.6.1 (20 Dec 2026): own website with your own sign-in; new name MAARG.
 v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 

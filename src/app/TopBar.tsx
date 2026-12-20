@@ -14,7 +14,7 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
     <header className="topbar">
       <div className="ribbon sim" />
       <div className="row">
-        <div className="brand"><span className="logo" aria-hidden="true">N</span><span>NIFTY Terminal</span></div>
+        <div className="brand" title="MAARG: Khoji ko maarg mil jayega. (The seeker will find the path.)"><span className="logo" aria-hidden="true">M</span><span className="brand-name">MAARG</span><span className="brand-tag">Khoji ko maarg mil jayega.</span></div>
         <nav aria-label="Workspaces" className="tabs">
           {WORKSPACES.map(w => (
             <button key={w.name} className={w.soon ? '' : 'on'} disabled={!!w.soon} title={w.soon ? 'Coming in ' + w.soon : undefined}>{w.name}</button>

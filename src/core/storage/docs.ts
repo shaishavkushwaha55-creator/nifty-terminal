@@ -3,7 +3,7 @@
 // Before any migration, the original is copied to backups/ so nothing is ever lost.
 import type { Envelope, Store } from './Store';
 
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.6.1';
 
 export interface DocDef<T> {
   schema: string;
@@ -51,7 +51,7 @@ export async function exportAll(store: Store): Promise<BackupFile> {
 }
 
 export async function importAll(store: Store, file: BackupFile): Promise<number> {
-  if (file.kind !== 'nifty-terminal-backup') throw new Error('This is not a NIFTY Terminal backup file.');
+  if (file.kind !== 'nifty-terminal-backup') throw new Error('This is not a MAARG backup file.');
   let n = 0;
   for (const [p, e] of Object.entries(file.docs)) {
     if (p.startsWith('backups/')) continue;

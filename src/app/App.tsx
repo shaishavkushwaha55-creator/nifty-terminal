@@ -93,9 +93,9 @@ function SiteApp() {
   }, [login, run]);
   if (!login) return <Login link={gatewayLink()} message={msg} label={label} onDone={l => { saveLogin(l); setMsg(null); setLogin(l); }} />;
   if (err) return (
-    <div className="boot"><h1>NIFTY Terminal</h1><p className="err">Could not open your market: {err}</p>
+    <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
       <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
-  if (!b || !acct) return <div className="boot"><h1>NIFTY Terminal</h1><p className="muted">Opening your market from Google Drive…</p></div>;
+  if (!b || !acct) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">Opening your market from Google Drive…</p></div>;
   return <Terminal key={run} boot={b} account={acct} restart={() => setRun(r => r + 1)} />;
 }
 
@@ -120,9 +120,9 @@ function ClaudeApp() {
     })().catch(e => { if (live) setErr(String(e && e.message || e)); });
     return () => { live = false; };
   }, [run]);
-  if (err) return <div className="boot"><h1>NIFTY Terminal</h1><p className="err">Could not start: {err}</p></div>;
+  if (err) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not start: {err}</p></div>;
   if (!b) return (
-    <div className="boot"><h1>NIFTY Terminal</h1>
+    <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p>
       {stage === 'drive'
         ? <><p className="muted">Connecting to your Google Drive… If Claude asks for permission to use Google Sheets, choose Allow.</p>
             <button className="btn" onClick={() => skip.current?.()}>Continue on this device only</button></>
@@ -273,7 +273,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const doExport = async () => {
     await persistWorld();
     const file = await exportAll(store), text = JSON.stringify(file, null, 1);
-    const name = `nifty-terminal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const name = `maarg-backup-${new Date().toISOString().slice(0, 10)}.json`;
     const c = claudeHost();
     if (c) {             // inside Claude, files are handed over by the downloads capability
       const dl = await c.use!('downloads') as { save(f: { filename: string; data: Blob | string }): Promise<unknown> } | null;
