@@ -1,7 +1,8 @@
 // Canvas chart: TypeScript port of v2's chart.js (pan, zoom, axis scaling, pinch, crosshair,
-// volume, VWAP, footprint, X-ray). Drawing tools are intentionally not included (decision of 20 Dec 2026).
+// volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
+import { distToSegment, extendRay, gOfIndex, indexOfG, isLocked, newId, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Pt, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -24,6 +25,10 @@ export interface ChartCallbacks {
   onContext?: (info: { x: number; y: number; price: number | null }) => void;
   onBarSelect?: (bar: FeedBar | null) => void;
   onViewChange?: () => void;
+  /** Drawing tools: selection changed, a tool finished, or a text drawing needs its words. */
+  onDrawingSelect?: (id: string | null) => void;
+  onToolDone?: () => void;
+  onTextRequest?: (req: { anchor: Anchor } | { id: string }) => void;
 }
 /** end = index of the bar at the right edge (fractional; past the last bar = empty space).
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
@@ -40,6 +45,13 @@ export class Chart {
   private view!: View; private C!: ChartPalette;
   private drag: any = null; private pinch: any = null; private pointers = new Map<number, { x: number; y: number }>();
   private ro: ResizeObserver; private raf = 0;
+  // drawing tools
+  private ds: DrawingSet | null = null;
+  tool: ToolKind | null = null;
+  style: DrawStyle = { color: '#2962ff', width: 2, dash: false, fill: true };
+  showDrawings = true;
+  selected: string | null = null;
+  private creating: { kind: ToolKind; a: Anchor; b: Anchor; moved: boolean; x0: number; y0: number } | null = null;
 
   constructor(private host: HTMLElement, private feed: ChartFeed, private pal: ChartPalette, private cb: ChartCallbacks = {}) {
     this.cv = document.createElement('canvas');
@@ -55,6 +67,10 @@ export class Chart {
   setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
   setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.st.selBar = null; this.draw(); }
+  setDrawings(ds: DrawingSet | null) { this.ds = ds; this.draw(); }
+  setTool(t: ToolKind | null) { this.tool = t; this.creating = null; if (t) this.select(null); this.cv.style.cursor = t ? 'crosshair' : ''; this.draw(); }
+  select(id: string | null) { if (this.selected === id) return; this.selected = id; this.cb.onDrawingSelect?.(id); this.requestDraw(); }
+  cancelDrawing() { if (this.creating) { this.creating = null; this.draw(); return true; } return false; }
   /** Coalesce redraws to one per animation frame. */
   requestDraw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
 
@@ -90,6 +106,17 @@ export class Chart {
     return b.m === 0 || first ? d.getDate() + ' ' + MON[d.getMonth()] : this.feed.hhmm(b.m);
   }
   priceAt(y: number) { return this.G ? this.pOfY(y) : null; }
+  private span = () => this.feed.TF[String(this.st.tf)] || 1;
+  /** Pixel → time/price anchor (snapped to the nearest open/high/low/close when the magnet is on). */
+  private anchorAt(x: number, y: number): Anchor {
+    let idx = this.iOfX(x), p = this.pOfY(y);
+    if (this.st.magnet) {
+      const bi = Math.round(idx);
+      if (bi >= 0 && bi < this.NB) { const b = this.B[bi]; let best = b.c; for (const v of [b.o, b.h, b.l, b.c]) if (Math.abs(v - p) < Math.abs(best - p)) best = v; p = best; idx = bi; }
+    }
+    return { g: gOfIndex(this.B, this.NB, idx, this.span()), p: Math.round(p * 100) / 100 };
+  }
+  private px(a: Anchor): Pt { return { x: this.xOfI(indexOfG(this.B, this.NB, a.g, this.span())), y: this.yOfP(a.p) }; }
 
   // ----- draw -----
   draw() {
@@ -163,6 +190,7 @@ export class Chart {
       for (const k in agg) { const [p, s] = k.split('|').map(Number), len = agg[k] / mq * wmax; ctx.fillStyle = s < 0 ? C.dn : C.up; ctx.globalAlpha = 0.55; ctx.fillRect(pw - len, this.yOfP(p) - hh / 2, len, hh); }
       ctx.globalAlpha = 1; ctx.fillStyle = C.text; ctx.font = '11px Manrope, Inter, sans-serif'; ctx.textAlign = 'right'; ctx.fillText('Hidden stop orders (X-ray)', pw - 4, G.bot - 6); ctx.textAlign = 'left';
     }
+    this.drawDrawings();
     const ov = this.cb.overlays ? this.cb.overlays() : [];
     ov.forEach(o => this.hline(o.p, o.color || C.you, o.dash || [], o.label));
     const lastP = feed.spot(), lb = B[NB - 1], lastCol = lb && lb.c >= lb.o ? C.up : C.dn;
@@ -176,6 +204,10 @@ export class Chart {
     let lastX = -1e9; tlabels.forEach(([x, t]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillText(t, x, ph + axisH / 2); lastX = x; } });
     ctx.textAlign = 'left';
     ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
+    for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
+      const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : d.id === this.selected ? d.pts.map(q => q.p) : [];
+      for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p));
+    }
     if (lastP >= G.ymin && lastP <= G.ymax) this.axisTag(lastP, lastCol, this.fmtP(lastP));
     if (st.cross && st.cross.x < pw && st.cross.y < ph) {
       const x = st.cross.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
@@ -262,6 +294,110 @@ export class Chart {
     }
   }
 
+  // ----- drawings -----
+  private visibleDrawings(): Drawing[] {
+    if (!this.ds || !this.showDrawings) return [];
+    return this.ds.list().filter(d => visibleOn(d, this.st.tf, this.ds!.folders));
+  }
+  private drawDrawings() {
+    const list = this.visibleDrawings();
+    if (this.creating) {
+      const c = this.creating;
+      list.push({ id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
+    }
+    for (const d of list) this.drawOne(d, d.id === this.selected || d.id === '_new');
+  }
+  private drawOne(d: Drawing, sel: boolean) {
+    const { ctx, G } = this, s = d.style, P = d.pts.map(a => this.px(a));
+    ctx.save();
+    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(s.dash ? [6, 4] : []);
+    const line = (a: Pt, b: Pt) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
+    const [a, b] = P;
+    switch (d.kind) {
+      case 'trend': line(a, b); break;
+      case 'ray': line(a, extendRay(a, b, G.pw, G.ph)); break;
+      case 'arrow': {
+        line(a, b); const ang = Math.atan2(b.y - a.y, b.x - a.x), L = 8 + s.width * 2;
+        ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x - L * Math.cos(ang - 0.45), b.y - L * Math.sin(ang - 0.45)); ctx.lineTo(b.x - L * Math.cos(ang + 0.45), b.y - L * Math.sin(ang + 0.45)); ctx.closePath(); ctx.fill();
+        break;
+      }
+      case 'hline': line({ x: 0, y: a.y }, { x: G.pw, y: a.y }); break;
+      case 'hray': line(a, { x: G.pw, y: a.y }); break;
+      case 'vline': line({ x: a.x, y: 0 }, { x: a.x, y: G.ph }); break;
+      case 'rect': {
+        const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+        if (s.fill) { ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; }
+        ctx.strokeRect(x, y, w, h); break;
+      }
+      case 'text': {
+        ctx.font = `600 ${12 + s.width}px Manrope, Inter, sans-serif`; ctx.textBaseline = 'bottom';
+        ctx.fillText(d.text || 'Text', a.x, a.y);
+        if (sel) { const w = ctx.measureText(d.text || 'Text').width; ctx.globalAlpha = 0.5; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(a.x - 3, a.y - 17 - s.width, w + 6, 20 + s.width); ctx.globalAlpha = 1; }
+        break;
+      }
+      case 'range': {
+        const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+        ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.lineWidth = 1;
+        const xm = (a.x + b.x) / 2; line({ x: xm, y: a.y }, { x: xm, y: b.y });
+        const dp = d.pts[1].p - d.pts[0].p, pct = dp / d.pts[0].p * 100;
+        const bars = Math.round(Math.abs(indexOfG(this.B, this.NB, d.pts[1].g, this.span()) - indexOfG(this.B, this.NB, d.pts[0].g, this.span())));
+        const t = `${dp >= 0 ? '+' : '−'}${Math.abs(dp).toFixed(2)} (${dp >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%) · ${bars} bar${bars === 1 ? '' : 's'}`;
+        ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.setLineDash([]);
+        const tw = ctx.measureText(t).width + 12, ty = dp >= 0 ? y - 22 : y + h + 4;
+        ctx.fillStyle = s.color; ctx.fillRect(xm - tw / 2, ty, tw, 18); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText(t, xm, ty + 9); ctx.textAlign = 'left';
+        break;
+      }
+    }
+    if (sel) {
+      ctx.setLineDash([]); ctx.lineWidth = 1.5;
+      const hs = d.kind === 'hline' ? [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }] : d.kind === 'vline' ? [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }] : P;
+      for (const h of hs) { ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = this.C.bg; ctx.fill(); ctx.strokeStyle = s.color; ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+  /** Topmost drawing under a point: which handle (index) or the body (-1). */
+  private hitDrawing(p: Pt): { d: Drawing; handle: number } | null {
+    const list = this.visibleDrawings(), tol = 6, G = this.G;
+    const sel = list.find(d => d.id === this.selected);
+    const order = sel ? [sel, ...list.filter(d => d !== sel).reverse()] : [...list].reverse();
+    for (const d of order) {
+      const P = d.pts.map(a => this.px(a)), [a, b] = P;
+      const hp = d.kind === 'hline' ? [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }] : d.kind === 'vline' ? [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }] : P;
+      if (d.id === this.selected) { const h = hp.findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= 8); if (h >= 0) return { d, handle: h }; }
+      let hit = false;
+      switch (d.kind) {
+        case 'trend': case 'arrow': hit = distToSegment(p, a, b) <= tol; break;
+        case 'ray': hit = distToSegment(p, a, extendRay(a, b, G.pw, G.ph)) <= tol; break;
+        case 'hline': hit = Math.abs(p.y - a.y) <= tol; break;
+        case 'hray': hit = p.x >= a.x - tol && Math.abs(p.y - a.y) <= tol; break;
+        case 'vline': hit = Math.abs(p.x - a.x) <= tol; break;
+        case 'rect': case 'range': {
+          const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+          const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
+          const edge = inside && (Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol);
+          hit = d.kind === 'range' || d.style.fill ? inside : edge; break;
+        }
+        case 'text': {
+          this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`;
+          const w = this.ctx.measureText(d.text || 'Text').width;
+          hit = p.x >= a.x - 3 && p.x <= a.x + w + 3 && p.y >= a.y - 18 - d.style.width && p.y <= a.y + 3; break;
+        }
+      }
+      if (hit) return { d, handle: -1 };
+    }
+    return null;
+  }
+  private finishCreate() {
+    const c = this.creating; if (!c || !this.ds) return;
+    this.creating = null;
+    if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
+    const now = new Date().toISOString();
+    const d: Drawing = { id: newId(), kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: { ...this.style }, folder: null,
+      hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
+    this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
+  }
+
   // ----- interactions -----
   reset() { const v = this.view || this.getView(); v.bw = this.st.type === 'flow' ? (this.isMobile() ? 70 : 96) : (this.isMobile() ? 6 : 8); v.end = null; v.autoY = true; this.draw(); }
   /** Back to the latest candle with the normal right margin. */
@@ -281,6 +417,25 @@ export class Chart {
       const G = this.G, view = this.view;
       if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; return; }
       if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
+      if (this.ds && this.tool) {                                   // drawing: by dragging, or click then click
+        const a = this.anchorAt(p.x, p.y);
+        if (this.creating) { this.creating.b = a; this.finishCreate(); return; }
+        this.creating = { kind: this.tool, a, b: a, moved: false, x0: p.x, y0: p.y };
+        if (toolPoints(this.tool) === 1) { this.finishCreate(); return; }
+        this.drag = { k: 'create' }; this.draw(); return;
+      }
+      if (this.ds && this.showDrawings) {
+        const hit = this.hitDrawing(p);
+        if (hit) {
+          this.select(hit.d.id);
+          if (!isLocked(hit.d, this.ds.folders)) {
+            this.ds.checkpoint();
+            this.drag = hit.handle >= 0 ? { k: 'handle', id: hit.d.id, h: hit.handle }
+              : { k: 'move', id: hit.d.id, x0: p.x, y0: p.y, pts: hit.d.pts.map(q => ({ ...q })), moved: false };
+            this.draw(); return;
+          }
+        } else if (this.selected) this.select(null);
+      }
       this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() };
     });
     cv.addEventListener('pointermove', e => {
@@ -293,7 +448,35 @@ export class Chart {
       }
       if (e.pointerType === 'mouse' || this.drag) this.st.cross = p;
       const drag = this.drag;
-      if (!drag) { this.requestDraw(); return; }
+      if (this.creating && G && (drag?.k === 'create' || !drag)) {          // the second point follows the pointer
+        this.creating.b = this.anchorAt(p.x, p.y);
+        if (Math.hypot(p.x - this.creating.x0, p.y - this.creating.y0) > 4) this.creating.moved = true;
+        this.requestDraw(); return;
+      }
+      if (drag && this.ds && (drag.k === 'handle' || drag.k === 'move')) {
+        const d = this.ds.items[drag.id]; if (!d) return;
+        if (drag.k === 'handle') {
+          const pts = d.pts.map(q => ({ ...q }));
+          const a = this.anchorAt(p.x, p.y);
+          if (d.kind === 'hline' || d.kind === 'hray') pts[0] = { g: d.kind === 'hray' ? a.g : pts[0].g, p: a.p };
+          else if (d.kind === 'vline') pts[0] = { g: a.g, p: pts[0].p };
+          else pts[drag.h] = a;
+          this.ds.update(d.id, { pts }, false);
+        } else {
+          if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
+          const dIdx = (p.x - drag.x0) / view.bw, dP = this.pOfY(p.y) - this.pOfY(drag.y0), sp = this.span();
+          const pts = (drag.pts as Anchor[]).map(q => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 }));
+          this.ds.update(d.id, { pts }, false);
+        }
+        this.requestDraw(); return;
+      }
+      if (!drag) {
+        if (this.ds && this.showDrawings && !this.tool && e.pointerType === 'mouse' && G) {
+          const hit = this.hitDrawing(p);
+          this.cv.style.cursor = hit ? (hit.handle >= 0 ? 'pointer' : isLocked(hit.d, this.ds.folders) ? 'default' : 'move') : '';
+        }
+        this.requestDraw(); return;
+      }
       if (drag.k === 'pan') {
         const dx = p.x - drag.x0, dy = p.y - drag.y0; if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
         this.setEnd(drag.end0 - dx / view.bw);
@@ -309,6 +492,8 @@ export class Chart {
     const up = (e: PointerEvent) => {
       this.pointers.delete(e.pointerId); if (this.pointers.size < 2) this.pinch = null;
       const drag = this.drag; if (!drag) return;
+      if (drag.k === 'create') { this.drag = null; if (this.creating?.moved) this.finishCreate(); else this.draw(); return; }   // no drag: wait for the second click
+      if (drag.k === 'handle' || drag.k === 'move') { this.drag = null; this.draw(); return; }
       if (drag.k === 'pan' && !drag.moved && performance.now() - drag.t0 < 500) {
         const p = this.pos(e), i = Math.round(this.iOfX(p.x));
         if (i >= 0 && i < this.NB) { this.st.selBar = this.st.selBar === i ? null : i; if (this.cb.onBarSelect) this.cb.onBarSelect(this.st.selBar == null ? null : this.B[i]); }
@@ -327,6 +512,10 @@ export class Chart {
       this.setEnd(ci - 0.5 + (G.pw - Math.min(p.x, G.pw)) / view.bw);
       this.requestDraw();
     }, { passive: false });
-    cv.addEventListener('dblclick', e => { const p = this.pos(e); if (!this.G) return; if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset(); });
+    cv.addEventListener('dblclick', e => {
+      const p = this.pos(e); if (!this.G) return;
+      if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset();
+      else if (this.ds && !this.tool) { const hit = this.hitDrawing(p); if (hit && hit.d.kind === 'text' && !isLocked(hit.d, this.ds.folders)) this.cb.onTextRequest?.({ id: hit.d.id }); }
+    });
   }
 }

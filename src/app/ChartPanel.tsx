@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Chart, type ChartFeed } from '../chart/Chart';
 import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
+import { isLocked, newId, type Anchor, type DrawingSet, type DrawStyle, type ToolKind } from '../chart/drawings';
+import { DrawingToolbar, SelectionBar, TextDialog } from './DrawingToolbar';
 
 interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
@@ -18,6 +20,10 @@ interface Props {
   height?: number;                      // fixed chart height on narrow screens
   dockOpen: boolean | null;             // null = side panel button not shown (narrow screens)
   onDock: () => void;
+  // drawing tools
+  ds: DrawingSet; dsVersion: number; tool: ToolKind | null; onTool: (t: ToolKind | null) => void;
+  selected: string | null; onSelect: (id: string | null) => void;
+  drawStyle: DrawStyle; onDrawStyle: (s: DrawStyle) => void;
 }
 
 export function ChartPanel(p: Props) {
@@ -25,12 +31,57 @@ export function ChartPanel(p: Props) {
   const cbs = useRef(p);
   cbs.current = p;
 
+  const [textReq, setTextReq] = useState<{ anchor: Anchor } | { id: string } | null>(null);
   useEffect(() => {
-    const c = new Chart(host.current!, p.feed, p.pal, { onContext: info => cbs.current.onContext(info) });
+    const c = new Chart(host.current!, p.feed, p.pal, {
+      onContext: info => cbs.current.onContext(info),
+      onDrawingSelect: id => cbs.current.onSelect(id),
+      onToolDone: () => cbs.current.onTool(null),
+      onTextRequest: r => setTextReq(r)
+    });
     c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet });
+    c.style = p.drawStyle; c.showDrawings = p.chart.drawings !== false; c.setDrawings(p.ds);
     p.chartRef.current = c;
     return () => { c.destroy(); p.chartRef.current = null; };
-  }, [p.feed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [p.feed, p.ds]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const c = p.chartRef.current; if (c && c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { p.chartRef.current?.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const c = p.chartRef.current; if (c) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const c = p.chartRef.current; if (c) { c.showDrawings = p.chart.drawings !== false; if (!c.showDrawings) p.onSelect(null); c.requestDraw(); } }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
+  const deleteSelected = () => {
+    const id = p.selected, d = id ? p.ds.items[id] : null;
+    if (d && !isLocked(d, p.ds.folders)) { p.ds.remove([d.id]); p.onSelect(null); }
+  };
+  // keyboard: Delete removes, Esc cancels or deselects, Ctrl+Z / Ctrl+Y undo and redo, Alt+T/H/V pick a tool
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      const P = cbs.current, c = P.chartRef.current;
+      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected) P.onSelect(null); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected) { e.preventDefault(); deleteSelectedRef.current(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const m: Record<string, ToolKind> = { t: 'trend', h: 'hline', v: 'vline' }, tool = m[e.key.toLowerCase()];
+        if (tool) { e.preventDefault(); P.onTool(tool); }
+      }
+    };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, []);
+  const deleteSelectedRef = useRef(deleteSelected); deleteSelectedRef.current = deleteSelected;
+  // a selected drawing that was undone or deleted elsewhere is no longer selected
+  useEffect(() => { if (p.selected && !p.ds.items[p.selected]) p.onSelect(null); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveText = (text: string) => {
+    const r = textReq; setTextReq(null); if (!r) return;
+    if ('id' in r) p.ds.update(r.id, { text });
+    else {
+      const now = new Date().toISOString(), id = newId();
+      p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: p.chart.tf, created: now, updated: now });
+      p.onSelect(id);
+    }
+  };
 
   useEffect(() => { p.chartRef.current?.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -84,7 +135,14 @@ export function ChartPanel(p: Props) {
         </div>
       </div>
       <div className="chart-wrap">
+        <DrawingToolbar tool={p.tool} onTool={p.onTool} ds={p.ds} version={p.dsVersion} shown={p.chart.drawings !== false}
+          onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} />
         <div className="chart-host" ref={host} />
+        {p.selected && p.ds.items[p.selected] && (
+          <SelectionBar ds={p.ds} id={p.selected} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect(null)}
+            onEditText={() => setTextReq({ id: p.selected! })} />
+        )}
+        {textReq && <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />}
         {p.session.market === 'closed' && (
           <div className="closed-chip" role="status">
             <b>Market closed</b>

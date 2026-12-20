@@ -4,6 +4,7 @@ import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
 import type { PaperSnapshot } from '../data/SimSource';
+import type { Drawing, Folder } from '../../chart/drawings';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
 export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
@@ -12,7 +13,7 @@ export interface ChartColors { bg: string; grid: string; text: string; up: strin
 export interface SettingsV2 {
   theme: ThemeName;
   customColors: Partial<ChartColors> | null;   // user overrides on top of the theme
-  chart: { tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean };
+  chart: { tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean; drawings?: boolean };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
   risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean };
@@ -55,5 +56,13 @@ export const SIM_WORLD: DocDef<SimWorldV2> = {
     1: (old) => ({ ...old, engine: 'smart@1', actions: [{ step: old.steps || 0, kind: 'ctl', data: { ...SMART_DEFAULTS } }] })
   }
 };
+
+/** Drawing tools (app 0.9.0): one document per drawing, plus one for the folders. */
+export const DRAWING: DocDef<Drawing> = {
+  schema: 'drawing', version: 1,
+  defaults: () => ({ id: '', kind: 'trend', pts: [], style: { color: '#2962ff', width: 2, dash: false, fill: true }, folder: null, hidden: false, locked: false, tfs: null, tf0: 5, created: '', updated: '' }),
+  migrations: {}
+};
+export const DRAWING_FOLDERS: DocDef<{ folders: Folder[] }> = { schema: 'drawing-folders', version: 1, defaults: () => ({ folders: [] }), migrations: {} };
 
 export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default' };

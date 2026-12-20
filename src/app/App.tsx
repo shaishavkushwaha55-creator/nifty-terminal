@@ -21,6 +21,8 @@ import { SimClock } from './SimClock';
 import { Splitter } from './Splitter';
 import { JournalView } from './JournalView';
 import { worldKey } from '../core/journal';
+import { useDrawings } from './useDrawings';
+import { DEFAULT_STYLE, type DrawStyle, type ToolKind } from '../chart/drawings';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
 function useMediaQuery(q: string) {
@@ -163,6 +165,12 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [speed, setSpeedState] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
+  // drawing tools (one set per market; saved one row per drawing)
+  const wk = worldKey(world.seed, world.createdAt);
+  const { ds, version: dsVersion } = useDrawings(store, wk);
+  const [tool, setTool] = useState<ToolKind | null>(null);
+  const [selDrawing, setSelDrawing] = useState<string | null>(null);
+  const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
   const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
@@ -361,7 +369,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         </div>
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
-      {ws === 'journal' && <JournalView src={src} store={store} worldKey={worldKey(world.seed, world.createdAt)} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl}
+      {ws === 'journal' && <JournalView src={src} store={store} worldKey={wk} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
@@ -369,14 +377,16 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
-          dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })} />
+          dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
+          ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle} />
         {narrow
           ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
-          canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} />}
+          canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
+          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} />}
       </main>
       <footer className="statusbar">
         <span className="pill sim">SIM</span>

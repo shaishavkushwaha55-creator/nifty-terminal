@@ -4,7 +4,7 @@
 
 MAARG is the name of this terminal since 20 Dec 2026 (formerly "NIFTY Terminal v3"). The folder, the GitHub link, the Drive folder and saved data keep their old names, so nothing had to move.
 
-Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.8.0 (20 Dec 2026): Paper journal (Release 4, part 2). Before: paper trading (0.7.0), own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.9.0 (20 Dec 2026): drawing tools, Stage 1. Before: Paper journal (0.8.0), paper trading (0.7.0), own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
 v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 
@@ -48,6 +48,16 @@ If the local server cannot start, the batch file opens the offline version inste
 - Each review is its own row in Google Drive (`journal/paper/<seed>-<market start>/<trade>`), so a review written on the phone never overwrites the market running on the PC. Reviews save 0.7 s after typing stops.
 - R = NIFTY points gained in the trade's direction ÷ planned SL in NIFTY points. NIFTY levels are recorded from app 0.8.0; older trades show "not recorded".
 - Download CSV: every trade with its review, oldest first, for Google Sheets or Excel.
+
+## Drawing tools (left of the chart) and Objects (side panel)
+- Tools: Trend line, Ray, Arrow, Horizontal line, Horizontal ray, Vertical line, Rectangle (zone), Text, Price range (points, % and bars). Two-point tools: drag, or click the first point and then the second. After one drawing the cursor comes back (like TradingView).
+- Every point is anchored to time and price (the global minute g, not a bar number), so a drawing made on 5m sits at the same time on 1m, 15m, 1h, 4h, D, W and M.
+- Magnet on: points snap to the nearest open, high, low or close.
+- Select a drawing to move it (drag its body) or reshape it (drag a round handle). The bar above the chart sets colour, width, dashed, zone fill, text, lock and delete; new drawings use the last style.
+- Keys: Delete removes the selected drawing, Esc cancels or deselects, Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo, Alt+T trend line, Alt+H horizontal line, Alt+V vertical line. Double-click a text to edit it. The eye button hides all drawings.
+- Objects tab: every drawing with hide, lock and settings (rename, folder, delete, and which timeframes it shows on: any set of 1m…M, or All / this TF and higher / only this TF). Folders (e.g. "Weekly PDA", "H4 Context") hide or lock everything inside; deleting a folder keeps its drawings.
+- Saved to Google Drive one row per drawing (`drawings/sim/<market>/<id>`, folders in `…/folders`), 0.7 s after a change. Not under `sim/`, so drawings made on a phone are kept while the PC runs the market. Sim and (later) Real drawings are separate.
+- Stage 2 (planned): Gann Box, Fib retracement, your presets (FVG, OB, Swing High/Low, Liquidity), templates and a favourites bar.
 
 ## 5 years of history (any seed)
 - Every simulated market opens with just over 5 years of 1-minute candles (1,310 trading days, from late Nov 2021) and one more year of daily candles before that, so D, W and M show about 6 years and every intraday timeframe shows 5 years.
@@ -125,7 +135,9 @@ If the local server cannot start, the batch file opens the offline version inste
 - `tests/paper.test.ts`: market fill at the ask, closed-trade record with points, rupees and Zerodha charges (long and short), futures without charges, brackets on premium and on NIFTY levels, limit and cancel, refusals in plain English, save after orders and fills, the account restored after a reload on another device, old saved markets without an account.
 - `tests/engine.parity.test.ts` compares v2's paper-account fields exactly; v3's new closed-trade fields are left out of that comparison.
 - `tests/journal.test.ts`: win rate, net, averages, profit factor, charges; losing streak in time order; R from NIFTY points (long/short, CE/PE); the Win rule labels; CSV quoting; one row per review and reviews from two devices both kept; NIFTY levels on closed trades; signed numbers without "+-0.00".
-- Result on 20 Dec 2026: 95/95 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
+- `tests/drawings.test.ts`: a point drawn on 1m keeps its time on 5m, 15m, 1h and D, and in the empty space after the last bar; segment distance and rays; add/change/remove with undo and redo, a drag as one undo step; folders hide, lock and keep drawings when deleted; timeframe visibility; names; one row per drawing from two devices.
+- Browser test (20 Dec 2026): all 9 tools with the mouse, select, Delete, undo/redo, moving a zone, pan and zoom unchanged, folder hide/show/lock, timeframe visibility on 15m/1h, hide all, and the same 9 drawings and folder on a phone.
+- Result on 20 Dec 2026: 106/106 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
 
 ## Changing the code (needs Node.js)
 ```

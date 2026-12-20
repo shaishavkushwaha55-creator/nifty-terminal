@@ -255,3 +255,46 @@ tr.atm { background: var(--iris-soft); }
 .chip-btn.on { background: var(--iris-soft); color: var(--iris); border-color: var(--iris); }
 .verdict { margin-bottom: 9px; font-weight: 700; }
 @media (max-width: 1000px) { .journal { grid-template-columns: 1fr; } .j-detail { position: static; max-height: none; } }
+
+/* Drawing tools (app 0.9.0) */
+.dock > .seg.full { overflow-x: auto; scrollbar-width: none; }
+.dock > .seg.full button { flex: 1 0 auto; padding: 0 9px; }
+.draw-bar { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 3px; border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; scrollbar-width: none; flex: 0 0 auto; }
+.db { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+.db:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.db.on { background: var(--iris-soft); color: var(--iris); }
+.db-sep { width: 20px; height: 1px; background: var(--line2); margin: 4px 0; flex: 0 0 auto; }
+.sel-bar { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line2); box-shadow: var(--shadow); max-width: calc(100% - 60px); overflow-x: auto; scrollbar-width: none; }
+.sw { width: 18px; height: 18px; border-radius: 5px; border: 1px solid rgba(127,127,127,0.5); padding: 0; flex: 0 0 auto; }
+.sw.on { outline: 2px solid var(--text); outline-offset: 1px; }
+.sb-sep { width: 1px; height: 20px; background: var(--line2); margin: 0 3px; flex: 0 0 auto; }
+.sbw { width: 26px; height: 24px; border: 0; border-radius: 6px; background: transparent; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.sbw i { display: block; width: 16px; background: var(--text); border-radius: 2px; }
+.sbw.on, .sbt.on { background: var(--iris-soft); color: var(--iris); }
+.sbt { height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 11.5px; font-weight: 700; white-space: nowrap; flex: 0 0 auto; }
+.sbt:hover:not(:disabled) { background: var(--panel); }
+.sbt.danger { color: var(--loss); }
+.small-dialog { width: min(380px, 100%); padding: 16px; gap: 10px; }
+.small-dialog h2 { font-size: 14px; }
+.objects .ot-new { display: flex; gap: 6px; margin-bottom: 10px; }
+.objects .ot-new input { flex: 1; min-width: 0; height: 30px; border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); padding: 0 8px; font-size: 12.5px; }
+.ot-group { margin-bottom: 8px; }
+.ot-folder { display: flex; align-items: center; gap: 4px; padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.ot-folder b { flex: 1; display: flex; align-items: center; gap: 6px; }
+.ot-folder.plain { border: 0; padding-bottom: 2px; }
+.ot-folder.off b, .ot-row.off .ot-name { opacity: 0.5; }
+.ot-list { list-style: none; margin: 0; padding: 0 0 0 4px; }
+.ot-row { border-bottom: 1px solid var(--line); }
+.ot-row.sel { background: var(--iris-soft); border-radius: 8px; }
+.ot-line { display: flex; align-items: center; gap: 4px; padding: 4px 2px; }
+.ot-ico { display: inline-flex; flex: 0 0 auto; }
+.ot-name { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 3px 2px; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ot-name-input { flex: 1; min-width: 0; height: 26px; border-radius: 6px; border: 1px solid var(--iris); background: var(--raised); padding: 0 6px; font-size: 12.5px; }
+.ot-btn { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--muted); flex: 0 0 auto; }
+.ot-btn:hover { background: var(--raised); color: var(--text); }
+.ot-btn.on { color: var(--real); }
+.ot-more { padding: 4px 4px 10px 26px; display: grid; gap: 6px; }
+.ot-sel { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.ot-sel select { height: 26px; border-radius: 6px; border: 1px solid var(--line2); background: var(--raised); font-size: 12px; max-width: 130px; }
+.ot-tfs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12px; }
+@media (max-width: 1000px) { .draw-bar { padding: 4px 2px; } .db { width: 30px; height: 30px; } }

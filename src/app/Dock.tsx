@@ -5,16 +5,20 @@ import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
 import { TradePanel, type TicketPreset } from './TradePanel';
+import { ObjectTree } from './ObjectTree';
+import type { DrawingSet } from '../chart/drawings';
+import type { TF } from '../chart/Chart';
 
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
 
 interface Props {
   xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
   canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
+  ds: DrawingSet; dsVersion: number; selDrawing: string | null; onSelDrawing: (id: string | null) => void; tf: TF;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges }: Props) {
-  const [tab, setTab] = useState<'trade' | 'chain' | 'lab' | 'sim'>('chain');
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf }: Props) {
+  const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   const pick = (kind: 'CE' | 'PE', strike: number) => { setPreset({ kind, strike, nonce: Date.now() }); setTab('trade'); };
   return (
@@ -22,8 +26,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
       <div className="seg full" role="tablist" aria-label="Panels">
         <button role="tab" aria-selected={tab === 'trade'} className={tab === 'trade' ? 'on' : ''} onClick={() => setTab('trade')}>Trade</button>
         <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')}>Option Chain</button>
+        <button role="tab" aria-selected={tab === 'objects'} className={tab === 'objects' ? 'on' : ''} onClick={() => setTab('objects')}>Objects</button>
         <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')}>Market Lab</button>
-        <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')}>Simulation</button>
+        <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>
       </div>
       {tab === 'chain' && (
         <section className="card" aria-label="Option chain">
@@ -46,6 +51,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} />}
+      {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
       {tab === 'lab' && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
       {tab === 'sim' && (
         <section className="card" aria-label="Simulation status">
