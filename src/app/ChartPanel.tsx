@@ -5,8 +5,8 @@ import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
-import { isLocked, newId, type Anchor, type DrawingSet, type DrawStyle, type ToolKind } from '../chart/drawings';
-import { DrawingToolbar, SelectionBar, TextDialog } from './DrawingToolbar';
+import { favPreset, favTool, isLocked, newId, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
+import { DrawingToolbar, FavoritesBar, SelectionBar, TemplatesPanel, TextDialog, makePreset } from './DrawingToolbar';
 
 interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
@@ -22,24 +22,41 @@ interface Props {
   onDock: () => void;
   // drawing tools
   ds: DrawingSet; dsVersion: number; tool: ToolKind | null; onTool: (t: ToolKind | null) => void;
-  selected: string | null; onSelect: (id: string | null) => void;
+  selected: string[]; onSelect: (ids: string[]) => void;
   drawStyle: DrawStyle; onDrawStyle: (s: DrawStyle) => void;
+  presets: Preset[]; onPresets: (p: Preset[]) => void;
 }
+/** Favourites until the user picks their own: the most used tools and the zone templates. */
+const DEFAULT_FAVS = [favTool('trend'), favTool('hline'), favTool('rect'), favPreset('p-fvg'), favPreset('p-ob'), favPreset('p-liq')];
+export const magnetModeOf = (c: SettingsV2['chart']): MagnetMode => c.magnetMode ?? (c.magnet ? 'strong' : 'off');
+const NEXT_MAGNET: Record<MagnetMode, MagnetMode> = { off: 'weak', weak: 'strong', strong: 'off' };
 
 export function ChartPanel(p: Props) {
   const host = useRef<HTMLDivElement>(null);
   const cbs = useRef(p);
   cbs.current = p;
 
-  const [textReq, setTextReq] = useState<{ anchor: Anchor } | { id: string } | null>(null);
+  type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
+  const [textReq, setTextReq] = useState<TextReq | null>(null);
+  const [tplOpen, setTplOpen] = useState(false);
+  const [activePreset, setActivePreset] = useState<string | null>(null);
+  const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.5, y: 0 };
+  const pickTool = (k: ToolKind) => { const c = p.chartRef.current; if (c) c.oneShot = null; setActivePreset(null); p.onTool(k); };
+  const pickPreset = (pr: Preset) => {
+    const c = p.chartRef.current; if (!c) return;
+    if (c.tool !== pr.kind) c.setTool(pr.kind);
+    c.oneShot = { style: { ...pr.style }, extend: pr.extend };
+    setActivePreset(pr.id); p.onTool(pr.kind);
+  };
+  useEffect(() => { if (!p.tool) setActivePreset(null); }, [p.tool]);
   useEffect(() => {
     const c = new Chart(host.current!, p.feed, p.pal, {
       onContext: info => cbs.current.onContext(info),
-      onDrawingSelect: id => cbs.current.onSelect(id),
+      onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
       onTextRequest: r => setTextReq(r)
     });
-    c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet });
+    c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
     c.style = p.drawStyle; c.showDrawings = p.chart.drawings !== false; c.setDrawings(p.ds);
     p.chartRef.current = c;
     return () => { c.destroy(); p.chartRef.current = null; };
@@ -48,10 +65,10 @@ export function ChartPanel(p: Props) {
   useEffect(() => { p.chartRef.current?.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const c = p.chartRef.current; if (c) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const c = p.chartRef.current; if (c) { c.showDrawings = p.chart.drawings !== false; if (!c.showDrawings) p.onSelect(null); c.requestDraw(); } }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const c = p.chartRef.current; if (c) { c.showDrawings = p.chart.drawings !== false; if (!c.showDrawings) p.onSelect([]); c.requestDraw(); } }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
   const deleteSelected = () => {
-    const id = p.selected, d = id ? p.ds.items[id] : null;
-    if (d && !isLocked(d, p.ds.folders)) { p.ds.remove([d.id]); p.onSelect(null); }
+    const ids = p.selected.filter(id => p.ds.items[id] && !isLocked(p.ds.items[id], p.ds.folders));
+    if (ids.length) { p.ds.remove(ids); p.onSelect(p.selected.filter(id => !ids.includes(id))); }
   };
   // keyboard: Delete removes, Esc cancels or deselects, Ctrl+Z / Ctrl+Y undo and redo, Alt+T/H/V pick a tool
   useEffect(() => {
@@ -59,8 +76,8 @@ export function ChartPanel(p: Props) {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       const P = cbs.current, c = P.chartRef.current;
-      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected) P.onSelect(null); return; }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected) { e.preventDefault(); deleteSelectedRef.current(); return; }
+      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected.length) P.onSelect([]); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -72,20 +89,23 @@ export function ChartPanel(p: Props) {
   }, []);
   const deleteSelectedRef = useRef(deleteSelected); deleteSelectedRef.current = deleteSelected;
   // a selected drawing that was undone or deleted elsewhere is no longer selected
-  useEffect(() => { if (p.selected && !p.ds.items[p.selected]) p.onSelect(null); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (p.selected.some(id => !p.ds.items[id])) p.onSelect(p.selected.filter(id => p.ds.items[id])); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const saveText = (text: string) => {
     const r = textReq; setTextReq(null); if (!r) return;
     if ('id' in r) p.ds.update(r.id, { text });
+    else if ('label' in r) p.ds.update(r.label, { text: text || undefined });
+    else if ('group' in r) { if (text) p.ds.groupInto(text, r.group); }
+    else if ('template' in r) { const d = p.ds.items[r.template]; if (d && text) p.onPresets([...p.presets, makePreset(text, d.kind, d.style, d.extend)]); }
     else {
       const now = new Date().toISOString(), id = newId();
       p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: p.chart.tf, created: now, updated: now });
-      p.onSelect(id);
+      p.onSelect([id]);
     }
   };
 
   useEffect(() => { p.chartRef.current?.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    p.chartRef.current?.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet });
+    p.chartRef.current?.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
   }, [p.chart]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -106,7 +126,10 @@ export function ChartPanel(p: Props) {
         {toggle('volume', 'Volume', 'Show volume')}
         {toggle('vwap', 'VWAP', 'Session VWAP')}
         {toggle('xray', 'X-ray', 'Show hidden stop orders and large-player activity (simulator only)')}
-        {toggle('magnet', 'Magnet', 'Crosshair snaps to open, high, low or close')}
+        <button className={'tb' + (magnetModeOf(p.chart) !== 'off' ? ' on' : '')} aria-pressed={magnetModeOf(p.chart) !== 'off'}
+          title="Magnet: Weak snaps when the pointer is near a candle's open, high, low or close; Strong always snaps. Hold Ctrl while drawing to flip it; hold Shift to keep a line level, upright or at 45°."
+          onClick={() => { const m = NEXT_MAGNET[magnetModeOf(p.chart)]; p.onChart({ magnetMode: m, magnet: m !== 'off' }); }}>
+          Magnet{magnetModeOf(p.chart) === 'off' ? '' : magnetModeOf(p.chart) === 'weak' ? ': Weak' : ': Strong'}</button>
         <div className="spacer" />
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
@@ -135,14 +158,25 @@ export function ChartPanel(p: Props) {
         </div>
       </div>
       <div className="chart-wrap">
-        <DrawingToolbar tool={p.tool} onTool={p.onTool} ds={p.ds} version={p.dsVersion} shown={p.chart.drawings !== false}
-          onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} />
+        <DrawingToolbar tool={p.tool} onTool={t => (t ? pickTool(t) : p.onTool(null))} ds={p.ds} version={p.dsVersion} shown={p.chart.drawings !== false}
+          onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} templatesOpen={tplOpen} onTemplates={() => setTplOpen(!tplOpen)} />
+        {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={f => p.onChart({ favorites: f })}
+          favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
+        {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
+          onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
         <div className="chart-host" ref={host} />
-        {p.selected && p.ds.items[p.selected] && (
-          <SelectionBar ds={p.ds} id={p.selected} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect(null)}
-            onEditText={() => setTextReq({ id: p.selected! })} />
+        {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && (
+          <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}
+            onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
+            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })} />
         )}
-        {textReq && <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />}
+        {textReq && ('group' in textReq
+          ? <TextDialog title={`Group ${textReq.group.length} drawings`} label="Folder name" initial="" onSave={saveText} onCancel={() => setTextReq(null)} />
+          : 'template' in textReq
+          ? <TextDialog title="Save as a template" label="Template name" initial="" onSave={saveText} onCancel={() => setTextReq(null)} />
+          : 'label' in textReq
+            ? <TextDialog title="Text on the drawing" label="Text" allowEmpty initial={p.ds.items[textReq.label]?.text ?? ''} onSave={saveText} onCancel={() => setTextReq(null)} />
+            : <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />)}
         {p.session.market === 'closed' && (
           <div className="closed-chip" role="status">
             <b>Market closed</b>

@@ -1,6 +1,6 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { COLORS, TOOLS, isLocked, type DrawingSet, type DrawStyle, type ToolKind } from '../chart/drawings';
+import { COLORS, TOOLS, favPreset, favTool, isLocked, newId, toolLabel, type DrawingSet, type DrawStyle, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
@@ -16,12 +16,15 @@ export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
   range: I('M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4')
 };
 
+const STAR = (on: boolean) => <svg width="15" height="15" viewBox="0 0 24 24" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 3l2.7 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.6 20l1-6.1L3.1 9.5l6.2-.9z" /></svg>;
+
 interface BarProps {
   tool: ToolKind | null; onTool: (t: ToolKind | null) => void;
   ds: DrawingSet; version: number; shown: boolean; onShown: (on: boolean) => void;
-  selected: string | null; onDelete: () => void;
+  selected: string[]; onDelete: () => void;
+  templatesOpen: boolean; onTemplates: () => void;
 }
-export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete }: BarProps) {
+export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates }: BarProps) {
   void version;
   return (
     <div className="draw-bar" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
@@ -31,52 +34,178 @@ export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, sele
           title={t.label + (t.key ? ` (${t.key})` : '') + (t.points === 2 ? ': drag, or click two points' : ': click once')}
           onClick={() => onTool(tool === t.kind ? null : t.kind)}>{TOOL_ICON[t.kind]}</button>
       ))}
+      <button className={'db' + (templatesOpen ? ' on' : '')} aria-pressed={templatesOpen} aria-label="Templates and favourites" title="Templates and favourites: star tools and templates for the floating bar" onClick={onTemplates}>{STAR(templatesOpen)}</button>
       <span className="db-sep" />
       <button className="db" disabled={!ds.canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" onClick={() => ds.undo()}>{I('M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3')}</button>
       <button className="db" disabled={!ds.canRedo} title="Redo (Ctrl+Y)" aria-label="Redo" onClick={() => ds.redo()}>{I('M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3')}</button>
       <button className={'db' + (!shown ? ' on' : '')} aria-pressed={!shown} title={shown ? 'Hide all drawings' : 'Show all drawings'} aria-label={shown ? 'Hide all drawings' : 'Show all drawings'} onClick={() => onShown(!shown)}>
         {shown ? I('M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z') : I('M3 3l18 18M10.6 5.1A10 10 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3.3 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 004.4-1')}
       </button>
-      <button className="db" disabled={!selected || (!!selected && !!ds.items[selected] && isLocked(ds.items[selected], ds.folders))} title="Delete the selected drawing (Delete)" aria-label="Delete the selected drawing" onClick={onDelete}>{I('M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3')}</button>
+      <button className="db" disabled={!selected.some(id => ds.items[id] && !isLocked(ds.items[id], ds.folders))} title="Delete the selected drawings (Delete)" aria-label="Delete the selected drawings" onClick={onDelete}>{I('M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3')}</button>
     </div>
   );
 }
 
-interface StyleProps { ds: DrawingSet; id: string; version: number; onStyle: (s: DrawStyle) => void; onEditText: () => void; onDelete: () => void; onClose: () => void }
-/** Floating bar above the chart for the selected drawing. */
-export function SelectionBar({ ds, id, version, onStyle, onEditText, onDelete, onClose }: StyleProps) {
+interface StyleProps {
+  ds: DrawingSet; ids: string[]; version: number; onStyle: (s: DrawStyle) => void; onEditText: () => void; onDelete: () => void; onClose: () => void;
+  presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void;
+}
+/** Floating bar above the chart for the selected drawing(s). */
+export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup }: StyleProps) {
   void version;
-  const d = ds.items[id]; if (!d) return null;
+  const [menu, setMenu] = useState(false);
+  if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClose={onClose} onGroup={onGroup} />;
+  const id = ids[0], d = ds.items[id]; if (!d) return null;
   const locked = isLocked(d, ds.folders);
+  const mine = presets.filter(p => p.kind === d.kind);
   const set = (p: Partial<DrawStyle>) => { const s = { ...d.style, ...p }; ds.update(id, { style: s }); onStyle(s); };
-  return (
+  return (<>
     <div className="sel-bar" role="toolbar" aria-label="Selected drawing">
       {COLORS.map(c => <button key={c} className={'sw' + (d.style.color === c ? ' on' : '')} style={{ background: c }} aria-label={`Colour ${c}`} aria-pressed={d.style.color === c} disabled={locked} onClick={() => set({ color: c })} />)}
       <span className="sb-sep" />
       {([1, 2, 3] as const).map(w => <button key={w} className={'sbw' + (d.style.width === w ? ' on' : '')} aria-pressed={d.style.width === w} disabled={locked} title={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
       <button className={'sbt' + (d.style.dash ? ' on' : '')} aria-pressed={d.style.dash} disabled={locked} onClick={() => set({ dash: !d.style.dash })}>Dashed</button>
       {d.kind === 'rect' && <button className={'sbt' + (d.style.fill ? ' on' : '')} aria-pressed={d.style.fill} disabled={locked} onClick={() => set({ fill: !d.style.fill })}>Fill</button>}
-      {d.kind === 'text' && <button className="sbt" disabled={locked} onClick={onEditText}>Edit text</button>}
+      {d.kind === 'rect' && <button className={'sbt' + (d.extend ? ' on' : '')} aria-pressed={!!d.extend} disabled={locked} title="Continue the zone to the right edge" onClick={() => ds.update(id, { extend: !d.extend })}>Extend right</button>}
+      {d.kind !== 'range' && <button className="sbt" disabled={locked} onClick={onEditText}>{d.kind === 'text' ? 'Edit text' : d.text ? 'Edit label' : 'Add text'}</button>}
+      <span className="sb-sep" />
+      <span className="sb-menu-wrap">
+        <button className={'sbt' + (menu ? ' on' : '')} aria-expanded={menu} disabled={locked} onClick={() => setMenu(!menu)}>Template ▾</button>
+      </span>
       <span className="sb-sep" />
       <button className={'sbt' + (d.locked ? ' on' : '')} aria-pressed={d.locked} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
       <button className="sbt danger" disabled={locked} onClick={onDelete}>Delete</button>
       <button className="sbt" aria-label="Close" onClick={onClose}>×</button>
     </div>
+      {menu && (
+          <div className="sb-menu" role="menu">
+            {mine.length ? mine.map(p => (
+              <button key={p.id} role="menuitem" onClick={() => { ds.update(id, { style: { ...p.style }, ...(p.kind === 'rect' ? { extend: !!p.extend } : {}) }); onStyle(p.style); setMenu(false); }}>
+                <i className="dot" style={{ background: p.style.color }} />{p.name}</button>
+            )) : <span className="muted sb-empty">No templates for {toolLabel(d.kind).toLowerCase()} yet</span>}
+            <button role="menuitem" className="sb-save" onClick={() => { setMenu(false); onSaveTemplate(); }}>Save this style as a template…</button>
+          </div>
+        )}
+    </>
   );
 }
 
-/** Small in-page dialog for a text drawing's words (alert/prompt are blocked inside Claude). */
-export function TextDialog({ initial, onSave, onCancel }: { initial: string; onSave: (t: string) => void; onCancel: () => void }) {
+/** Small in-page dialog for words: a text drawing, a label, a template name (alert/prompt are blocked inside Claude). */
+export function TextDialog({ initial, onSave, onCancel, title = 'Text on the chart', label = 'Text', allowEmpty = false }:
+  { initial: string; onSave: (t: string) => void; onCancel: () => void; title?: string; label?: string; allowEmpty?: boolean }) {
   const [t, setT] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="dialog small-dialog" role="dialog" aria-modal="true" aria-label="Text on the chart" onSubmit={e => { e.preventDefault(); if (t.trim()) onSave(t.trim()); }}>
-        <h2>Text on the chart</h2>
-        <label className="field wide">Text<input ref={ref} value={t} maxLength={120} onChange={e => setT(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') onCancel(); }} /></label>
-        <div className="row-gap"><button className="btn primary" type="submit" disabled={!t.trim()}>Save</button><button className="btn" type="button" onClick={onCancel}>Cancel</button></div>
+      <form className="dialog small-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={e => { e.preventDefault(); if (t.trim() || allowEmpty) onSave(t.trim()); }}>
+        <h2>{title}</h2>
+        <label className="field wide">{label}<input ref={ref} value={t} maxLength={120} onChange={e => setT(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') onCancel(); }} /></label>
+        {allowEmpty && <p className="note tight">Leave it empty to remove the text.</p>}
+        <div className="row-gap"><button className="btn primary" type="submit" disabled={!t.trim() && !allowEmpty}>Save</button><button className="btn" type="button" onClick={onCancel}>Cancel</button></div>
       </form>
+    </div>
+  );
+}
+
+interface TplProps {
+  presets: Preset[]; onPresets: (p: Preset[]) => void; favorites: string[]; onFavorites: (f: string[]) => void;
+  favBar: boolean; onFavBar: (on: boolean) => void; onPickTool: (k: ToolKind) => void; onPickPreset: (p: Preset) => void; onClose: () => void;
+}
+/** Templates and favourites: star a tool or a template to put it on the floating bar; click a template to draw with it. */
+export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, favBar, onFavBar, onPickTool, onPickPreset, onClose }: TplProps) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const star = (id: string) => onFavorites(favorites.includes(id) ? favorites.filter(x => x !== id) : [...favorites, id]);
+  return (
+    <div className="tpl-panel" role="dialog" aria-label="Templates and favourites">
+      <div className="head"><h2>Templates and favourites</h2><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></div>
+      <label className="check small"><input type="checkbox" checked={favBar} onChange={e => onFavBar(e.target.checked)} /> Show the favourites bar on the chart</label>
+      <h3>Tools</h3>
+      <ul className="tpl-list">
+        {TOOLS.map(t => (
+          <li key={t.kind}>
+            <button className={'tpl-star' + (favorites.includes(favTool(t.kind)) ? ' on' : '')} aria-pressed={favorites.includes(favTool(t.kind))} aria-label={`Favourite: ${t.label}`} onClick={() => star(favTool(t.kind))}>{STAR(favorites.includes(favTool(t.kind)))}</button>
+            <button className="tpl-name" onClick={() => onPickTool(t.kind)}><span className="tpl-ico">{TOOL_ICON[t.kind]}</span>{t.label}</button>
+          </li>
+        ))}
+      </ul>
+      <h3>Templates</h3>
+      {!presets.length && <p className="note">No templates yet. Select a drawing, then Template ▾ › Save this style as a template.</p>}
+      <ul className="tpl-list">
+        {presets.map(p => (
+          <li key={p.id}>
+            <button className={'tpl-star' + (favorites.includes(favPreset(p.id)) ? ' on' : '')} aria-pressed={favorites.includes(favPreset(p.id))} aria-label={`Favourite: ${p.name}`} onClick={() => star(favPreset(p.id))}>{STAR(favorites.includes(favPreset(p.id)))}</button>
+            {renaming === p.id
+              ? <input className="ot-name-input" autoFocus defaultValue={p.name} aria-label="Template name" onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
+                  onBlur={e => { const v = e.target.value.trim(); if (v) onPresets(presets.map(x => x.id === p.id ? { ...x, name: v } : x)); setRenaming(null); }} />
+              : <button className="tpl-name" title="Draw with this template (double-click to rename)" onClick={() => onPickPreset(p)} onDoubleClick={() => setRenaming(p.id)}>
+                  <i className="dot" style={{ background: p.style.color }} />{p.name} <small className="muted">{toolLabel(p.kind)}{p.extend ? ' · extended' : ''}{p.style.dash ? ' · dashed' : ''}</small></button>}
+            <button className="ot-btn" aria-label={`Delete template ${p.name}`} title="Delete template" onClick={() => { onPresets(presets.filter(x => x.id !== p.id)); onFavorites(favorites.filter(x => x !== favPreset(p.id))); }}>×</button>
+          </li>
+        ))}
+      </ul>
+      <p className="note">Templates are saved to your Google Drive and work in every market and on every device.</p>
+    </div>
+  );
+}
+
+interface FavProps {
+  favorites: string[]; presets: Preset[]; tool: ToolKind | null; activePreset: string | null;
+  onPickTool: (k: ToolKind) => void; onPickPreset: (p: Preset) => void;
+  pos: { x: number; y: number }; onPos: (p: { x: number; y: number }) => void; onHide: () => void;
+}
+/** The floating favourites bar (TradingView style). Drag it by its grip; its place is remembered. */
+export function FavoritesBar({ favorites, presets, tool, activePreset, onPickTool, onPickPreset, pos, onPos, onHide }: FavProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [live, setLive] = useState<{ x: number; y: number } | null>(null);
+  const items = favorites.map(f => {
+    if (f.startsWith('tool:')) { const k = f.slice(5) as ToolKind; return TOOLS.some(t => t.kind === k) ? { f, k, p: null as Preset | null } : null; }
+    const p = presets.find(x => favPreset(x.id) === f); return p ? { f, k: p.kind, p } : null;
+  }).filter(Boolean) as { f: string; k: ToolKind; p: Preset | null }[];
+  if (!items.length) return null;
+  const at = live ?? pos;
+  const startDrag = (e: React.PointerEvent) => {
+    const bar = ref.current, host = bar?.parentElement; if (!bar || !host) return;
+    e.preventDefault(); (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const hr = host.getBoundingClientRect(), br = bar.getBoundingClientRect(), dx = e.clientX - br.left, dy = e.clientY - br.top;
+    const place = (cx: number, cy: number) => ({ x: Math.max(0, Math.min(1, (cx - dx - hr.left) / Math.max(1, hr.width - br.width))), y: Math.max(0, Math.min(1, (cy - dy - hr.top) / Math.max(1, hr.height - br.height))) });
+    const move = (ev: PointerEvent) => setLive(place(ev.clientX, ev.clientY));
+    const up = (ev: PointerEvent) => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); setLive(null); onPos(place(ev.clientX, ev.clientY)); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
+  return (
+    <div className="fav-bar" ref={ref} role="toolbar" aria-label="Favourite drawing tools" style={{ left: `${at.x * 100}%`, top: `${at.y * 100}%`, transform: `translate(${-at.x * 100}%, ${-at.y * 100}%)` }}
+      onPointerDown={e => e.stopPropagation()}>
+      <span className="fav-grip" title="Drag to move" aria-label="Move the favourites bar" role="button" tabIndex={0} onPointerDown={startDrag}>⋮⋮</span>
+      {items.map(({ f, k, p }) => {
+        const on = p ? activePreset === p.id : tool === k && !activePreset;
+        return <button key={f} className={'db' + (on ? ' on' : '') + (p ? ' fav-preset' : '')} aria-pressed={on} aria-label={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)} title={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)}
+          onClick={() => (p ? onPickPreset(p) : onPickTool(k))}>{TOOL_ICON[k]}{p && <span className="fav-name" style={{ color: p.style.color }}>{p.name}</span>}</button>;
+      })}
+      <button className="db fav-x" aria-label="Hide the favourites bar" title="Hide the favourites bar (Templates and favourites › show it again)" onClick={onHide}>×</button>
+    </div>
+  );
+}
+export const makePreset = (name: string, kind: ToolKind, style: DrawStyle, extend?: boolean): Preset => ({ id: newId('p'), name, kind, style: { ...style }, ...(kind === 'rect' ? { extend: !!extend } : {}) });
+
+/** Several drawings selected (Ctrl+click or Ctrl+drag): style, lock, group into a folder or delete them together. */
+function MultiBar({ ds, ids, onStyle, onDelete, onClose, onGroup }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClose: () => void; onGroup: () => void }) {
+  const items = ids.map(id => ds.items[id]).filter(Boolean);
+  const free = items.filter(d => !isLocked(d, ds.folders)).map(d => d.id);
+  const allLocked = items.every(d => d.locked);
+  const set = (p: Partial<DrawStyle>) => { ds.updateMany(free, d => ({ style: { ...d.style, ...p } })); onStyle({ ...items[items.length - 1].style, ...p }); };
+  return (
+    <div className="sel-bar" role="toolbar" aria-label={`${ids.length} drawings selected`}>
+      <span className="sb-count">{ids.length} selected</span>
+      {COLORS.map(c => <button key={c} className="sw" style={{ background: c }} aria-label={`Colour ${c} for all`} disabled={!free.length} onClick={() => set({ color: c })} />)}
+      <span className="sb-sep" />
+      {([1, 2, 3] as const).map(w => <button key={w} className="sbw" disabled={!free.length} title={`Line width ${w} for all`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
+      <button className="sbt" disabled={!free.length} onClick={() => set({ dash: !items.every(d => d.style.dash) })}>Dashed</button>
+      <span className="sb-sep" />
+      <button className="sbt" onClick={onGroup} title="Put them in a new folder in the Object tree">Group…</button>
+      <button className={'sbt' + (allLocked ? ' on' : '')} aria-pressed={allLocked} onClick={() => ds.updateMany(ids, () => ({ locked: !allLocked }))}>{allLocked ? 'Unlock all' : 'Lock all'}</button>
+      <button className="sbt danger" disabled={!free.length} onClick={onDelete}>Delete {free.length}</button>
+      <button className="sbt" aria-label="Clear selection" onClick={onClose}>×</button>
     </div>
   );
 }

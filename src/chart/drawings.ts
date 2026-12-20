@@ -8,7 +8,8 @@ export interface Anchor { g: number; p: number }
 export interface DrawStyle { color: string; width: 1 | 2 | 3; dash: boolean; fill: boolean }
 export interface Drawing {
   id: string; kind: ToolKind; pts: Anchor[]; style: DrawStyle;
-  text?: string;               // text tool (and an optional label on other tools later)
+  text?: string;               // the text tool's words, or a label on any other drawing
+  extend?: boolean;            // rectangle: continue to the right edge (zones)
   name?: string;               // user's name in the Object tree
   folder: string | null;       // folder id
   hidden: boolean; locked: boolean;
@@ -16,7 +17,7 @@ export interface Drawing {
   tf0: TF;                     // timeframe it was drawn on
   created: string; updated: string;
 }
-export interface Folder { id: string; name: string; hidden: boolean; locked: boolean }
+export interface Folder { id: string; name: string; hidden: boolean; locked: boolean; collapsed?: boolean }
 
 export const TOOLS: { kind: ToolKind; label: string; points: 1 | 2; key?: string }[] = [
   { kind: 'trend', label: 'Trend line', points: 2, key: 'Alt+T' },
@@ -37,6 +38,54 @@ export const TF_NAME: Record<string, string> = { 1: '1m', 5: '5m', 15: '15m', 60
 export const drawingsPrefix = (wk: string) => `drawings/sim/${wk}/`;
 export const drawingPath = (wk: string, id: string) => `${drawingsPrefix(wk)}${id}`;
 export const foldersPath = (wk: string) => `${drawingsPrefix(wk)}folders`;
+export type MagnetMode = 'off' | 'weak' | 'strong';
+/** A saved style for one tool ("template" in TradingView). */
+export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean }
+export const presetsPath = 'drawings/presets';
+/** Starter templates in the user's terms; the user can change or delete them. */
+export const STARTER_PRESETS: Preset[] = [
+  { id: 'p-fvg', name: 'FVG', kind: 'rect', style: { color: '#089981', width: 1, dash: false, fill: true }, extend: true },
+  { id: 'p-ob', name: 'OB', kind: 'rect', style: { color: '#2962ff', width: 1, dash: false, fill: true }, extend: true },
+  { id: 'p-liq', name: 'Liquidity', kind: 'hray', style: { color: '#ff9800', width: 1, dash: true, fill: false } },
+  { id: 'p-swh', name: 'Swing High', kind: 'hray', style: { color: '#f23645', width: 2, dash: false, fill: false } },
+  { id: 'p-swl', name: 'Swing Low', kind: 'hray', style: { color: '#089981', width: 2, dash: false, fill: false } }
+];
+/** Favourite ids: "tool:<kind>" or "preset:<id>". */
+export const favTool = (k: ToolKind) => `tool:${k}`;
+export const favPreset = (id: string) => `preset:${id}`;
+
+/** Snap a price to the nearest open/high/low/close of a bar. weak: only when within `px` pixels on screen. */
+export function magnetPrice(bar: { o: number; h: number; l: number; c: number }, p: number, mode: MagnetMode, pxPerPoint: number, px = 12): number | null {
+  if (mode === 'off') return null;
+  let best = bar.c; for (const v of [bar.o, bar.h, bar.l, bar.c]) if (Math.abs(v - p) < Math.abs(best - p)) best = v;
+  if (mode === 'weak' && Math.abs(best - p) * pxPerPoint > px) return null;
+  return best;
+}
+/** Do two screen boxes overlap? (selection by area) */
+export function boxesOverlap(a: { x0: number; y0: number; x1: number; y1: number }, b: { x0: number; y0: number; x1: number; y1: number }) {
+  return Math.min(a.x0, a.x1) <= Math.max(b.x0, b.x1) && Math.max(a.x0, a.x1) >= Math.min(b.x0, b.x1)
+    && Math.min(a.y0, a.y1) <= Math.max(b.y0, b.y1) && Math.max(a.y0, a.y1) >= Math.min(b.y0, b.y1);
+}
+/** Shift held: keep a line horizontal, vertical or at 45° (screen pixels). */
+export function constrain45(a: Pt, b: Pt): Pt {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy); if (!len) return b;
+  const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+  const ex = Math.round(Math.cos(ang) * 1e9) / 1e9, ey = Math.round(Math.sin(ang) * 1e9) / 1e9;
+  if (ey === 0) return { x: b.x, y: a.y };            // horizontal: same price
+  if (ex === 0) return { x: a.x, y: b.y };            // vertical: same time
+  const l = (dx * ex + dy * ey);                       // 45°: project onto the diagonal
+  return { x: a.x + ex * l, y: a.y + ey * l };
+}
+/** Rectangle corners: 0 and 1 are the anchors; 2 = (time of 0, price of 1), 3 = (time of 1, price of 0). */
+export function moveRectCorner(pts: Anchor[], corner: number, to: Anchor): Anchor[] {
+  const [a, b] = pts;
+  switch (corner) {
+    case 0: return [to, b];
+    case 1: return [a, to];
+    case 2: return [{ g: to.g, p: a.p }, { g: b.g, p: to.p }];
+    default: return [{ g: a.g, p: to.p }, { g: to.g, p: b.p }];
+  }
+}
 export const COLORS = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#e91e63', '#787b86', '#ffffff', '#000000'];
 export const DEFAULT_STYLE: DrawStyle = { color: '#2962ff', width: 2, dash: false, fill: true };
 
@@ -50,6 +99,10 @@ export const newId = (prefix = 'd') => prefix + Date.now().toString(36) + (seq++
 /** Human name for a drawing: the user's name, else the tool and its main price. */
 export function drawingTitle(d: Drawing): string {
   if (d.name) return d.name;
+  const base = baseTitle(d);
+  return d.text && d.kind !== 'text' ? `${base} “${d.text.slice(0, 24)}”` : base;
+}
+function baseTitle(d: Drawing): string {
   const p = (x: number) => x.toLocaleString('en-IN', { maximumFractionDigits: 2 });
   switch (d.kind) {
     case 'hline': case 'hray': return `${toolLabel(d.kind)} ${p(d.pts[0].p)}`;
@@ -99,6 +152,22 @@ export class DrawingSet {
     if (checkpoint) this.checkpoint();
     this.items[id] = { ...d, ...patch, updated: new Date().toISOString() }; this.version++;
     this.onChange([id], [], false);
+  }
+  /** One change to several drawings (one undo step). */
+  updateMany(ids: string[], patch: (d: Drawing) => Partial<Drawing>, checkpoint = true) {
+    const real = ids.filter(id => this.items[id]); if (!real.length) return;
+    if (checkpoint) this.checkpoint();
+    const now = new Date().toISOString();
+    for (const id of real) this.items[id] = { ...this.items[id], ...patch(this.items[id]), updated: now };
+    this.version++; this.onChange(real, [], false);
+  }
+  /** New folder holding these drawings (TradingView: create a group from the selection). */
+  groupInto(name: string, ids: string[]): Folder {
+    this.checkpoint();
+    const f = { id: newId('f'), name, hidden: false, locked: false }; this.folders[f.id] = f;
+    const real = ids.filter(id => this.items[id]), now = new Date().toISOString();
+    for (const id of real) this.items[id] = { ...this.items[id], folder: f.id, updated: now };
+    this.version++; this.onChange(real, [], true); return f;
   }
   remove(ids: string[]) {
     const real = ids.filter(id => this.items[id]); if (!real.length) return;

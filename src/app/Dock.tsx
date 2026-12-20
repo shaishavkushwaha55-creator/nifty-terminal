@@ -14,7 +14,7 @@ const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toF
 interface Props {
   xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
   canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
-  ds: DrawingSet; dsVersion: number; selDrawing: string | null; onSelDrawing: (id: string | null) => void; tf: TF;
+  ds: DrawingSet; dsVersion: number; selDrawing: string[]; onSelDrawing: (ids: string[]) => void; tf: TF;
 }
 
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf }: Props) {

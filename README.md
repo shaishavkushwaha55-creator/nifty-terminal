@@ -4,7 +4,7 @@
 
 MAARG is the name of this terminal since 20 Dec 2026 (formerly "NIFTY Terminal v3"). The folder, the GitHub link, the Drive folder and saved data keep their old names, so nothing had to move.
 
-Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.9.0 (20 Dec 2026): drawing tools, Stage 1. Before: Paper journal (0.8.0), paper trading (0.7.0), own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.10.0 (20 Dec 2026): TradingView-style drawing: magnet with Ctrl/Shift, templates, favourites bar, text on drawings, multi-select, folders you can fold and drag into. Before: drawing tools Stage 1 (0.9.0), Paper journal (0.8.0), paper trading (0.7.0), own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
 v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 
@@ -55,7 +55,11 @@ If the local server cannot start, the batch file opens the offline version inste
 - Magnet on: points snap to the nearest open, high, low or close.
 - Select a drawing to move it (drag its body) or reshape it (drag a round handle). The bar above the chart sets colour, width, dashed, zone fill, text, lock and delete; new drawings use the last style.
 - Keys: Delete removes the selected drawing, Esc cancels or deselects, Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo, Alt+T trend line, Alt+H horizontal line, Alt+V vertical line. Double-click a text to edit it. The eye button hides all drawings.
-- Objects tab: every drawing with hide, lock and settings (rename, folder, delete, and which timeframes it shows on: any set of 1m…M, or All / this TF and higher / only this TF). Folders (e.g. "Weekly PDA", "H4 Context") hide or lock everything inside; deleting a folder keeps its drawings.
+- Magnet (button above the chart, or right-click menu): Off → Weak (snaps to open/high/low/close only within 12 px) → Strong (always snaps). Hold Ctrl while drawing or moving a point to flip it for that moment (Off/Weak ↔ Strong, Strong → Off), like TradingView. Hold Shift to keep a trend line, ray or arrow level, upright or at 45°.
+- Rectangle: four corner handles; "Extend right" carries the zone to the right edge (good for FVG and OB). "Add text" puts a label on any drawing; the label also shows in the Objects list.
+- Templates (★ in the tool rail): starter templates FVG, OB, Liquidity, Swing High, Swing Low; "Template ▾" on a selected drawing applies one or saves its style as a new template. Star tools and templates to put them on the floating favourites bar; drag the bar by its grip; × hides it. Saved to Drive (`drawings/presets`, bar in settings), so the phone shows the same.
+- Several drawings: Ctrl+click adds or removes one; Ctrl + drag (left or right mouse button) on empty chart selects every drawing the box touches (no right-click menu after a right-drag). Then drag one to move all, set colour/width/dashed for all, Lock/Unlock all, Delete all, or Group… into a new folder. Ctrl+Z undoes the whole step.
+- Objects tab: every drawing with hide, lock and settings (rename, folder, delete, and which timeframes it shows on: any set of 1m…M, or All / this TF and higher / only this TF). Folders (e.g. "Weekly PDA", "H4 Context") hide or lock everything inside; deleting a folder keeps its drawings. ▾/▸ folds a folder. Drag a row onto a folder (or onto "Not in a folder"); if the row is selected, all selected rows move. Ctrl+click rows to select several, "Group selected" makes a folder from them; clicking a folder name selects everything in it.
 - Saved to Google Drive one row per drawing (`drawings/sim/<market>/<id>`, folders in `…/folders`), 0.7 s after a change. Not under `sim/`, so drawings made on a phone are kept while the PC runs the market. Sim and (later) Real drawings are separate.
 - Stage 2 (planned): Gann Box, Fib retracement, your presets (FVG, OB, Swing High/Low, Liquidity), templates and a favourites bar.
 
@@ -88,7 +92,7 @@ If the local server cannot start, the batch file opens the offline version inste
 | Part | Files | What it does |
 |---|---|---|
 | Local server | `serve.ps1`, `Start Terminal.bat` | Serves `dist` at a fixed localhost address (needed for Google sign-in later) |
-| Chart | `src/chart/Chart.ts`, `themes.ts` | Drag to pan, wheel zoom at the cursor, drag the price axis to scale, drag the time axis to change bar width, double-click an axis to reset, pinch zoom, crosshair, magnet, volume, VWAP, footprint, X-ray. 8 timeframes. 4 themes plus custom colours. No drawing tools (decided separately) |
+| Chart | `src/chart/Chart.ts`, `themes.ts` | Drag to pan, wheel zoom at the cursor, drag the price axis to scale, drag the time axis to change bar width, double-click an axis to reset, pinch zoom, crosshair, magnet, volume, VWAP, footprint, X-ray. 8 timeframes. 4 themes plus custom colours. Drawing layer: 9 tools, magnet Off/Weak/Strong with Ctrl and Shift, multi-select and area select |
 | App shell | `src/app/*` | English UI: top bar, chart toolbar, simulator controls, option chain, simulation panel, status bar, right-click menu, settings |
 | Layout | `src/app/App.tsx`, `src/app/Splitter.tsx` | Resizable side panel, hide/show panel, full screen chart, chart height on phones |
 | Settings | `src/app/SettingsDialog.tsx` | Paper capital (default ₹5,00,000, editable), theme and colours, new sim market, backup and restore, diagnostics |
@@ -136,6 +140,8 @@ If the local server cannot start, the batch file opens the offline version inste
 - `tests/engine.parity.test.ts` compares v2's paper-account fields exactly; v3's new closed-trade fields are left out of that comparison.
 - `tests/journal.test.ts`: win rate, net, averages, profit factor, charges; losing streak in time order; R from NIFTY points (long/short, CE/PE); the Win rule labels; CSV quoting; one row per review and reviews from two devices both kept; NIFTY levels on closed trades; signed numbers without "+-0.00".
 - `tests/drawings.test.ts`: a point drawn on 1m keeps its time on 5m, 15m, 1h and D, and in the empty space after the last bar; segment distance and rays; add/change/remove with undo and redo, a drag as one undo step; folders hide, lock and keep drawings when deleted; timeframe visibility; names; one row per drawing from two devices.
+- `tests/drawings.test.ts` (0.10.0): weak/strong/off magnet, Shift to level/upright/45°, rectangle resize from all four corners, changing or grouping several drawings in one undo step, area-select boxes, label in the name, starter templates.
+- Browser test 0.10.0 (20 Dec 2026): magnet cycle, strong snap to a candle price, Ctrl turns snapping off for one click, Shift keeps a trend line level, zone extend + label + corner resize, save and apply a template, star → favourites bar, draw from the bar, move the bar, Ctrl+click two drawings → colour both → Group, Ctrl+left-drag selects 5, Ctrl+right-drag selects 3 with no menu, Delete 5 and undo, fold a folder, drag a row into a folder, and the phone shows the same templates, favourites and drawings.
 - Browser test (20 Dec 2026): all 9 tools with the mouse, select, Delete, undo/redo, moving a zone, pan and zoom unchanged, folder hide/show/lock, timeframe visibility on 15m/1h, hide all, and the same 9 drawings and folder on a phone.
 - Result on 20 Dec 2026: 106/106 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
 

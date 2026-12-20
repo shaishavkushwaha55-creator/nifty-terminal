@@ -2,7 +2,7 @@
 // volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
-import { distToSegment, extendRay, gOfIndex, indexOfG, isLocked, newId, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Pt, type ToolKind } from './drawings';
+import { boxesOverlap, constrain45, distToSegment, extendRay, gOfIndex, indexOfG, isLocked, magnetPrice, moveRectCorner, newId, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type MagnetMode, type Pt, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -26,7 +26,7 @@ export interface ChartCallbacks {
   onBarSelect?: (bar: FeedBar | null) => void;
   onViewChange?: () => void;
   /** Drawing tools: selection changed, a tool finished, or a text drawing needs its words. */
-  onDrawingSelect?: (id: string | null) => void;
+  onDrawingSelect?: (ids: string[]) => void;
   onToolDone?: () => void;
   onTextRequest?: (req: { anchor: Anchor } | { id: string }) => void;
 }
@@ -34,11 +34,11 @@ export interface ChartCallbacks {
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
 interface View { bw: number; end: number | null; follow: boolean; off: number; autoY: boolean; ymin: number; ymax: number }
 
-export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean }
+export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode }
 
 export class Chart {
   readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; selBar: number | null } = {
-    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, views: {}, cross: null, selBar: null
+    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, magnetMode: 'off', views: {}, cross: null, selBar: null
   };
   private cv: HTMLCanvasElement; private ctx: CanvasRenderingContext2D;
   private G: any = null; private B: FeedBar[] = []; private NB = 0; private W = 0; private H = 0;
@@ -50,8 +50,17 @@ export class Chart {
   tool: ToolKind | null = null;
   style: DrawStyle = { color: '#2962ff', width: 2, dash: false, fill: true };
   showDrawings = true;
-  selected: string | null = null;
+  /** Selected drawings (several with Ctrl+click or Ctrl+drag over an area). */
+  sel: string[] = [];
+  get selected(): string | null { return this.sel.length ? this.sel[this.sel.length - 1] : null; }
+  private area: { x0: number; y0: number; x1: number; y1: number; add: boolean; right: boolean } | null = null;
+  private suppressMenu = false;
   private creating: { kind: ToolKind; a: Anchor; b: Anchor; moved: boolean; x0: number; y0: number } | null = null;
+  /** A template picked for the next drawing only. */
+  oneShot: { style: DrawStyle; extend?: boolean; text?: string } | null = null;
+  /** Keys held during the last pointer event (Ctrl flips the magnet, Shift keeps lines at 0/45/90°). */
+  private mods = { ctrl: false, shift: false };
+  private setMods(e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) { this.mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }; }
 
   constructor(private host: HTMLElement, private feed: ChartFeed, private pal: ChartPalette, private cb: ChartCallbacks = {}) {
     this.cv = document.createElement('canvas');
@@ -68,8 +77,12 @@ export class Chart {
   setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.st.selBar = null; this.draw(); }
   setDrawings(ds: DrawingSet | null) { this.ds = ds; this.draw(); }
-  setTool(t: ToolKind | null) { this.tool = t; this.creating = null; if (t) this.select(null); this.cv.style.cursor = t ? 'crosshair' : ''; this.draw(); }
-  select(id: string | null) { if (this.selected === id) return; this.selected = id; this.cb.onDrawingSelect?.(id); this.requestDraw(); }
+  setTool(t: ToolKind | null) { this.tool = t; this.creating = null; if (!t) this.oneShot = null; if (t) this.select(null); this.cv.style.cursor = t ? 'crosshair' : ''; this.draw(); }
+  select(ids: string[] | string | null) {
+    const next = ids == null ? [] : typeof ids === 'string' ? [ids] : ids;
+    if (next.length === this.sel.length && next.every((x, i) => x === this.sel[i])) return;
+    this.sel = [...next]; this.cb.onDrawingSelect?.(this.sel); this.requestDraw();
+  }
   cancelDrawing() { if (this.creating) { this.creating = null; this.draw(); return true; } return false; }
   /** Coalesce redraws to one per animation frame. */
   requestDraw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
@@ -107,14 +120,24 @@ export class Chart {
   }
   priceAt(y: number) { return this.G ? this.pOfY(y) : null; }
   private span = () => this.feed.TF[String(this.st.tf)] || 1;
-  /** Pixel → time/price anchor (snapped to the nearest open/high/low/close when the magnet is on). */
-  private anchorAt(x: number, y: number): Anchor {
+  /** Magnet now: the chosen mode, flipped while Ctrl (⌘ on Mac) is held (off ↔ strong), as in TradingView. */
+  private magnetNow(): MagnetMode { const m = this.st.magnetMode; return this.mods.ctrl ? (m === 'off' ? 'strong' : 'off') : m; }
+  private ppp() { return (this.G.bot - this.G.top) / (this.G.ymax - this.G.ymin); }
+  /** Pixel → time/price anchor, snapped to the nearest open/high/low/close by the magnet. */
+  private anchorAt(x: number, y: number, magnet = true): Anchor {
     let idx = this.iOfX(x), p = this.pOfY(y);
-    if (this.st.magnet) {
-      const bi = Math.round(idx);
-      if (bi >= 0 && bi < this.NB) { const b = this.B[bi]; let best = b.c; for (const v of [b.o, b.h, b.l, b.c]) if (Math.abs(v - p) < Math.abs(best - p)) best = v; p = best; idx = bi; }
-    }
+    const bi = Math.round(idx);
+    if (magnet && bi >= 0 && bi < this.NB) { const s = magnetPrice(this.B[bi], p, this.magnetNow(), this.ppp()); if (s != null) { p = s; idx = bi; } }
     return { g: gOfIndex(this.B, this.NB, idx, this.span()), p: Math.round(p * 100) / 100 };
+  }
+  /** The moving point of a line: with Shift it stays horizontal, vertical or at 45° from the fixed point. */
+  private linePoint(kind: ToolKind, fixed: Anchor, x: number, y: number): Anchor {
+    if (!this.mods.shift || !(kind === 'trend' || kind === 'ray' || kind === 'arrow')) return this.anchorAt(x, y);
+    const q = constrain45(this.px(fixed), { x, y });
+    const a = this.anchorAt(q.x, q.y, false);
+    if (Math.abs(q.y - this.px(fixed).y) < 0.01) a.p = fixed.p;          // exactly level
+    if (Math.abs(q.x - this.px(fixed).x) < 0.01) a.g = fixed.g;          // exactly vertical
+    return a;
   }
   private px(a: Anchor): Pt { return { x: this.xOfI(indexOfG(this.B, this.NB, a.g, this.span())), y: this.yOfP(a.p) }; }
 
@@ -205,14 +228,14 @@ export class Chart {
     ctx.textAlign = 'left';
     ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
     for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
-      const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : d.id === this.selected ? d.pts.map(q => q.p) : [];
+      const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] ? d.pts.map(q => q.p) : [];
       for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p));
     }
     if (lastP >= G.ymin && lastP <= G.ymax) this.axisTag(lastP, lastCol, this.fmtP(lastP));
     if (st.cross && st.cross.x < pw && st.cross.y < ph) {
       const x = st.cross.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
       let y = st.cross.y;
-      if (st.magnet && bi >= 0 && bi < NB) { const b = B[bi], p = this.pOfY(y); let best = b.c; for (const v of [b.o, b.h, b.l, b.c]) if (Math.abs(v - p) < Math.abs(best - p)) best = v; y = this.yOfP(best); }
+      if (bi >= 0 && bi < NB) { const s = magnetPrice(B[bi], this.pOfY(y), this.magnetNow(), this.ppp()); if (s != null) y = this.yOfP(s); }
       ctx.strokeStyle = C.cross; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, 0); ctx.lineTo(Math.round(cx) + 0.5, ph); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(pw, Math.round(y) + 0.5); ctx.stroke(); ctx.setLineDash([]);
       this.axisTag(this.pOfY(y), C.lbl, this.fmtP(this.pOfY(y)), true);
       if (bi >= 0 && bi < NB) {
@@ -303,9 +326,13 @@ export class Chart {
     const list = this.visibleDrawings();
     if (this.creating) {
       const c = this.creating;
-      list.push({ id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
+      list.push({ id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.oneShot?.style ?? this.style, extend: this.oneShot?.extend, text: this.oneShot?.text, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
     }
-    for (const d of list) this.drawOne(d, d.id === this.selected || d.id === '_new');
+    for (const d of list) this.drawOne(d, this.sel.includes(d.id) || d.id === '_new');
+    if (this.area) {                                                  // selection by area (Ctrl + drag)
+      const { ctx } = this, a = this.area, x = Math.min(a.x0, a.x1), y = Math.min(a.y0, a.y1), w = Math.abs(a.x1 - a.x0), h = Math.abs(a.y1 - a.y0);
+      ctx.save(); ctx.fillStyle = '#2962ff'; ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 0.9; ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w, h); ctx.restore();
+    }
   }
   private drawOne(d: Drawing, sel: boolean) {
     const { ctx, G } = this, s = d.style, P = d.pts.map(a => this.px(a));
@@ -326,7 +353,7 @@ export class Chart {
       case 'hray': line(a, { x: G.pw, y: a.y }); break;
       case 'vline': line({ x: a.x, y: 0 }, { x: a.x, y: G.ph }); break;
       case 'rect': {
-        const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+        const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = d.extend ? Math.max(0, G.pw - x) : Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
         if (s.fill) { ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; }
         ctx.strokeRect(x, y, w, h); break;
       }
@@ -349,9 +376,10 @@ export class Chart {
         break;
       }
     }
+    if (d.text && d.kind !== 'text' && d.kind !== 'range') this.drawLabel(d, P);
     if (sel) {
       ctx.setLineDash([]); ctx.lineWidth = 1.5;
-      const hs = d.kind === 'hline' ? [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }] : d.kind === 'vline' ? [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }] : P;
+      const hs = this.handles(d, P);
       for (const h of hs) { ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = this.C.bg; ctx.fill(); ctx.strokeStyle = s.color; ctx.stroke(); }
     }
     ctx.restore();
@@ -359,12 +387,12 @@ export class Chart {
   /** Topmost drawing under a point: which handle (index) or the body (-1). */
   private hitDrawing(p: Pt): { d: Drawing; handle: number } | null {
     const list = this.visibleDrawings(), tol = 6, G = this.G;
-    const sel = list.find(d => d.id === this.selected);
-    const order = sel ? [sel, ...list.filter(d => d !== sel).reverse()] : [...list].reverse();
+    const chosen = list.filter(d => this.sel.includes(d.id));
+    const order = [...chosen.reverse(), ...list.filter(d => !this.sel.includes(d.id)).reverse()];
     for (const d of order) {
       const P = d.pts.map(a => this.px(a)), [a, b] = P;
-      const hp = d.kind === 'hline' ? [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }] : d.kind === 'vline' ? [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }] : P;
-      if (d.id === this.selected) { const h = hp.findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= 8); if (h >= 0) return { d, handle: h }; }
+      const hp = this.handles(d, P);
+      if (this.sel.includes(d.id)) { const h = hp.findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= 8); if (h >= 0) return { d, handle: h }; }
       let hit = false;
       switch (d.kind) {
         case 'trend': case 'arrow': hit = distToSegment(p, a, b) <= tol; break;
@@ -373,7 +401,7 @@ export class Chart {
         case 'hray': hit = p.x >= a.x - tol && Math.abs(p.y - a.y) <= tol; break;
         case 'vline': hit = Math.abs(p.x - a.x) <= tol; break;
         case 'rect': case 'range': {
-          const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+          const x0 = Math.min(a.x, b.x), x1 = d.kind === 'rect' && d.extend ? G.pw : Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
           const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
           const edge = inside && (Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol);
           hit = d.kind === 'range' || d.style.fill ? inside : edge; break;
@@ -384,17 +412,60 @@ export class Chart {
           hit = p.x >= a.x - 3 && p.x <= a.x + w + 3 && p.y >= a.y - 18 - d.style.width && p.y <= a.y + 3; break;
         }
       }
+      if (!hit && d.text && d.kind !== 'text' && d.kind !== 'range') { const r = this.labelBox(d, P); hit = !!r && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
       if (hit) return { d, handle: -1 };
     }
     return null;
   }
+  /** A drawing's extent on screen, for selection by area. */
+  private extent(d: Drawing): { x0: number; y0: number; x1: number; y1: number } {
+    const G = this.G, P = d.pts.map(a => this.px(a)), [a, b] = P;
+    let q: Pt[] = P;
+    if (d.kind === 'hline') q = [{ x: 0, y: a.y }, { x: G.pw, y: a.y }];
+    else if (d.kind === 'hray') q = [a, { x: G.pw, y: a.y }];
+    else if (d.kind === 'vline') q = [{ x: a.x, y: 0 }, { x: a.x, y: G.ph }];
+    else if (d.kind === 'ray') q = [a, extendRay(a, b, G.pw, G.ph)];
+    else if (d.kind === 'rect' && d.extend) q = [a, b, { x: G.pw, y: a.y }];
+    else if (d.kind === 'text') { this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`; q = [a, { x: a.x + this.ctx.measureText(d.text || 'Text').width, y: a.y - 16 }]; }
+    return { x0: Math.min(...q.map(v => v.x)), y0: Math.min(...q.map(v => v.y)), x1: Math.max(...q.map(v => v.x)), y1: Math.max(...q.map(v => v.y)) };
+  }
+  /** Round handles of a drawing: rectangles have four corners. */
+  private handles(d: Drawing, P: Pt[]): Pt[] {
+    const G = this.G, [a, b] = P;
+    if (d.kind === 'hline') return [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }];
+    if (d.kind === 'vline') return [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }];
+    if (d.kind === 'rect') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
+    return P;
+  }
+  /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */
+  private labelBox(d: Drawing, P: Pt[]): { x: number; y: number; w: number; h: number } | null {
+    const G = this.G, [a, b] = P, t = d.text || '';
+    this.ctx.font = '600 12px Manrope, Inter, sans-serif';
+    const w = this.ctx.measureText(t).width, h = 16;
+    switch (d.kind) {
+      case 'rect': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
+      case 'hline': return { x: 8, y: a.y - h - 2, w, h };
+      case 'hray': return { x: a.x + 6, y: a.y - h - 2, w, h };
+      case 'vline': return { x: a.x + 5, y: 30, w, h };
+      default: { const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; return { x: Math.min(G.pw - w - 4, Math.max(4, mx - w / 2)), y: my - h - 6, w, h }; }
+    }
+  }
+  private drawLabel(d: Drawing, P: Pt[]) {
+    const r = this.labelBox(d, P); if (!r) return;
+    const { ctx } = this;
+    ctx.save(); ctx.setLineDash([]); ctx.font = '600 12px Manrope, Inter, sans-serif'; ctx.textBaseline = 'top'; ctx.fillStyle = d.style.color;
+    ctx.fillText(d.text || '', r.x, r.y + 1); ctx.restore();
+  }
   private finishCreate() {
     const c = this.creating; if (!c || !this.ds) return;
     this.creating = null;
-    if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
+    if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.oneShot = null; this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
     const now = new Date().toISOString();
-    const d: Drawing = { id: newId(), kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: { ...this.style }, folder: null,
+    const os = this.oneShot; this.oneShot = null;
+    const d: Drawing = { id: newId(), kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: { ...(os?.style ?? this.style) }, folder: null,
       hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
+    if (os?.extend) d.extend = true;
+    if (os?.text) d.text = os.text;
     this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
   }
 
@@ -407,10 +478,18 @@ export class Chart {
     const cv = this.cv;
     cv.addEventListener('contextmenu', e => {
       e.preventDefault(); const p = this.pos(e);
+      if (this.suppressMenu || this.area) { this.suppressMenu = false; return; }       // the right button made an area selection
       if (this.cb.onContext) this.cb.onContext({ x: e.clientX, y: e.clientY, price: this.G && p.x < this.G.pw && p.y < this.G.ph ? this.pOfY(p.y) : null });
     });
     cv.addEventListener('pointerdown', e => {
-      if (e.button === 2) return;
+      this.setMods(e);
+      if (e.button === 2) {                                            // Ctrl + right-drag: select drawings in an area
+        if (this.ds && this.showDrawings && !this.tool && this.mods.ctrl && this.G) {
+          const p0 = this.pos(e); cv.setPointerCapture(e.pointerId);
+          this.area = { x0: p0.x, y0: p0.y, x1: p0.x, y1: p0.y, add: true, right: true }; this.drag = { k: 'area' };
+        }
+        return;
+      }
       cv.setPointerCapture(e.pointerId); const p = this.pos(e); this.pointers.set(e.pointerId, p);
       if (this.pointers.size === 2) { const [a, b] = [...this.pointers.values()]; this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), bw0: this.view.bw, ci: this.iOfX((a.x + b.x) / 2), cx: (a.x + b.x) / 2 }; this.drag = null; return; }
       if (!this.G) return;
@@ -419,27 +498,34 @@ export class Chart {
       if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
       if (this.ds && this.tool) {                                   // drawing: by dragging, or click then click
         const a = this.anchorAt(p.x, p.y);
-        if (this.creating) { this.creating.b = a; this.finishCreate(); return; }
+        if (this.creating) { this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y); this.finishCreate(); return; }
         this.creating = { kind: this.tool, a, b: a, moved: false, x0: p.x, y0: p.y };
         if (toolPoints(this.tool) === 1) { this.finishCreate(); return; }
         this.drag = { k: 'create' }; this.draw(); return;
       }
       if (this.ds && this.showDrawings) {
         const hit = this.hitDrawing(p);
+        if (this.mods.ctrl) {                                          // Ctrl + click: add or remove; Ctrl + drag: select an area
+          if (hit) { this.select(this.sel.includes(hit.d.id) ? this.sel.filter(x => x !== hit.d.id) : [...this.sel, hit.d.id]); return; }
+          this.area = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: true, right: false }; this.drag = { k: 'area' }; return;
+        }
         if (hit) {
-          this.select(hit.d.id);
-          if (!isLocked(hit.d, this.ds.folders)) {
+          const group = this.sel.length > 1 && this.sel.includes(hit.d.id) && hit.handle < 0;
+          if (!group) this.select(hit.d.id);
+          const ids = (group ? this.sel : [hit.d.id]).filter(id => this.ds!.items[id] && !isLocked(this.ds!.items[id], this.ds!.folders));
+          if (ids.length) {
             this.ds.checkpoint();
-            this.drag = hit.handle >= 0 ? { k: 'handle', id: hit.d.id, h: hit.handle }
-              : { k: 'move', id: hit.d.id, x0: p.x, y0: p.y, pts: hit.d.pts.map(q => ({ ...q })), moved: false };
+            this.drag = hit.handle >= 0 && ids.includes(hit.d.id) ? { k: 'handle', id: hit.d.id, h: hit.handle }
+              : { k: 'move', ids, x0: p.x, y0: p.y, pts: Object.fromEntries(ids.map(id => [id, this.ds!.items[id].pts.map(q => ({ ...q }))])), moved: false };
             this.draw(); return;
           }
-        } else if (this.selected) this.select(null);
+        } else if (this.sel.length) this.select(null);
       }
       this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() };
     });
     cv.addEventListener('pointermove', e => {
       const p = this.pos(e); if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
+      this.setMods(e);
       const view = this.view, G = this.G;
       if (this.pinch && this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -449,23 +535,27 @@ export class Chart {
       if (e.pointerType === 'mouse' || this.drag) this.st.cross = p;
       const drag = this.drag;
       if (this.creating && G && (drag?.k === 'create' || !drag)) {          // the second point follows the pointer
-        this.creating.b = this.anchorAt(p.x, p.y);
+        this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y);
         if (Math.hypot(p.x - this.creating.x0, p.y - this.creating.y0) > 4) this.creating.moved = true;
         this.requestDraw(); return;
       }
-      if (drag && this.ds && (drag.k === 'handle' || drag.k === 'move')) {
+      if (drag?.k === 'area' && this.area) { this.area.x1 = p.x; this.area.y1 = p.y; this.requestDraw(); return; }
+      if (drag && this.ds && drag.k === 'move') {
+        if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
+        const dIdx = (p.x - drag.x0) / view.bw, dP = this.pOfY(p.y) - this.pOfY(drag.y0), sp = this.span();
+        const shift = (q: Anchor) => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 });
+        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(shift) }), false);
+        this.requestDraw(); return;
+      }
+      if (drag && this.ds && drag.k === 'handle') {
         const d = this.ds.items[drag.id]; if (!d) return;
-        if (drag.k === 'handle') {
-          const pts = d.pts.map(q => ({ ...q }));
-          const a = this.anchorAt(p.x, p.y);
+        {
+          let pts = d.pts.map(q => ({ ...q }));
+          const a = d.pts.length === 2 && drag.h < 2 ? this.linePoint(d.kind, d.pts[1 - drag.h], p.x, p.y) : this.anchorAt(p.x, p.y);
           if (d.kind === 'hline' || d.kind === 'hray') pts[0] = { g: d.kind === 'hray' ? a.g : pts[0].g, p: a.p };
           else if (d.kind === 'vline') pts[0] = { g: a.g, p: pts[0].p };
+          else if (d.kind === 'rect') pts = moveRectCorner(d.pts, drag.h, a);
           else pts[drag.h] = a;
-          this.ds.update(d.id, { pts }, false);
-        } else {
-          if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
-          const dIdx = (p.x - drag.x0) / view.bw, dP = this.pOfY(p.y) - this.pOfY(drag.y0), sp = this.span();
-          const pts = (drag.pts as Anchor[]).map(q => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 }));
           this.ds.update(d.id, { pts }, false);
         }
         this.requestDraw(); return;
@@ -494,6 +584,15 @@ export class Chart {
       const drag = this.drag; if (!drag) return;
       if (drag.k === 'create') { this.drag = null; if (this.creating?.moved) this.finishCreate(); else this.draw(); return; }   // no drag: wait for the second click
       if (drag.k === 'handle' || drag.k === 'move') { this.drag = null; this.draw(); return; }
+      if (drag.k === 'area') {
+        const a = this.area!; this.drag = null; this.area = null;
+        if (a.right) this.suppressMenu = true;
+        if (Math.hypot(a.x1 - a.x0, a.y1 - a.y0) > 4) {
+          const inside = this.visibleDrawings().filter(d => boxesOverlap(this.extent(d), a)).map(d => d.id);
+          this.select([...new Set([...(a.add ? this.sel : []), ...inside])]);
+        }
+        this.draw(); return;
+      }
       if (drag.k === 'pan' && !drag.moved && performance.now() - drag.t0 < 500) {
         const p = this.pos(e), i = Math.round(this.iOfX(p.x));
         if (i >= 0 && i < this.NB) { this.st.selBar = this.st.selBar === i ? null : i; if (this.cb.onBarSelect) this.cb.onBarSelect(this.st.selBar == null ? null : this.B[i]); }

@@ -22,6 +22,8 @@ import { Splitter } from './Splitter';
 import { JournalView } from './JournalView';
 import { worldKey } from '../core/journal';
 import { useDrawings } from './useDrawings';
+import { usePresets } from './usePresets';
+import { magnetModeOf } from './ChartPanel';
 import { DEFAULT_STYLE, type DrawStyle, type ToolKind } from '../chart/drawings';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
@@ -169,8 +171,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const wk = worldKey(world.seed, world.createdAt);
   const { ds, version: dsVersion } = useDrawings(store, wk);
   const [tool, setTool] = useState<ToolKind | null>(null);
-  const [selDrawing, setSelDrawing] = useState<string | null>(null);
+  const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
+  const { presets, save: savePresets } = usePresets(store);
   const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
@@ -342,7 +345,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     { label: 'Reset chart view', hint: 'Alt+R', onClick: () => chartRef.current?.reset() },
     { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },
     { label: 'Go to live', onClick: () => chartRef.current?.goLive() },
-    { label: settings.chart.magnet ? 'Turn magnet off' : 'Turn magnet on', onClick: () => update({ ...settings, chart: { ...settings.chart, magnet: !settings.chart.magnet } }) },
+    { label: `Magnet: ${({ off: 'Off', weak: 'Weak', strong: 'Strong' })[magnetModeOf(settings.chart)]} (click for ${({ off: 'Weak', weak: 'Strong', strong: 'Off' })[magnetModeOf(settings.chart)]})`,
+      onClick: () => { const m = ({ off: 'weak', weak: 'strong', strong: 'off' } as const)[magnetModeOf(settings.chart)]; update({ ...settings, chart: { ...settings.chart, magnetMode: m, magnet: m !== 'off' } }); } },
     { label: fs ? 'Exit full screen' : 'Full screen chart', hint: 'Shift+F', onClick: toggleFs },
     ...(narrow ? [] : [{ label: layout.dockOpen ? 'Hide side panel' : 'Show side panel', onClick: () => setLayout({ dockOpen: !layout.dockOpen }) }]),
     { label: 'Reset layout', onClick: resetLayout },
@@ -378,7 +382,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
-          ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle} />
+          ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
+          presets={presets} onPresets={savePresets} />
         {narrow
           ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />

@@ -113,3 +113,55 @@ describe('saving drawings', () => {
     expect(drawingPath('w', 'd1').startsWith('sim/')).toBe(false);
   });
 });
+
+import { boxesOverlap, constrain45, magnetPrice, moveRectCorner, STARTER_PRESETS, favPreset, favTool } from '../src/chart/drawings';
+
+describe('0.10.0: magnet, Shift, rectangle corners, groups, templates', () => {
+  const bar = { o: 100, h: 110, l: 95, c: 105 };
+  it('strong magnet always snaps; weak only near a price; off never', () => {
+    expect(magnetPrice(bar, 108.7, 'strong', 2)).toBe(110);
+    expect(magnetPrice(bar, 97, 'strong', 2)).toBe(95);
+    expect(magnetPrice(bar, 108.7, 'weak', 2)).toBe(110);            // 1.3 pts × 2 px = 2.6 px away: snaps
+    expect(magnetPrice(bar, 102.4, 'weak', 2)).toBe(100);            // 2.4 pts × 2 px = 4.8 px from 100: within 12 px, snaps
+    expect(magnetPrice(bar, 102.4, 'weak', 10)).toBeNull();          // zoomed in: 24 px away, no snap
+    expect(magnetPrice(bar, 102.5, 'weak', 1, 2)).toBeNull();        // 2.5 px away with a 2 px reach
+    expect(magnetPrice(bar, 108.7, 'off', 2)).toBeNull();
+  });
+  it('Shift keeps a line level, upright or at 45°', () => {
+    expect(constrain45({ x: 0, y: 0 }, { x: 100, y: 8 })).toEqual({ x: 100, y: 0 });
+    expect(constrain45({ x: 0, y: 0 }, { x: 6, y: -90 })).toEqual({ x: 0, y: -90 });
+    const d = constrain45({ x: 0, y: 0 }, { x: 100, y: -90 });
+    expect(d.x).toBeCloseTo(95, 6); expect(d.y).toBeCloseTo(-95, 6);
+  });
+  it('a rectangle resizes from any of its four corners', () => {
+    const r = [{ g: 0, p: 100 }, { g: 10, p: 120 }];
+    expect(moveRectCorner(r, 0, { g: 2, p: 90 })).toEqual([{ g: 2, p: 90 }, { g: 10, p: 120 }]);
+    expect(moveRectCorner(r, 1, { g: 12, p: 125 })).toEqual([{ g: 0, p: 100 }, { g: 12, p: 125 }]);
+    expect(moveRectCorner(r, 2, { g: 3, p: 130 })).toEqual([{ g: 3, p: 100 }, { g: 10, p: 130 }]);    // corner (time of 0, price of 1)
+    expect(moveRectCorner(r, 3, { g: 15, p: 95 })).toEqual([{ g: 0, p: 95 }, { g: 15, p: 120 }]);     // corner (time of 1, price of 0)
+  });
+  it('several drawings change, move or group in one undo step', () => {
+    const ds = new DrawingSet(), a = mk({ id: 'a' }), b = mk({ id: 'b' }), c = mk({ id: 'c' });
+    ds.add(a); ds.add(b); ds.add(c);
+    let saved: string[] = []; ds.onChange = ch => { saved = ch; };
+    ds.updateMany(['a', 'b'], d => ({ style: { ...d.style, color: '#f23645' } }));
+    expect(saved).toEqual(['a', 'b']);
+    expect([ds.items.a.style.color, ds.items.b.style.color, ds.items.c.style.color]).toEqual(['#f23645', '#f23645', '#2962ff']);
+    const f = ds.groupInto('Weekly PDA', ['a', 'c']);
+    expect([ds.items.a.folder, ds.items.b.folder, ds.items.c.folder]).toEqual([f.id, null, f.id]);
+    ds.undo(); expect(ds.items.a.folder).toBeNull(); expect(ds.folders[f.id]).toBeUndefined();
+    ds.undo(); expect(ds.items.a.style.color).toBe('#2962ff');
+  });
+  it('selection by area: boxes overlap', () => {
+    expect(boxesOverlap({ x0: 0, y0: 0, x1: 10, y1: 10 }, { x0: 5, y0: 5, x1: 20, y1: 20 })).toBe(true);
+    expect(boxesOverlap({ x0: 10, y0: 10, x1: 0, y1: 0 }, { x0: 11, y0: 0, x1: 20, y1: 5 })).toBe(false);
+  });
+  it('a label shows in the Object tree name', () => {
+    expect(drawingTitle(mk({ kind: 'rect', pts: [{ g: 0, p: 24200 }, { g: 5, p: 24150 }], text: 'H4 OB' }))).toBe('Zone 24,150–24,200 “H4 OB”');
+  });
+  it('starter templates in the user’s terms, and favourite ids', () => {
+    expect(STARTER_PRESETS.map(p => p.name)).toEqual(['FVG', 'OB', 'Liquidity', 'Swing High', 'Swing Low']);
+    expect(STARTER_PRESETS.find(p => p.name === 'FVG')).toMatchObject({ kind: 'rect', extend: true, style: { fill: true } });
+    expect([favTool('rect'), favPreset('p-fvg')]).toEqual(['tool:rect', 'preset:p-fvg']);
+  });
+});

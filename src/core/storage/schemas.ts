@@ -4,7 +4,7 @@ import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
 import type { PaperSnapshot } from '../data/SimSource';
-import type { Drawing, Folder } from '../../chart/drawings';
+import type { Drawing, Folder, MagnetMode, Preset } from '../../chart/drawings';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
 export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
@@ -13,7 +13,11 @@ export interface ChartColors { bg: string; grid: string; text: string; up: strin
 export interface SettingsV2 {
   theme: ThemeName;
   customColors: Partial<ChartColors> | null;   // user overrides on top of the theme
-  chart: { tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean; drawings?: boolean };
+  chart: {
+    tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean;
+    /** Drawing tools (0.9.0+): show drawings; magnet off/weak/strong (0.10.0; old magnet:true = strong); favourites bar. */
+    drawings?: boolean; magnetMode?: MagnetMode; favorites?: string[]; favBar?: boolean; favPos?: { x: number; y: number };
+  };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
   risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean };
@@ -64,5 +68,8 @@ export const DRAWING: DocDef<Drawing> = {
   migrations: {}
 };
 export const DRAWING_FOLDERS: DocDef<{ folders: Folder[] }> = { schema: 'drawing-folders', version: 1, defaults: () => ({ folders: [] }), migrations: {} };
+
+/** Drawing templates (0.10.0), shared by every market and device. seeded: the starter templates were added once. */
+export const DRAWING_PRESETS: DocDef<{ presets: Preset[]; seeded: boolean }> = { schema: 'drawing-presets', version: 1, defaults: () => ({ presets: [], seeded: false }), migrations: {} };
 
 export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default' };
