@@ -5,8 +5,8 @@ import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
-import { favPreset, favTool, isLocked, newId, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
-import { DrawingToolbar, FavoritesBar, SelectionBar, TemplatesPanel, TextDialog, makePreset } from './DrawingToolbar';
+import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
+import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
 interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
@@ -38,6 +38,7 @@ export function ChartPanel(p: Props) {
 
   type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
+  const [levelsFor, setLevelsFor] = useState<string | null>(null);
   const [tplOpen, setTplOpen] = useState(false);
   const [activePreset, setActivePreset] = useState<string | null>(null);
   const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.5, y: 0 };
@@ -45,7 +46,7 @@ export function ChartPanel(p: Props) {
   const pickPreset = (pr: Preset) => {
     const c = p.chartRef.current; if (!c) return;
     if (c.tool !== pr.kind) c.setTool(pr.kind);
-    c.oneShot = { style: { ...pr.style }, extend: pr.extend };
+    const { style, ...rest } = presetPatch(pr); c.oneShot = { style: style ?? { ...pr.style }, ...rest };
     setActivePreset(pr.id); p.onTool(pr.kind);
   };
   useEffect(() => { if (!p.tool) setActivePreset(null); }, [p.tool]);
@@ -76,12 +77,12 @@ export function ChartPanel(p: Props) {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       const P = cbs.current, c = P.chartRef.current;
-      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected.length) P.onSelect([]); return; }
+      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected.length) { c?.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        const m: Record<string, ToolKind> = { t: 'trend', h: 'hline', v: 'vline' }, tool = m[e.key.toLowerCase()];
+        const m: Record<string, ToolKind> = { t: 'trend', h: 'hline', v: 'vline', f: 'fib' }, tool = m[e.key.toLowerCase()];
         if (tool) { e.preventDefault(); P.onTool(tool); }
       }
     };
@@ -95,7 +96,7 @@ export function ChartPanel(p: Props) {
     if ('id' in r) p.ds.update(r.id, { text });
     else if ('label' in r) p.ds.update(r.label, { text: text || undefined });
     else if ('group' in r) { if (text) p.ds.groupInto(text, r.group); }
-    else if ('template' in r) { const d = p.ds.items[r.template]; if (d && text) p.onPresets([...p.presets, makePreset(text, d.kind, d.style, d.extend)]); }
+    else if ('template' in r) { const d = p.ds.items[r.template]; if (d && text) p.onPresets([...p.presets, presetFrom(text, d)]); }
     else {
       const now = new Date().toISOString(), id = newId();
       p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: p.chart.tf, created: now, updated: now });
@@ -168,8 +169,9 @@ export function ChartPanel(p: Props) {
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && (
           <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}
             onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
-            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })} />
+            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
         )}
+        {levelsFor && p.ds.items[levelsFor] && <LevelsDialog d={p.ds.items[levelsFor]} onCancel={() => setLevelsFor(null)} onSave={patch => { p.ds.update(levelsFor, patch); setLevelsFor(null); }} />}
         {textReq && ('group' in textReq
           ? <TextDialog title={`Group ${textReq.group.length} drawings`} label="Folder name" initial="" onSave={saveText} onCancel={() => setTextReq(null)} />
           : 'template' in textReq

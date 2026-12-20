@@ -2,7 +2,7 @@
 // volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
-import { boxesOverlap, constrain45, distToSegment, extendRay, gOfIndex, indexOfG, isLocked, magnetPrice, moveRectCorner, newId, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type MagnetMode, type Pt, type ToolKind } from './drawings';
+import { boxesOverlap, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -57,7 +57,7 @@ export class Chart {
   private suppressMenu = false;
   private creating: { kind: ToolKind; a: Anchor; b: Anchor; moved: boolean; x0: number; y0: number } | null = null;
   /** A template picked for the next drawing only. */
-  oneShot: { style: DrawStyle; extend?: boolean; text?: string } | null = null;
+  oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'text' | 'levels' | 'tlevels' | 'reverse'>>) | null = null;
   /** Keys held during the last pointer event (Ctrl flips the magnet, Shift keeps lines at 0/45/90°). */
   private mods = { ctrl: false, shift: false };
   private setMods(e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) { this.mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }; }
@@ -326,7 +326,7 @@ export class Chart {
     const list = this.visibleDrawings();
     if (this.creating) {
       const c = this.creating;
-      list.push({ id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.oneShot?.style ?? this.style, extend: this.oneShot?.extend, text: this.oneShot?.text, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
+      list.push({ ...(this.oneShot ?? {}), id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.oneShot?.style ?? this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
     }
     for (const d of list) this.drawOne(d, this.sel.includes(d.id) || d.id === '_new');
     if (this.area) {                                                  // selection by area (Ctrl + drag)
@@ -375,6 +375,8 @@ export class Chart {
         ctx.fillStyle = s.color; ctx.fillRect(xm - tw / 2, ty, tw, 18); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText(t, xm, ty + 9); ctx.textAlign = 'left';
         break;
       }
+      case 'fib': this.drawFib(d, a, b); break;
+      case 'gann': this.drawGann(d, a, b); break;
     }
     if (d.text && d.kind !== 'text' && d.kind !== 'range') this.drawLabel(d, P);
     if (sel) {
@@ -383,6 +385,65 @@ export class Chart {
       for (const h of hs) { ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = this.C.bg; ctx.fill(); ctx.strokeStyle = s.color; ctx.stroke(); }
     }
     ctx.restore();
+  }
+  /** Fib levels on screen: the level, its price and y, lowest value first. */
+  private fibLines(d: Drawing): { l: Level; p: number; y: number }[] {
+    return levelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => { const p = fibPrice(d.pts, l.v, d.reverse); return { l, p, y: this.yOfP(p) }; });
+  }
+  private fibX(d: Drawing, a: Pt, b: Pt) { return { x0: Math.min(a.x, b.x), x1: d.extend ? this.G.pw : Math.max(a.x, b.x) }; }
+  private drawFib(d: Drawing, a: Pt, b: Pt) {
+    const { ctx } = this, s = d.style, lines = this.fibLines(d), { x0, x1 } = this.fibX(d, a, b);
+    if (s.fill) for (let i = 0; i + 1 < lines.length; i++) {                       // background between levels
+      const y0 = lines[i].y, y1 = lines[i + 1].y;
+      ctx.globalAlpha = 0.09; ctx.fillStyle = lines[i + 1].l.color; ctx.fillRect(x0, Math.min(y0, y1), x1 - x0, Math.abs(y1 - y0));
+    }
+    ctx.globalAlpha = 0.75; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeStyle = s.color;     // the swing it was drawn on
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.lineWidth = s.width; ctx.setLineDash(s.dash ? [6, 4] : []);
+    ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
+    const fmt = (p: number) => p.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    let lastY = -1e9;
+    for (const { l, p, y } of [...lines].sort((q, r) => q.y - r.y)) {
+      ctx.strokeStyle = l.color; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+      if (y - lastY < 12) continue;                                  // zoomed out: skip a label that would sit on the one above
+      lastY = y;
+      const t = `${levelText(l.v)} (${fmt(p)})`, w = ctx.measureText(t).width;
+      ctx.fillStyle = l.color;
+      if (x0 - w - 6 >= 2) { ctx.textAlign = 'right'; ctx.fillText(t, x0 - 6, y); ctx.textAlign = 'left'; }   // left of the levels, like TradingView
+      else { ctx.textBaseline = 'bottom'; ctx.fillText(t, x0 + 4, y - 2); ctx.textBaseline = 'middle'; }
+    }
+  }
+  private gannLines(d: Drawing) {
+    const prices = levelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => ({ l, y: this.yOfP(gannPrice(d.pts, l.v, d.reverse)) }));
+    const times = tlevelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => ({ l, x: this.px({ g: gannTime(d.pts, l.v), p: d.pts[0].p }).x }));
+    return { prices, times };
+  }
+  private drawGann(d: Drawing, a: Pt, b: Pt) {
+    const { ctx } = this, s = d.style, { prices, times } = this.gannLines(d);
+    const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    if (s.fill) for (let i = 0; i + 1 < prices.length; i++) {
+      ctx.globalAlpha = 0.08; ctx.fillStyle = prices[i + 1].l.color;
+      ctx.fillRect(x0, Math.min(prices[i].y, prices[i + 1].y), x1 - x0, Math.abs(prices[i + 1].y - prices[i].y));
+    }
+    ctx.globalAlpha = 1;
+    ctx.font = '600 10px Manrope, Inter, sans-serif';
+    let lastY = -1e9;                                                 // labels that would overlap are skipped (zoomed out)
+    for (const { l, y } of [...prices].sort((q, r) => q.y - r.y)) {
+      ctx.strokeStyle = l.color; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+      if (y - lastY < 11) continue; lastY = y;
+      ctx.fillStyle = l.color; ctx.textBaseline = 'middle'; ctx.textAlign = 'right'; ctx.fillText(levelText(l.v), x0 - 4, y);
+      ctx.textAlign = 'left'; ctx.fillText(levelText(l.v), x1 + 4, y);
+    }
+    let lastX = -1e9;
+    for (const { l, x } of [...times].sort((q, r) => q.x - r.x)) {
+      ctx.strokeStyle = l.color; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+      const t = levelText(l.v), w = ctx.measureText(t).width;
+      if (x - w / 2 < lastX + 3) continue; lastX = x + w / 2;
+      ctx.fillStyle = l.color; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText(t, x, y0 - 3);
+      ctx.textBaseline = 'top'; ctx.fillText(t, x, y1 + 3);
+    }
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = s.color; ctx.setLineDash([]); ctx.lineWidth = 1; ctx.globalAlpha = 0.9; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1;
   }
   /** Topmost drawing under a point: which handle (index) or the body (-1). */
   private hitDrawing(p: Pt): { d: Drawing; handle: number } | null {
@@ -406,6 +467,20 @@ export class Chart {
           const edge = inside && (Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol);
           hit = d.kind === 'range' || d.style.fill ? inside : edge; break;
         }
+        case 'fib': {
+          const L = this.fibLines(d), { x0, x1 } = this.fibX(d, a, b), inX = p.x >= x0 - tol && p.x <= x1 + tol;
+          const ys = L.map(q => q.y), top = Math.min(...ys), bot = Math.max(...ys);
+          hit = distToSegment(p, a, b) <= tol || (inX && (L.some(q => Math.abs(q.y - p.y) <= tol) || (d.style.fill && L.length > 1 && p.y >= top && p.y <= bot)));
+          break;
+        }
+        case 'gann': {
+          const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+          const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
+          const { prices, times } = this.gannLines(d);
+          hit = inside && (d.style.fill || Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol
+            || prices.some(q => Math.abs(q.y - p.y) <= tol) || times.some(q => Math.abs(q.x - p.x) <= tol));
+          break;
+        }
         case 'text': {
           this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`;
           const w = this.ctx.measureText(d.text || 'Text').width;
@@ -426,6 +501,7 @@ export class Chart {
     else if (d.kind === 'vline') q = [{ x: a.x, y: 0 }, { x: a.x, y: G.ph }];
     else if (d.kind === 'ray') q = [a, extendRay(a, b, G.pw, G.ph)];
     else if (d.kind === 'rect' && d.extend) q = [a, b, { x: G.pw, y: a.y }];
+    else if (d.kind === 'fib') { const { x0, x1 } = this.fibX(d, a, b); q = [a, b, ...this.fibLines(d).flatMap(l => [{ x: x0, y: l.y }, { x: x1, y: l.y }])]; }
     else if (d.kind === 'text') { this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`; q = [a, { x: a.x + this.ctx.measureText(d.text || 'Text').width, y: a.y - 16 }]; }
     return { x0: Math.min(...q.map(v => v.x)), y0: Math.min(...q.map(v => v.y)), x1: Math.max(...q.map(v => v.x)), y1: Math.max(...q.map(v => v.y)) };
   }
@@ -434,7 +510,7 @@ export class Chart {
     const G = this.G, [a, b] = P;
     if (d.kind === 'hline') return [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }];
     if (d.kind === 'vline') return [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }];
-    if (d.kind === 'rect') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
+    if (d.kind === 'rect' || d.kind === 'gann') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
     return P;
   }
   /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */
@@ -444,6 +520,8 @@ export class Chart {
     const w = this.ctx.measureText(t).width, h = 16;
     switch (d.kind) {
       case 'rect': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
+      case 'gann': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
+      case 'fib': return { x: Math.min(a.x, b.x) + 5, y: Math.min(...this.fibLines(d).map(l => l.y), a.y, b.y) - h - 8, w, h };
       case 'hline': return { x: 8, y: a.y - h - 2, w, h };
       case 'hray': return { x: a.x + 6, y: a.y - h - 2, w, h };
       case 'vline': return { x: a.x + 5, y: 30, w, h };
@@ -466,6 +544,9 @@ export class Chart {
       hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
     if (os?.extend) d.extend = true;
     if (os?.text) d.text = os.text;
+    if (os?.levels) d.levels = os.levels.map(l => ({ ...l }));
+    if (os?.tlevels) d.tlevels = os.tlevels.map(l => ({ ...l }));
+    if (os?.reverse) d.reverse = true;
     this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
   }
 
@@ -554,7 +635,7 @@ export class Chart {
           const a = d.pts.length === 2 && drag.h < 2 ? this.linePoint(d.kind, d.pts[1 - drag.h], p.x, p.y) : this.anchorAt(p.x, p.y);
           if (d.kind === 'hline' || d.kind === 'hray') pts[0] = { g: d.kind === 'hray' ? a.g : pts[0].g, p: a.p };
           else if (d.kind === 'vline') pts[0] = { g: a.g, p: pts[0].p };
-          else if (d.kind === 'rect') pts = moveRectCorner(d.pts, drag.h, a);
+          else if (d.kind === 'rect' || d.kind === 'gann') pts = moveRectCorner(d.pts, drag.h, a);
           else pts[drag.h] = a;
           this.ds.update(d.id, { pts }, false);
         }

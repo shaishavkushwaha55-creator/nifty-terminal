@@ -3,13 +3,18 @@
 // of the session, the same g the bars carry). So a line drawn on 5m sits at the same time on 15m, 1h or D.
 import type { TF } from './Chart';
 
-export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range';
+export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann';
 export interface Anchor { g: number; p: number }
 export interface DrawStyle { color: string; width: 1 | 2 | 3; dash: boolean; fill: boolean }
+/** A Fib or Gann Box level: value (0.618 = 61.8%), shown or not, its colour. */
+export interface Level { v: number; on: boolean; color: string }
 export interface Drawing {
   id: string; kind: ToolKind; pts: Anchor[]; style: DrawStyle;
   text?: string;               // the text tool's words, or a label on any other drawing
-  extend?: boolean;            // rectangle: continue to the right edge (zones)
+  extend?: boolean;            // rectangle: continue to the right edge (zones); Fib: level lines to the right edge
+  levels?: Level[];            // Fib, Gann Box price levels (0.11.0); missing = the defaults
+  tlevels?: Level[];           // Gann Box time levels
+  reverse?: boolean;           // Fib, Gann Box: levels counted from the other end
   name?: string;               // user's name in the Object tree
   folder: string | null;       // folder id
   hidden: boolean; locked: boolean;
@@ -28,7 +33,9 @@ export const TOOLS: { kind: ToolKind; label: string; points: 1 | 2; key?: string
   { kind: 'vline', label: 'Vertical line', points: 1, key: 'Alt+V' },
   { kind: 'rect', label: 'Rectangle (zone)', points: 2 },
   { kind: 'text', label: 'Text', points: 1 },
-  { kind: 'range', label: 'Price range', points: 2 }
+  { kind: 'range', label: 'Price range', points: 2 },
+  { kind: 'fib', label: 'Fib retracement', points: 2, key: 'Alt+F' },
+  { kind: 'gann', label: 'Gann Box', points: 2 }
 ];
 export const toolPoints = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.points;
 export const toolLabel = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.label;
@@ -40,7 +47,48 @@ export const drawingPath = (wk: string, id: string) => `${drawingsPrefix(wk)}${i
 export const foldersPath = (wk: string) => `${drawingsPrefix(wk)}folders`;
 export type MagnetMode = 'off' | 'weak' | 'strong';
 /** A saved style for one tool ("template" in TradingView). */
-export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean }
+export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean }
+const copyLevels = (l?: Level[]) => (l ? l.map(x => ({ ...x })) : undefined);
+/** What a template puts on a drawing (style, extend, levels, reverse), as fresh copies. */
+export function presetPatch(p: Preset): Partial<Drawing> {
+  const o: Partial<Drawing> = { style: { ...p.style } };
+  if (p.kind === 'rect' || p.kind === 'fib') o.extend = !!p.extend;
+  if (hasLevels(p.kind)) { o.levels = copyLevels(p.levels); o.reverse = !!p.reverse; if (p.kind === 'gann') o.tlevels = copyLevels(p.tlevels); }
+  return o;
+}
+/** A new template from a drawing's look. */
+export function presetFrom(name: string, d: Drawing): Preset {
+  const p: Preset = { id: newId('p'), name, kind: d.kind, style: { ...d.style } };
+  if (d.kind === 'rect' || d.kind === 'fib') p.extend = !!d.extend;
+  if (hasLevels(d.kind)) { p.levels = copyLevels(levelsOf(d)); p.reverse = !!d.reverse; if (d.kind === 'gann') p.tlevels = copyLevels(tlevelsOf(d)); }
+  return p;
+}
+
+// ----- Fib retracement and Gann Box (Stage 2, app 0.11.0) -----
+export const hasLevels = (k: ToolKind) => k === 'fib' || k === 'gann';
+const L = (v: number, color: string, on = true): Level => ({ v, on, color });
+/** TradingView's Fib levels: 1 at the first point, 0 at the second. Extensions beyond 1 are off except 1.618. */
+export const FIB_LEVELS: Level[] = [
+  L(0, '#787b86'), L(0.236, '#f23645'), L(0.382, '#ff9800'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.786, '#00bcd4'), L(1, '#787b86'),
+  L(1.272, '#9c27b0', false), L(1.618, '#2962ff'), L(2, '#e91e63', false), L(2.618, '#f23645', false), L(-0.272, '#9c27b0', false), L(-0.618, '#2962ff', false)
+];
+/** TradingView's Gann Box levels, for price and for time: 0 at the first point, 1 at the second. */
+export const GANN_LEVELS: Level[] = [L(0, '#787b86'), L(0.25, '#ff9800'), L(0.382, '#00bcd4'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.75, '#2962ff'), L(1, '#787b86')];
+export const levelsOf = (d: Pick<Drawing, 'kind' | 'levels'>): Level[] => d.levels ?? (d.kind === 'fib' ? FIB_LEVELS : GANN_LEVELS);
+export const tlevelsOf = (d: Pick<Drawing, 'tlevels'>): Level[] => d.tlevels ?? GANN_LEVELS;
+/** Fib: level 1 = first point, 0 = second point (TradingView); reverse swaps the ends. */
+export function fibPrice(pts: Anchor[], v: number, reverse = false): number {
+  const [a, b] = pts, zero = reverse ? a.p : b.p, one = reverse ? b.p : a.p;
+  return Math.round((zero + (one - zero) * v) * 100) / 100;
+}
+/** Gann Box price: 0 = first point, 1 = second point; reverse swaps. */
+export function gannPrice(pts: Anchor[], v: number, reverse = false): number {
+  const [a, b] = pts, zero = reverse ? b.p : a.p, one = reverse ? a.p : b.p;
+  return Math.round((zero + (one - zero) * v) * 100) / 100;
+}
+/** Gann Box time (global minute): 0 at the first point's time, 1 at the second's. */
+export const gannTime = (pts: Anchor[], v: number) => pts[0].g + (pts[1].g - pts[0].g) * v;
+export const levelText = (v: number) => String(Math.round(v * 1000) / 1000);
 export const presetsPath = 'drawings/presets';
 /** Starter templates in the user's terms; the user can change or delete them. */
 export const STARTER_PRESETS: Preset[] = [
@@ -109,6 +157,8 @@ function baseTitle(d: Drawing): string {
     case 'rect': return `Zone ${p(Math.min(d.pts[0].p, d.pts[1].p))}–${p(Math.max(d.pts[0].p, d.pts[1].p))}`;
     case 'text': return `Text “${(d.text || '').slice(0, 24)}”`;
     case 'range': return `Range ${p(Math.abs(d.pts[1].p - d.pts[0].p))} pts`;
+    case 'fib': return `Fib ${p(d.pts[0].p)} → ${p(d.pts[1].p)}`;
+    case 'gann': return `Gann Box ${p(Math.min(d.pts[0].p, d.pts[1].p))}–${p(Math.max(d.pts[0].p, d.pts[1].p))}`;
     default: return toolLabel(d.kind);
   }
 }

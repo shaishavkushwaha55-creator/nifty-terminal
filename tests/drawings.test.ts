@@ -165,3 +165,42 @@ describe('0.10.0: magnet, Shift, rectangle corners, groups, templates', () => {
     expect([favTool('rect'), favPreset('p-fvg')]).toEqual(['tool:rect', 'preset:p-fvg']);
   });
 });
+
+import { FIB_LEVELS, GANN_LEVELS, fibPrice, gannPrice, gannTime, levelsOf, presetFrom, presetPatch, tlevelsOf } from '../src/chart/drawings';
+
+describe('0.11.0: Fib retracement and Gann Box', () => {
+  const up = [{ g: 100, p: 24000 }, { g: 160, p: 24300 }];          // drawn from a swing low to a swing high
+  it('Fib: 1 at the first point, 0 at the second, like TradingView; Reverse swaps', () => {
+    expect([fibPrice(up, 0), fibPrice(up, 1), fibPrice(up, 0.5), fibPrice(up, 0.618)]).toEqual([24300, 24000, 24150, 24114.6]);
+    expect(fibPrice(up, 1.618)).toBe(23814.6);                                   // extension beyond the first point
+    expect([fibPrice(up, 0, true), fibPrice(up, 0.618, true)]).toEqual([24000, 24185.4]);
+  });
+  it('Gann Box: price and time levels from the first point to the second', () => {
+    expect([gannPrice(up, 0), gannPrice(up, 0.25), gannPrice(up, 1)]).toEqual([24000, 24075, 24300]);
+    expect(gannPrice(up, 0.25, true)).toBe(24225);
+    expect([gannTime(up, 0), gannTime(up, 0.5), gannTime(up, 1)]).toEqual([100, 130, 160]);
+  });
+  it('default levels like TradingView, own levels kept', () => {
+    expect(FIB_LEVELS.filter(l => l.on).map(l => l.v)).toEqual([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618]);
+    expect(GANN_LEVELS.map(l => l.v)).toEqual([0, 0.25, 0.382, 0.5, 0.618, 0.75, 1]);
+    const fib = mk({ kind: 'fib', pts: up });
+    expect(levelsOf(fib)).toBe(FIB_LEVELS); expect(levelsOf(mk({ kind: 'gann', pts: up }))).toBe(GANN_LEVELS); expect(tlevelsOf(fib)).toBe(GANN_LEVELS);
+    const own = [{ v: 0.705, on: true, color: '#ff9800' }];
+    expect(levelsOf({ ...fib, levels: own })).toBe(own);
+  });
+  it('names in the Object tree', () => {
+    expect(drawingTitle(mk({ kind: 'fib', pts: up }))).toBe('Fib 24,000 → 24,300');
+    expect(drawingTitle(mk({ kind: 'gann', pts: up }))).toBe('Gann Box 24,000–24,300');
+  });
+  it('a template keeps levels and reverse, as copies', () => {
+    const d = mk({ kind: 'fib', pts: up, reverse: true, extend: true, levels: [{ v: 0.62, on: true, color: '#089981' }, { v: 0.79, on: false, color: '#f23645' }] });
+    const p = presetFrom('My Fib', d);
+    expect(p).toMatchObject({ name: 'My Fib', kind: 'fib', reverse: true, extend: true, levels: d.levels });
+    const patch = presetPatch(p);
+    patch.levels![0].v = 0.5;
+    expect(p.levels![0].v).toBe(0.62);                                          // the template is not changed by the drawing
+    const g = presetFrom('Box', mk({ kind: 'gann', pts: up }));
+    expect(g.tlevels!.length).toBe(7); expect(g.extend).toBeUndefined();
+    expect(presetPatch(presetFrom('Zone', mk({ kind: 'rect', pts: up, extend: true })))).toEqual({ style: expect.any(Object), extend: true });
+  });
+});

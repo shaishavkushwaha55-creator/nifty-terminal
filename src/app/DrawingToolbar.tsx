@@ -1,6 +1,6 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { COLORS, TOOLS, favPreset, favTool, isLocked, newId, toolLabel, type DrawingSet, type DrawStyle, type Preset, type ToolKind } from '../chart/drawings';
+import { COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
@@ -13,7 +13,9 @@ export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
   vline: I('M12 3v18'),
   rect: I('M4 6h16v12H4z'),
   text: I('M6 6h12M12 6v13M9 19h6'),
-  range: I('M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4')
+  range: I('M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4'),
+  fib: I('M3 5h18M3 9.5h18M3 14h18M3 19h18M6 19L18 5'),
+  gann: I('M4 4h16v16H4zM4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16')
 };
 
 const STAR = (on: boolean) => <svg width="15" height="15" viewBox="0 0 24 24" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 3l2.7 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.6 20l1-6.1L3.1 9.5l6.2-.9z" /></svg>;
@@ -48,10 +50,10 @@ export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, sele
 
 interface StyleProps {
   ds: DrawingSet; ids: string[]; version: number; onStyle: (s: DrawStyle) => void; onEditText: () => void; onDelete: () => void; onClose: () => void;
-  presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void;
+  presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void; onLevels: () => void;
 }
 /** Floating bar above the chart for the selected drawing(s). */
-export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup }: StyleProps) {
+export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup, onLevels }: StyleProps) {
   void version;
   const [menu, setMenu] = useState(false);
   if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClose={onClose} onGroup={onGroup} />;
@@ -65,8 +67,10 @@ export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, 
       <span className="sb-sep" />
       {([1, 2, 3] as const).map(w => <button key={w} className={'sbw' + (d.style.width === w ? ' on' : '')} aria-pressed={d.style.width === w} disabled={locked} title={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
       <button className={'sbt' + (d.style.dash ? ' on' : '')} aria-pressed={d.style.dash} disabled={locked} onClick={() => set({ dash: !d.style.dash })}>Dashed</button>
-      {d.kind === 'rect' && <button className={'sbt' + (d.style.fill ? ' on' : '')} aria-pressed={d.style.fill} disabled={locked} onClick={() => set({ fill: !d.style.fill })}>Fill</button>}
-      {d.kind === 'rect' && <button className={'sbt' + (d.extend ? ' on' : '')} aria-pressed={!!d.extend} disabled={locked} title="Continue the zone to the right edge" onClick={() => ds.update(id, { extend: !d.extend })}>Extend right</button>}
+      {(d.kind === 'rect' || hasLevels(d.kind)) && <button className={'sbt' + (d.style.fill ? ' on' : '')} aria-pressed={d.style.fill} disabled={locked} title={d.kind === 'rect' ? 'Fill the zone' : 'Colour between the levels'} onClick={() => set({ fill: !d.style.fill })}>{d.kind === 'rect' ? 'Fill' : 'Background'}</button>}
+      {(d.kind === 'rect' || d.kind === 'fib') && <button className={'sbt' + (d.extend ? ' on' : '')} aria-pressed={!!d.extend} disabled={locked} title={d.kind === 'rect' ? 'Continue the zone to the right edge' : 'Continue the level lines to the right edge'} onClick={() => ds.update(id, { extend: !d.extend })}>Extend right</button>}
+      {hasLevels(d.kind) && <button className={'sbt' + (d.reverse ? ' on' : '')} aria-pressed={!!d.reverse} disabled={locked} title="Count the levels from the other end" onClick={() => ds.update(id, { reverse: !d.reverse })}>Reverse</button>}
+      {hasLevels(d.kind) && <button className="sbt" disabled={locked} onClick={onLevels}>Levels…</button>}
       {d.kind !== 'range' && <button className="sbt" disabled={locked} onClick={onEditText}>{d.kind === 'text' ? 'Edit text' : d.text ? 'Edit label' : 'Add text'}</button>}
       <span className="sb-sep" />
       <span className="sb-menu-wrap">
@@ -80,7 +84,7 @@ export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, 
       {menu && (
           <div className="sb-menu" role="menu">
             {mine.length ? mine.map(p => (
-              <button key={p.id} role="menuitem" onClick={() => { ds.update(id, { style: { ...p.style }, ...(p.kind === 'rect' ? { extend: !!p.extend } : {}) }); onStyle(p.style); setMenu(false); }}>
+              <button key={p.id} role="menuitem" onClick={() => { ds.update(id, presetPatch(p)); onStyle(p.style); setMenu(false); }}>
                 <i className="dot" style={{ background: p.style.color }} />{p.name}</button>
             )) : <span className="muted sb-empty">No templates for {toolLabel(d.kind).toLowerCase()} yet</span>}
             <button role="menuitem" className="sb-save" onClick={() => { setMenu(false); onSaveTemplate(); }}>Save this style as a template…</button>
@@ -139,7 +143,7 @@ export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, fav
               ? <input className="ot-name-input" autoFocus defaultValue={p.name} aria-label="Template name" onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
                   onBlur={e => { const v = e.target.value.trim(); if (v) onPresets(presets.map(x => x.id === p.id ? { ...x, name: v } : x)); setRenaming(null); }} />
               : <button className="tpl-name" title="Draw with this template (double-click to rename)" onClick={() => onPickPreset(p)} onDoubleClick={() => setRenaming(p.id)}>
-                  <i className="dot" style={{ background: p.style.color }} />{p.name} <small className="muted">{toolLabel(p.kind)}{p.extend ? ' · extended' : ''}{p.style.dash ? ' · dashed' : ''}</small></button>}
+                  <i className="dot" style={{ background: p.style.color }} />{p.name} <small className="muted">{toolLabel(p.kind)}{p.extend ? ' · extended' : ''}{p.style.dash ? ' · dashed' : ''}{p.reverse ? ' · reversed' : ''}{p.levels ? ` · ${p.levels.filter(l => l.on).length} levels` : ''}</small></button>}
             <button className="ot-btn" aria-label={`Delete template ${p.name}`} title="Delete template" onClick={() => { onPresets(presets.filter(x => x.id !== p.id)); onFavorites(favorites.filter(x => x !== favPreset(p.id))); }}>×</button>
           </li>
         ))}
@@ -186,7 +190,6 @@ export function FavoritesBar({ favorites, presets, tool, activePreset, onPickToo
     </div>
   );
 }
-export const makePreset = (name: string, kind: ToolKind, style: DrawStyle, extend?: boolean): Preset => ({ id: newId('p'), name, kind, style: { ...style }, ...(kind === 'rect' ? { extend: !!extend } : {}) });
 
 /** Several drawings selected (Ctrl+click or Ctrl+drag): style, lock, group into a folder or delete them together. */
 function MultiBar({ ds, ids, onStyle, onDelete, onClose, onGroup }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClose: () => void; onGroup: () => void }) {
@@ -206,6 +209,49 @@ function MultiBar({ ds, ids, onStyle, onDelete, onClose, onGroup }: { ds: Drawin
       <button className={'sbt' + (allLocked ? ' on' : '')} aria-pressed={allLocked} onClick={() => ds.updateMany(ids, () => ({ locked: !allLocked }))}>{allLocked ? 'Unlock all' : 'Lock all'}</button>
       <button className="sbt danger" disabled={!free.length} onClick={onDelete}>Delete {free.length}</button>
       <button className="sbt" aria-label="Clear selection" onClick={onClose}>×</button>
+    </div>
+  );
+}
+
+/** Levels of a Fib or Gann Box: show/hide, value, colour; add, remove, reset. One Save = one undo step. */
+export function LevelsDialog({ d, onSave, onCancel }: { d: Drawing; onSave: (patch: Partial<Drawing>) => void; onCancel: () => void }) {
+  const gann = d.kind === 'gann';
+  const [lv, setLv] = useState<Level[]>(() => levelsOf(d).map(l => ({ ...l })));
+  const [tl, setTl] = useState<Level[]>(() => tlevelsOf(d).map(l => ({ ...l })));
+  const def = gann ? GANN_LEVELS : FIB_LEVELS;
+  const ok = (l: Level[]) => l.every(x => Number.isFinite(x.v));
+  const section = (title: string, list: Level[], put: (l: Level[]) => void, defaults: Level[]) => (
+    <fieldset className="lv-set">
+      <legend>{title}</legend>
+      <ul className="lv-list">
+        {list.map((l, i) => (
+          <li key={i}>
+            <input type="checkbox" checked={l.on} aria-label={`Show level ${levelText(l.v)}`} onChange={e => put(list.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} />
+            <input className="lv-v" type="number" step="0.001" value={Number.isFinite(l.v) ? l.v : ''} aria-label={`${title}: value of level ${i + 1}`}
+              onChange={e => put(list.map((x, j) => (j === i ? { ...x, v: e.target.value === '' ? NaN : Number(e.target.value) } : x)))} />
+            <input className="lv-c" type="color" value={l.color} aria-label={`Colour of level ${levelText(l.v)}`} onChange={e => put(list.map((x, j) => (j === i ? { ...x, color: e.target.value } : x)))} />
+            <button type="button" className="ot-btn" aria-label={`Remove level ${levelText(l.v)}`} onClick={() => put(list.filter((_, j) => j !== i))}>×</button>
+          </li>
+        ))}
+      </ul>
+      <div className="row-gap tight">
+        <button type="button" className="btn small" onClick={() => put([...list, { v: 0.705, on: true, color: d.style.color }])}>Add level</button>
+        <button type="button" className="btn small" onClick={() => put(list.map(x => ({ ...x, color: d.style.color })))} title="Give every level the drawing's colour">One colour</button>
+        <button type="button" className="btn small" onClick={() => put(defaults.map(x => ({ ...x })))}>Reset</button>
+      </div>
+    </fieldset>
+  );
+  return (
+    <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onCancel(); }}>
+      <form className="dialog small-dialog lv-dialog" role="dialog" aria-modal="true" aria-label={`${toolLabel(d.kind)} levels`}
+        onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}
+        onSubmit={e => { e.preventDefault(); if (ok(lv) && ok(tl)) onSave(gann ? { levels: lv, tlevels: tl } : { levels: lv }); }}>
+        <h2>{toolLabel(d.kind)} levels</h2>
+        <p className="note tight">{gann ? '0 is the first point you clicked, 1 the second (Reverse swaps the price levels).' : '1 is the first point you clicked, 0 the second, like TradingView (Reverse swaps them). 1.618 and beyond are extensions.'}</p>
+        {section(gann ? 'Price levels' : 'Levels', lv, setLv, def)}
+        {gann && section('Time levels', tl, setTl, GANN_LEVELS)}
+        <div className="row-gap"><button className="btn primary" type="submit" disabled={!ok(lv) || !ok(tl)}>Save</button><button className="btn" type="button" onClick={onCancel}>Cancel</button></div>
+      </form>
     </div>
   );
 }

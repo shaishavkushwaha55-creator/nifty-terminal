@@ -328,3 +328,13 @@ tr.atm { background: var(--iris-soft); }
 .ot-folder b { cursor: pointer; }
 .ot-selbar { margin: 0 0 8px; align-items: center; }
 .ot-row[draggable=true] { cursor: grab; }
+
+/* 0.11.0: Fib and Gann Box levels */
+.lv-dialog { width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow: auto; }
+.lv-set { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px 10px; margin: 0 0 12px; }
+.lv-set legend { font-size: 12px; font-weight: 800; padding: 0 4px; }
+.lv-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+.lv-list li { display: flex; align-items: center; gap: 6px; }
+.lv-v { width: 74px; min-width: 0; }
+.lv-c { width: 30px; height: 26px; padding: 0 2px; border: 1px solid var(--line2); border-radius: 6px; background: transparent; flex: 0 0 auto; }
+@media (max-width: 420px) { .lv-list { grid-template-columns: 1fr; } }
