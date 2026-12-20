@@ -19,6 +19,8 @@ export interface OrderRequest {
   instrument: { type: 'FUT' } | { type: 'CE' | 'PE'; strike: number; expiry: number };
   side: 1 | -1; lots: number; type: 'MKT' | 'LMT' | 'SL';
   price?: number; trigger?: number; source?: string;
+  /** Exit orders placed when the entry fills: premium levels, or NIFTY levels (spot). */
+  bracket?: { target?: number; stop?: number; niftyTarget?: number; niftyStop?: number };
 }
 export interface OrderResult { ok: boolean; message: string | null }
 export interface Position { key: string; name: string; qty: number; avg: number; realised: number }

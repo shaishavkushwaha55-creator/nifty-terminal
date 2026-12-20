@@ -3,6 +3,7 @@
 import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
+import type { PaperSnapshot } from '../data/SimSource';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
 export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
@@ -39,7 +40,11 @@ export const SETTINGS: DocDef<SettingsV2> = {
 
 export interface SimWorldV1 { seed: number; steps: number; createdAt: string; engine: string }
 /** v2 (Release 3): every Market Lab change and command with its step, for exact replay. */
-export interface SimWorldV2 extends SimWorldV1 { actions: WorldAction[] }
+export interface SimWorldV2 extends SimWorldV1 {
+  actions: WorldAction[];
+  /** Paper account (R4, app 0.7.0): positions, orders and closed trades at the saved step. New field, no version bump. */
+  paper?: PaperSnapshot | null;
+}
 
 export const SIM_WORLD: DocDef<SimWorldV2> = {
   schema: 'sim-world',

@@ -4,7 +4,7 @@
 
 MAARG is the name of this terminal since 20 Dec 2026 (formerly "NIFTY Terminal v3"). The folder, the GitHub link, the Drive folder and saved data keep their old names, so nothing had to move.
 
-Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.6.1 (20 Dec 2026): own website with your own sign-in; new name MAARG.
+Personal NIFTY 50 option-trading terminal. Built by Claude. App version 0.7.0 (20 Dec 2026): paper trading (Release 4, part 1). Before: own website with your own sign-in (0.6.0), new name MAARG (0.6.1).
 v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 
@@ -31,6 +31,15 @@ Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Termi
 Only this computer can open that address. No Node.js and no admin rights are needed.
 If the local server cannot start, the batch file opens the offline version instead.
 `Start Terminal Offline.bat` opens `dist\index.html` directly. Data saved there is kept separately from the local-server version, and Google Drive sign-in (Release 2) will not work there. Use `Start Terminal.bat` as the normal way.
+
+## Paper trading (side panel → Trade)
+- Order ticket: CE / PE / FUT, expiry, strike, Buy / Sell, lots (65 per lot), Market / Limit / Stop orders. Optional bracket: target and stop on the premium, or on NIFTY levels; when one side fills, the other is cancelled.
+- Click any CE or PE price in the Option Chain to open the ticket for that strike.
+- Positions with live P&L (rupees and points) and an Exit button; open orders with Cancel; closed trades with entry, exit, points and rupees, before or after charges (the "After charges" switch is saved in your settings).
+- Charges: Zerodha's option rates (`src/core/calc/charges.ts`), counted for each closed piece as one buy and one sell order. Futures charges are not counted yet, and the panel says so.
+- Option buys need paper cash (starting capital from Settings, plus booked P&L, minus premium in open buys). Margin for option selling and futures is not blocked yet.
+- Orders can only be placed while the live market is open, and only on the device that runs the market.
+- The paper account (positions, orders, closed trades) is saved with the market in Google Drive after every order and fill, so every device shows the same account. Closed trades are kept for the Paper journal, which comes next.
 
 ## 5 years of history (any seed)
 - Every simulated market opens with just over 5 years of 1-minute candles (1,310 trading days, from late Nov 2021) and one more year of daily candles before that, so D, W and M show about 6 years and every intraday timeframe shows 5 years.
@@ -105,7 +114,9 @@ If the local server cannot start, the batch file opens the offline version inste
 - `tests/sync.test.ts`: Google Drive rows, large documents split over cells, two devices (newer copy wins), the one-device lock, plain-language errors.
 - `tests/history.test.ts` also pins reference prices of seed 20261220's history.
 - `tests/gatekeeper.test.ts` (with `tests/gasMock.ts`, stand-ins for Google's services): setup code, password never stored, 15-minute lock after 5 wrong tries, no data without a device pass, sign out one/all devices, password change and reset, 180-day sign-out, reading the rows saved inside Claude, safe splitting of big documents, only the market-running device may change the market, three devices opening one market and a take-over.
-- Result on 20 Dec 2026: 74/74 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
+- `tests/paper.test.ts`: market fill at the ask, closed-trade record with points, rupees and Zerodha charges (long and short), futures without charges, brackets on premium and on NIFTY levels, limit and cancel, refusals in plain English, save after orders and fills, the account restored after a reload on another device, old saved markets without an account.
+- `tests/engine.parity.test.ts` compares v2's paper-account fields exactly; v3's new closed-trade fields are left out of that comparison.
+- Result on 20 Dec 2026: 85/85 pass. A browser test with two separate devices against a local copy of the gatekeeper passed too (setup, wrong code, wrong password, same market on both, take-over stopped the first device after 7 seconds, Account tab). Settings → Diagnostics repeats the 13 calculation checks inside the browser.
 
 ## Changing the code (needs Node.js)
 ```

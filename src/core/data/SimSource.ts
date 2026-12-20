@@ -4,6 +4,14 @@ import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
 
+/** One closed (or partly closed) paper position. charges = Zerodha option charges for its buy + sell orders; null for futures. */
+export interface ClosedTrade {
+  id: number; name: string; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number;
+  charges: number | null; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string;
+}
+export interface PaperSnapshot { v: 1; step: number; state: unknown }
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
 /** The terminal's sim: just over 5 years of realistic 1-minute history (1,310 trading days) after one year of daily-only bars.
  *  The live market (bots) starts at the same price as before, so saved worlds resume the same way. */
 export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic' as const };
@@ -54,6 +62,7 @@ export class SimSource implements DataSource {
     this.mk.liveSteps(steps);
     this.mk.expiries();   // also extends the trading calendar ahead of the sim (it was only built ~120 days ahead)
     this.mk.check();
+    this.paperChanged();  // a limit, stop, bracket or expiry may have filled
     if (!this.atClose) this.closedUntil = null;
     this.emit();
   }
@@ -192,11 +201,55 @@ export class SimSource implements DataSource {
     };
   }
 
+  // ----- Paper trading (R4) -----
+  /** Called after anything in the paper account changed (an order, a fill, a cancel), so the terminal saves. */
+  onPaper: (() => void) | null = null;
+  private paperVer = 0;
+  private paperChanged() { if (this.mk.A.ver !== this.paperVer) { this.paperVer = this.mk.A.ver; this.onPaper?.(); } }
+  static inst(i: OrderRequest['instrument']) { return i.type === 'FUT' ? { type: 'FUT' as const } : { type: i.type, K: i.strike, exp: i.expiry }; }
+
   placeOrder(o: OrderRequest): OrderResult {
-    const inst = o.instrument.type === 'FUT' ? { type: 'FUT' } : { type: o.instrument.type, K: o.instrument.strike, exp: o.instrument.expiry };
-    const msg = this.mk.place({ inst, side: o.side, lots: o.lots, type: o.type, px: o.price, trig: o.trigger, src: o.source || '' });
+    if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) to place orders.' };
+    if (this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
+    const inst = SimSource.inst(o.instrument);
+    const lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
+    if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash
+      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask;
+      const need = px * qty, have = this.getBalance().available;
+      if (need > have) return { ok: false, message: `Not enough paper balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
+    }
+    const b = o.bracket || {};
+    const msg = this.mk.place({ inst, side: o.side, lots: o.lots, type: o.type, px: o.price, trig: o.trigger, src: o.source || '',
+      tgt: b.target || null, sl: b.stop || null, ulTP: b.niftyTarget || null, ulSL: b.niftyStop || null });
+    this.paperChanged();
     return { ok: msg === null, message: msg };
   }
+  cancelOrder(id: number) { this.mk.cancelOrder(id); this.paperChanged(); }
+  exitPosition(key: string) {
+    if (!this.mk.isLive() || this.atClose) return 'Positions can be closed while the live market is open.';
+    this.mk.closePos(key); this.paperChanged(); return null;
+  }
+  quote(i: OrderRequest['instrument']) { return this.mk.quote(SimSource.inst(i) as never); }
+  /** Strikes around the money for one expiry (day index from expiryList). */
+  strikes(expiry: number, width = 10) { return this.mk.chain(expiry, width).rows.map(r => r.K); }
+  expiryList() { return this.mk.expiries().map(e => ({ d: e.d, label: e.label as string, monthly: e.monthly })); }
+  get lotSize() { return this.mk.A.lot as number; }
+  openOrders() {
+    return (this.mk.A.orders as any[]).map(o => ({ id: o.id as number, name: this.mk.iname(o.inst), side: o.side as number, qty: o.qty as number, type: o.type as string,
+      price: o.px as number | undefined, trigger: o.trig as number | undefined, level: o.lvl as number | undefined, exit: !!o.exit, why: (o.why || '') as string, placed: o.t as string }));
+  }
+  positionsDetailed() {
+    const A = this.mk.A;
+    return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
+      const p = A.pos[k], q = this.mk.quote(p.inst);
+      return { key: k, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
+        pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string };
+    });
+  }
+  closedTrades(): ClosedTrade[] { return this.mk.A.closed as ClosedTrade[]; }
+  /** The paper account as data, saved with the market. */
+  paperSnapshot(): PaperSnapshot { return { v: 1, step: this.steps, state: this.mk.paperState() }; }
+  restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.paperVer = this.mk.A.ver; } }
 
   getPositions(): Position[] {
     const A = this.mk.A;

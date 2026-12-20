@@ -54,6 +54,7 @@ async function boot(remote: RemoteStore | null, driveError: string | null, local
   const src = new SimSource(w.data.seed);
   src.setCapital(s.data.paper.capital);
   src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
+  src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
   if (!src.actions.length) src.setControls({ ...SMART_DEFAULTS });   // a new market starts with smart bots
   let notice: string | null = null;
   if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
@@ -214,7 +215,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   // saving
   const persistWorld = useCallback(async () => {
     if (!holdingRef.current) return;                            // never overwrite the device that runs the market
-    try { const w = { ...world, steps: src.steps, actions: src.actions }; await saveDoc(store, SIM_WORLD, PATHS.world, w); setSaved({ ok: true, at: new Date() }); }
+    try { const w = { ...world, steps: src.steps, actions: src.actions, paper: src.paperSnapshot() }; await saveDoc(store, SIM_WORLD, PATHS.world, w); setSaved({ ok: true, at: new Date() }); }
     catch { setSaved({ ok: false, at: null }); }
   }, [store, src, world]);
   useEffect(() => {
@@ -225,6 +226,15 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   }, [settings, store]);
   useEffect(() => { if (!playing) return; const t = setInterval(persistWorld, sync ? 5000 : 15000); return () => clearInterval(t); }, [playing, persistWorld, sync]);
   useEffect(() => { src.onAction = () => { void persistWorld().then(() => sync?.flush()); }; return () => { src.onAction = null; }; }, [src, persistWorld, sync]);
+  // paper orders and fills are saved at once (to Drive within ~1.5 s; several fills close together go in one save)
+  const paperTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    src.onPaper = () => {
+      void persistWorld();
+      if (sync && !paperTimer.current) paperTimer.current = setTimeout(() => { paperTimer.current = null; void persistWorld().then(() => sync.flush()); }, 1500);
+    };
+    return () => { src.onPaper = null; };
+  }, [src, persistWorld, sync]);
   useEffect(() => {                                             // every minute: check who runs the market, save to Drive
     if (!sync || !holding) return;
     const t = setInterval(async () => {
@@ -266,7 +276,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const newWorld = async (seed: number) => {
     src.pause(); setPlaying(false);
     const s2 = new SimSource(seed); s2.setCapital(settings.paper.capital); s2.setControls({ ...SMART_DEFAULTS });
-    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions };
+    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null };
     await saveDoc(store, SIM_WORLD, PATHS.world, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setNotice(`New simulated market started (seed ${seed}).`);
   };
@@ -357,7 +367,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
-        {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing} />}
+        {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
+          canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} />}
       </main>
       <footer className="statusbar">
         <span className="pill sim">SIM</span>

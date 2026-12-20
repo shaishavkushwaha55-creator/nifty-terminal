@@ -201,3 +201,30 @@ tr.atm { background: var(--iris-soft); }
 .link-btn:hover { text-decoration: underline; }
 .device-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .device-row span { flex: 1; }
+
+/* Trade panel (R4 paper trading) */
+.trade { display: flex; flex-direction: column; gap: 10px; }
+.ticket fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.ticket fieldset:disabled { opacity: 0.55; }
+.t-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
+.t-grid label, .lots { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.t-grid select, .t-grid input, .lots input { height: 32px; border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); padding: 0 8px; min-width: 0; width: 100%; }
+.ticket .field.wide { max-width: none; margin: 0; }
+.quote-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
+.seg.buy-sell { align-self: end; } .seg.buy-sell button { flex: 1; min-height: 30px; }
+.seg.buy-sell button.on.buy { background: var(--profit); } .seg.buy-sell button.on.sell { background: var(--loss); }
+.check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.check.small { font-size: 11.5px; font-weight: 500; }
+.check input { accent-color: var(--iris); }
+.btn.place { min-height: 36px; color: #fff; border: none; font-size: 13px; }
+.btn.place.buy { background: var(--profit); } .btn.place.sell { background: var(--loss); }
+.btn.small { min-height: 26px; padding: 0 9px; font-size: 11.5px; }
+.note.tight { margin: 0; }
+.note.ok-note { color: var(--profit); }
+.note.warn-note { color: var(--real); margin: 0 0 8px; }
+.t-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; }
+.t-row:first-of-type { border-top: 0; }
+.t-row small { font-size: 11.5px; }
+.t-right { text-align: right; white-space: nowrap; }
+.ltp-btn { background: none; border: 0; padding: 2px 4px; border-radius: 6px; color: inherit; font: inherit; cursor: pointer; }
+.ltp-btn:hover { background: var(--iris-soft); color: var(--iris); }

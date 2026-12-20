@@ -4,16 +4,23 @@ import { f2, speedLabel } from './format';
 import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
+import { TradePanel, type TicketPreset } from './TradePanel';
 
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
 
-interface Props { xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean }
+interface Props {
+  xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
+  canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
+}
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing }: Props) {
-  const [tab, setTab] = useState<'chain' | 'lab' | 'sim'>('chain');
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges }: Props) {
+  const [tab, setTab] = useState<'trade' | 'chain' | 'lab' | 'sim'>('chain');
+  const [preset, setPreset] = useState<TicketPreset | null>(null);
+  const pick = (kind: 'CE' | 'PE', strike: number) => { setPreset({ kind, strike, nonce: Date.now() }); setTab('trade'); };
   return (
     <aside className="dock" aria-label="Side panel">
       <div className="seg full" role="tablist" aria-label="Panels">
+        <button role="tab" aria-selected={tab === 'trade'} className={tab === 'trade' ? 'on' : ''} onClick={() => setTab('trade')}>Trade</button>
         <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')}>Option Chain</button>
         <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')}>Market Lab</button>
         <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')}>Simulation</button>
@@ -27,17 +34,18 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
               <tbody>
                 {chain.rows.map(r => (
                   <tr key={r.K} className={r.K === chain.atm ? 'atm' : ''}>
-                    <td className="mono">{f2(r.ce.ltp)}</td><td className="mono muted">{d2(r.ce.delta)}</td>
+                    <td className="mono"><button className="ltp-btn" onClick={() => pick('CE', r.K)} aria-label={`Trade ${r.K} CE`}>{f2(r.ce.ltp)}</button></td><td className="mono muted">{d2(r.ce.delta)}</td>
                     <th scope="row" className="mono">{r.K.toLocaleString('en-IN')}</th>
-                    <td className="mono muted">{d2(r.pe.delta)}</td><td className="mono">{f2(r.pe.ltp)}</td>
+                    <td className="mono muted">{d2(r.pe.delta)}</td><td className="mono"><button className="ltp-btn" onClick={() => pick('PE', r.K)} aria-label={`Trade ${r.K} PE`}>{f2(r.pe.ltp)}</button></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <p className="note">Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
+          <p className="note">Click a CE or PE price to open a paper order for it. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
         </section>
       )}
+      {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} />}
       {tab === 'lab' && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
       {tab === 'sim' && (
         <section className="card" aria-label="Simulation status">

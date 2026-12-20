@@ -54,13 +54,21 @@ describe('engine: v2 aur v3 same seed pe same', () => {
   }
 });
 
+/** v2's paper account fields only. v3 adds closed-trade records (A.closed, A.cid, A.ver) and each position's
+ *  open time (t0, why0) for the Paper journal; everything v2 had must still match exactly. */
+function legacyAccount(A: any) {
+  const { closed: _c, cid: _i, ver: _v, ...rest } = A;
+  const pos: any = {};
+  for (const k of Object.keys(A.pos)) { const { t0: _t, why0: _w, ...p } = A.pos[k]; pos[k] = p; }
+  return { ...rest, pos };
+}
 function snapMarket(mk: any) {
   const ex = mk.expiries();
   const ch = mk.chain(ex[0].d, 6);
   return JSON.stringify({
     cursor: mk.S.cursor, n: mk.M.length, last10: mk.M.slice(-10), spot: mk.spot(), now: { d: mk.now().d, m: mk.now().m }, prev: mk.prevClose(),
     b5: mk.bars(5).bars.slice(-20), b15: mk.bars(15).bars.slice(-12), bD: mk.bars('D').bars.slice(-30), bW: mk.bars('W').bars.slice(-10), bM: mk.bars('M').bars.slice(-6),
-    vwap: mk.curIdx() >= 0 ? mk.vwapAt(mk.curIdx()) : null, ex, ch, ivAtm: mk.ivAtm(), A: mk.A, mtm: mk.mtm()
+    vwap: mk.curIdx() >= 0 ? mk.vwapAt(mk.curIdx()) : null, ex, ch, ivAtm: mk.ivAtm(), A: legacyAccount(mk.A), mtm: mk.mtm()
   });
 }
 function runMarket(make: any, seed: number) {
