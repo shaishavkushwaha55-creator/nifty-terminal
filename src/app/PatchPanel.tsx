@@ -2,7 +2,7 @@
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
 import { useMemo, useRef } from 'react';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
-import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
 
 interface Props {
   d: Drawing; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void;
@@ -14,9 +14,11 @@ interface Props {
   prefs: { w?: number; min?: boolean }; onPrefs: (p: { w?: number; min?: boolean }) => void;
   /** Fill the paper order ticket from this patch (contract, lots, NIFTY target and stop). */
   onTrade: () => void;
+  /** Where the market has got to inside the patch (null before its start). */
+  progress: PatchProgress | null;
 }
 
-export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, side, prefs, onPrefs, onTrade }: Props) {
+export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, side, prefs, onPrefs, onTrade, progress }: Props) {
   const kind = d.kind as 'long' | 'short', geo = geoOf(kind, d.pts), data = d.patch as PatchData;
   const r = useMemo(() => planPatch(geo, data, m, risk), [d, m, risk]); // eslint-disable-line react-hooks/exhaustive-deps
   const locked = isLocked(d, ds.folders), short = kind === 'short';
@@ -72,6 +74,15 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
       <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)} · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}{r.isDefault ? ' · default contract' : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
+      {progress && (
+        <div className={'pp-progress ' + (progress.decided === 'tp' ? 'tp' : progress.decided === 'sl' ? 'sl' : progress.decided ? 'both' : '')}>
+          {!progress.started ? <span>Entry pending: NIFTY {pts(m.spot)} is {pts(Math.abs(m.spot - geo.en))} pts from the entry.</span> : (<>
+            <span className="pp-bar" aria-hidden="true"><i className="sl" style={{ width: `${(progress.advPct * 50).toFixed(1)}%` }} /><i className="tp" style={{ width: `${(progress.favPct * 50).toFixed(1)}%` }} />{progress.nowPct != null && <s style={{ left: `${(50 + progress.nowPct * 50).toFixed(1)}%` }} />}</span>
+            <span className="small">{progress.decided === 'tp' ? `TP hit ${when(progress.gHit as number)}` : progress.decided === 'sl' ? `SL hit ${when(progress.gHit as number)}` : progress.decided ? `TP and SL in the same minute (${when(progress.gHit as number)})` : progress.nowPct != null ? `Now ${Math.round(Math.abs(progress.nowPct) * 100)}% of the way to ${progress.nowPct >= 0 ? 'TP' : 'SL'}` : 'Patch over'}
+              <span className="muted"> · furthest: {Math.round(progress.favPct * 100)}% to TP, {Math.round(progress.advPct * 100)}% to SL{progress.gEntry != null && !linked ? ` · entry traded ${when(progress.gEntry)}` : ''}</span></span>
+          </>)}
+        </div>
+      )}
       {!linked && !data.closed && (() => { const why = tradableNow(geo, m.spot), far = Math.abs(m.spot - geo.en); return (
         <div className="pp-row"><button className="btn small primary" disabled={locked || !!why} title={why ?? 'Fills the paper order ticket with this contract, these lots and a NIFTY-level target and stop. You check it and place it.'} onClick={onTrade}>Trade this patch</button>
           <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c)}, NIFTY target ${pts(geo.tp)}, stop ${pts(geo.sl)}.${far >= 1 ? ` NIFTY is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>

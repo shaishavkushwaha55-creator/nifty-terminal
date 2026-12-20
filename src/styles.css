@@ -407,3 +407,11 @@ tr.atm { background: var(--iris-soft); }
 .pp-resize:hover { background: var(--iris-soft); }
 .warn-t { color: var(--real) !important; }
 .risk-lots { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* 0.13.1: where the market got to inside a patch */
+.pp-progress { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: var(--ink); border: 1px solid var(--line); font-size: 12px; }
+.pp-progress.tp { border-color: rgba(31,199,160,0.6); } .pp-progress.sl { border-color: rgba(255,92,114,0.6); } .pp-progress.both { border-color: rgba(255,176,32,0.6); }
+.pp-bar { position: relative; flex: 0 0 140px; height: 10px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+.pp-bar i { position: absolute; top: 0; bottom: 0; } .pp-bar i.tp { left: 50%; background: linear-gradient(90deg, rgba(31,199,160,0.25), var(--profit)); } .pp-bar i.sl { right: 50%; background: linear-gradient(270deg, rgba(255,92,114,0.25), var(--loss)); }
+.pp-bar::after { content: ''; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--text); opacity: .6; }
+.pp-bar s { position: absolute; top: 1px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px #fff; }

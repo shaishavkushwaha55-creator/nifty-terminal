@@ -262,3 +262,34 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
   }
   return out;
 }
+
+// ----- where the market has got to inside a patch (0.13.1) -----
+export interface PatchProgress {
+  /** price has traded at the entry since the start (always true for a patch on an open position) */
+  started: boolean; gEntry: number | null;
+  /** furthest NIFTY went toward TP and toward SL after the entry, in points and as a share of the distance (0–1) */
+  fav: number; adv: number; favPct: number; advPct: number;
+  /** the first of TP or SL that traded (both in one 1-minute candle: 'both'), and when */
+  decided: 'tp' | 'sl' | 'both' | null; gHit: number | null;
+  /** NIFTY now relative to the patch, while it is running: share of the way to TP (> 0) or to SL (< 0) */
+  nowPct: number | null;
+}
+/** From 1-minute bars (g = start minute, h, l) between the patch start and now. TP/SL are decided by the first touch:
+ *  what happens after that no longer counts for this patch. */
+export function patchProgress(geo: PatchGeo, bars: { g: number; h: number; l: number }[], linked: boolean, spot: number | null): PatchProgress {
+  const up = geo.side === 'long', a = Math.abs(geo.tp - geo.en), b = Math.abs(geo.sl - geo.en);
+  let started = linked, gEntry: number | null = linked ? geo.g0 : null, fav = 0, adv = 0;
+  let decided: PatchProgress['decided'] = null, gHit: number | null = null;
+  for (const x of bars) {
+    if (x.g < geo.g0 || x.g >= geo.g1) continue;
+    if (!started) { if (x.l <= geo.en && x.h >= geo.en) { started = true; gEntry = x.g; } else continue; }
+    fav = Math.max(fav, up ? x.h - geo.en : geo.en - x.l);
+    adv = Math.max(adv, up ? geo.en - x.l : x.h - geo.en);
+    const t = fav >= a, s = adv >= b;
+    if (t || s) { decided = t && s ? 'both' : t ? 'tp' : 'sl'; gHit = x.g; break; }
+  }
+  fav = Math.min(Math.max(0, fav), a); adv = Math.min(Math.max(0, adv), b);
+  let nowPct: number | null = null;
+  if (started && !decided && spot != null) { const mv = (spot - geo.en) * (up ? 1 : -1); nowPct = mv >= 0 ? Math.min(1, mv / a) : -Math.min(1, -mv / b); }
+  return { started, gEntry, fav, adv, favPct: a ? fav / a : 0, advPct: b ? adv / b : 0, decided, gHit, nowPct };
+}

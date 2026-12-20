@@ -7,7 +7,7 @@ import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
-import { geoOf, minutesText, newPatchPoints, nextPid, planPatch, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
+import { geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
 import { roundTripCharges } from '../core/calc/charges';
 import type { Drawing } from '../chart/drawings';
 import type { PatchView } from '../chart/Chart';
@@ -221,6 +221,10 @@ export function ChartPanel(p: Props) {
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected}
             side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
             prefs={p.chart.patchPanel ?? {}} onPrefs={pp => p.onChart({ patchPanel: pp })}
+            progress={(() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return null; const geo = geoOf(d.kind as 'long' | 'short', d.pts);
+              const m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number }, bars = m1.bars.slice(0, m1.n).filter(x => x.g >= geo.g0 && x.g < geo.g1);
+              if (!bars.length) return null; const last = m1.bars[m1.n - 1];
+              return patchProgress(geo, bars, planPatch(geo, d.patch, mkt, p.risk).mode === 'POSITION', last && last.g < geo.g1 ? mkt.spot : null); })()}
             onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />
         )}
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (

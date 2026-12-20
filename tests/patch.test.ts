@@ -148,3 +148,22 @@ describe('RR in ₹ (0.13.0)', () => {
     expect(b[0].pts[1].p).toBe(25100);
   });
 });
+
+describe('Where the market got to inside a patch (0.13.1)', () => {
+  it('waits for the entry, tracks the furthest reach both ways, stops at the first of TP or SL', async () => {
+    const { patchProgress } = await import('../src/core/patch');
+    const geo = { side: 'long' as const, g0: 0, g1: 100, en: 100, tp: 120, sl: 90 };
+    const bars = [{ g: 0, h: 104, l: 102 }, { g: 1, h: 103, l: 99 }, { g: 2, h: 110, l: 101 }, { g: 3, h: 109, l: 95 }, { g: 4, h: 121, l: 105 }, { g: 5, h: 125, l: 80 }];
+    const r = patchProgress(geo, bars, false, 112);
+    expect([r.started, r.gEntry]).toEqual([true, 1]);                       // candle 0 never traded at 100
+    expect([r.fav, r.adv, r.decided, r.gHit]).toEqual([20, 5, 'tp', 4]);   // TP at candle 4; candle 5's 80 does not count
+    expect([r.favPct, r.advPct, r.nowPct]).toEqual([1, 0.5, null]);
+    const live = patchProgress(geo, bars.slice(0, 4), false, 106);
+    expect([live.decided, live.favPct, live.advPct]).toEqual([null, 0.5, 0.5]);
+    expect(live.nowPct).toBeCloseTo(0.3, 10);
+    expect(patchProgress(geo, bars.slice(0, 4), false, 96).nowPct).toBeCloseTo(-0.4, 10);
+    expect(patchProgress(geo, [{ g: 0, h: 104, l: 102 }], false, 103).started).toBe(false);
+    expect(patchProgress(geo, [{ g: 0, h: 104, l: 102 }], true, 103).nowPct).toBeCloseTo(0.15, 10);   // a position starts at once
+    expect(patchProgress(geo, [{ g: 7, h: 121, l: 89 }], true, null).decided).toBe('both');
+  });
+});
