@@ -23,6 +23,12 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
   const [sure, setSure] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [breakSec, setBreakSec] = useState(String(settings.sim.breakSec));
+  const [minLoss, setMinLoss] = useState(String(settings.risk.minLoss));
+  const [maxLoss, setMaxLoss] = useState(String(settings.risk.maxLoss));
+  const [rr, setRr] = useState(String(settings.risk.rr));
+  const mn = Number(minLoss.replace(/[,₹\s]/g, '')), mx = Number(maxLoss.replace(/[,₹\s]/g, '')), rrN = Number(rr);
+  const riskOk = Number.isFinite(mn) && Number.isFinite(mx) && mn >= 0 && mx >= 1000 && mn <= mx && rrN > 0 && rrN <= 10;
+  const riskSame = mn === settings.risk.minLoss && mx === settings.risk.maxLoss && rrN === settings.risk.rr;
   const breakOk = breakSec !== '' && Number(breakSec) >= 0 && Number(breakSec) <= 600;
   const dlg = useRef<HTMLDivElement>(null);
   useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
@@ -52,6 +58,16 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
               <button className="btn primary" disabled={!capOk || cap === settings.paper.capital} onClick={() => onChange({ ...settings, paper: { capital: cap } })}>Save capital</button>
               <p className="note">Current: {inr(settings.paper.capital)}. This is simulated money for paper trading in the SIM market only.</p>
+              <h3>Risk and RR (Long/Short patch)</h3>
+              <div className="row-gap">
+                <label className="field">Minimum loss at SL (₹)<input inputMode="numeric" value={minLoss} onChange={e => setMinLoss(e.target.value)} aria-invalid={!riskOk} /></label>
+                <label className="field">Maximum loss at SL (₹)<input inputMode="numeric" value={maxLoss} onChange={e => setMaxLoss(e.target.value)} aria-invalid={!riskOk} /></label>
+                <label className="field">My RR (1 : …)<input inputMode="decimal" value={rr} onChange={e => setRr(e.target.value)} aria-invalid={!riskOk} /></label>
+              </div>
+              {!riskOk && <p className="err">The minimum must not be above the maximum (at least ₹1,000), and RR must be between 0.1 and 10.</p>}
+              <label className="check"><input type="checkbox" checked={settings.risk.chargesInPnl} onChange={e => onChange({ ...settings, risk: { ...settings.risk, chargesInPnl: e.target.checked } })} /> Charges in P&amp;L (no effect on lots)</label>
+              <button className="btn primary" disabled={!riskOk || riskSame} onClick={() => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } })}>Save risk</button>
+              <p className="note">Lots on a patch = the smaller of: the most lots whose loss at SL (by the patch end, without charges) stays within the maximum, and the most lots your paper balance can buy. Below the minimum shows a yellow warning. A patch whose ₹ RR (TP ₹ ÷ SL ₹, after theta) is below your RR gets ⚠.</p>
               <h3>Language</h3>
               <p className="note">The terminal interface is in English.</p>
             </>)}

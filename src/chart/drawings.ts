@@ -2,8 +2,9 @@
 // Every point is anchored to time and price, not to a bar number: g = global minute (trading day × 375 + minute
 // of the session, the same g the bars carry). So a line drawn on 5m sits at the same time on 15m, 1h or D.
 import type { TF } from './Chart';
+import type { PatchData } from '../core/patch';
 
-export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann';
+export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann' | 'long' | 'short';
 export interface Anchor { g: number; p: number }
 export interface DrawStyle { color: string; width: 1 | 2 | 3; dash: boolean; fill: boolean }
 /** A Fib or Gann Box level: value (0.618 = 61.8%), shown or not, its colour. */
@@ -15,6 +16,7 @@ export interface Drawing {
   levels?: Level[];            // Fib, Gann Box price levels (0.11.0); missing = the defaults
   tlevels?: Level[];           // Gann Box time levels
   reverse?: boolean;           // Fib, Gann Box: levels counted from the other end
+  patch?: PatchData;           // Long/Short patch (0.12.0): pts = [entry (start), TP (end), SL (end)]
   name?: string;               // user's name in the Object tree
   folder: string | null;       // folder id
   hidden: boolean; locked: boolean;
@@ -35,8 +37,11 @@ export const TOOLS: { kind: ToolKind; label: string; points: 1 | 2; key?: string
   { kind: 'text', label: 'Text', points: 1 },
   { kind: 'range', label: 'Price range', points: 2 },
   { kind: 'fib', label: 'Fib retracement', points: 2, key: 'Alt+F' },
-  { kind: 'gann', label: 'Gann Box', points: 2 }
+  { kind: 'gann', label: 'Gann Box', points: 2 },
+  { kind: 'long', label: 'Long position', points: 1 },
+  { kind: 'short', label: 'Short position', points: 1 }
 ];
+export const isPatch = (k: ToolKind): k is 'long' | 'short' => k === 'long' || k === 'short';
 export const toolPoints = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.points;
 export const toolLabel = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.label;
 export const ALL_TFS: TF[] = [1, 5, 15, 60, 240, 'D', 'W', 'M'];
@@ -158,6 +163,7 @@ function baseTitle(d: Drawing): string {
     case 'text': return `Text “${(d.text || '').slice(0, 24)}”`;
     case 'range': return `Range ${p(Math.abs(d.pts[1].p - d.pts[0].p))} pts`;
     case 'fib': return `Fib ${p(d.pts[0].p)} → ${p(d.pts[1].p)}`;
+    case 'long': case 'short': return `${d.patch?.pid ?? ''} ${d.kind === 'long' ? 'Long' : 'Short'} ${p(d.pts[0].p)} · TP ${p(d.pts[1].p)} · SL ${p(d.pts[2].p)}${d.patch?.inTrade ? ' · IN' : ''}`.trim();
     case 'gann': return `Gann Box ${p(Math.min(d.pts[0].p, d.pts[1].p))}–${p(Math.max(d.pts[0].p, d.pts[1].p))}`;
     default: return toolLabel(d.kind);
   }

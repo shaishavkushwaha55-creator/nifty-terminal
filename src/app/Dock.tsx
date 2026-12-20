@@ -15,12 +15,13 @@ interface Props {
   xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
   canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
   ds: DrawingSet; dsVersion: number; selDrawing: string[]; onSelDrawing: (ids: string[]) => void; tf: TF;
+  onPick: (type: 'CE' | 'PE', K: number) => void;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick }: Props) {
   const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
   const [preset, setPreset] = useState<TicketPreset | null>(null);
-  const pick = (kind: 'CE' | 'PE', strike: number) => { setPreset({ kind, strike, nonce: Date.now() }); setTab('trade'); };
+  const pick = (kind: 'CE' | 'PE', strike: number) => { setPreset({ kind, strike, nonce: Date.now() }); onPick(kind, strike); setTab('trade'); };
   return (
     <aside className="dock" aria-label="Side panel">
       <div className="seg full" role="tablist" aria-label="Panels">
@@ -47,7 +48,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
               </tbody>
             </table>
           </div>
-          <p className="note">Click a CE or PE price to open a paper order for it. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
+          <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} />}

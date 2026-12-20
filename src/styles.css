@@ -21,7 +21,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .mono { font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .up { color: var(--profit); }
-.down { color: var(--loss); }
+.down, .dn { color: var(--loss); }
 .spacer { flex: 1; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 h1, h2, h3 { margin: 0; }
@@ -338,3 +338,63 @@ tr.atm { background: var(--iris-soft); }
 .lv-v { width: 74px; min-width: 0; }
 .lv-c { width: 30px; height: 26px; padding: 0 2px; border: 1px solid var(--line2); border-radius: 6px; background: transparent; flex: 0 0 auto; }
 @media (max-width: 420px) { .lv-list { grid-template-columns: 1fr; } }
+
+/* 0.12.0: Long/Short patch panel (design "Patch ki poori jaankari") */
+.patch-panel { position: absolute; right: 8px; top: 8px; z-index: 9; width: clamp(340px, 36%, 640px); max-width: calc(100% - 56px); max-height: calc(100% - 16px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 16px; box-shadow: var(--shadow); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+.pp-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pp-id { padding: 3px 8px; border-radius: 7px; background: var(--iris); color: #fff; font-family: 'JetBrains Mono', monospace; font-weight: 600; }
+.pp-side { padding: 3px 8px; border-radius: 7px; font-size: 11px; font-weight: 800; }
+.pp-side.up { background: rgba(31,199,160,0.16); color: var(--profit); } .pp-side.dn { background: rgba(255,92,114,0.16); color: var(--loss); }
+.pp-contract { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pp-in { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 10px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 800; }
+.pp-in.on { border-color: var(--iris); background: var(--iris-soft); color: var(--text); }
+.pp-knob { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line2); } .pp-in.on .pp-knob { background: var(--iris); }
+.pp-knob i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; } .pp-in.on .pp-knob i { left: 14px; }
+.pp-x { width: 30px; height: 30px; border: 0; border-radius: 8px; background: var(--raised); color: var(--muted); font-size: 16px; }
+.pp-sub { font-size: 12px; color: var(--muted); margin-top: -4px; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; align-items: start; }
+.pp-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pp-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.pp-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.pp-card { padding: 8px 10px; border-radius: 10px; background: var(--ink); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pp-card b { font-size: 10.5px; color: var(--muted); font-weight: 800; letter-spacing: .02em; }
+.pp-card.tp { border-color: rgba(31,199,160,0.45); } .pp-card.tp b { color: var(--profit); }
+.pp-card.sl { border-color: rgba(255,92,114,0.45); } .pp-card.sl b { color: var(--loss); }
+.pp-card.warn { border-color: rgba(255,176,32,0.55); background: rgba(255,176,32,0.10); } .pp-card.warn b { color: var(--real); }
+.pp-card small { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mono.big { font-size: 14px; font-weight: 600; margin-top: 2px; }
+.pp-box { padding: 10px 12px; border-radius: 12px; background: var(--ink); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.pp-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .pp-right { margin-left: auto; }
+.pp-row.tiny { justify-content: space-between; }
+.small { font-size: 12px; } .tiny { font-size: 11px; } .strong { font-weight: 800; }
+.pp-step { display: inline-flex; align-items: center; border: 1px solid var(--line2); border-radius: 9px; overflow: hidden; }
+.pp-step button { width: 28px; height: 28px; border: 0; background: var(--raised); color: var(--text); font-size: 15px; }
+.pp-step span { min-width: 40px; text-align: center; font-size: 14px; font-weight: 600; }
+.pp-mode { padding: 3px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 800; }
+.pp-mode.auto { background: rgba(31,199,160,0.14); color: var(--profit); } .pp-mode.position, .pp-mode.manual { background: var(--iris-soft); color: var(--text); }
+.pp-mode.def { border: 1px dashed var(--iris); color: var(--muted); }
+.pp-lim { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line2); } .pp-lim.on { border-color: var(--iris); }
+.pp-band { position: relative; height: 8px; border-radius: 999px; background: var(--raised); }
+.pp-band i { position: absolute; top: 0; bottom: 0; background: rgba(31,199,160,0.28); border-radius: 999px; }
+.pp-band s { position: absolute; top: -3px; width: 3px; height: 14px; margin-left: -1px; border-radius: 2px; background: var(--profit); } .pp-band s.warn { background: var(--real); }
+.pp-warn { margin: 0; padding: 6px 8px; border-radius: 8px; background: rgba(255,176,32,0.12); color: var(--real); font-size: 11.5px; }
+.pp-warn.ok { background: rgba(31,199,160,0.10); color: var(--profit); } .pp-warn.dn { background: rgba(255,92,114,0.12); color: var(--loss); }
+.pp-greeks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; font-size: 12px; }
+.pp-greeks div { display: flex; flex-direction: column; } .pp-greeks small { font-family: Manrope, Inter, sans-serif; font-size: 10.5px; color: var(--muted); }
+.pp-contract-edit { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.pp-contract-edit select { height: 30px; }
+.pp-note { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); } .pp-note input { flex: 1; min-width: 0; }
+.pp-time { position: relative; height: 10px; border-radius: 999px; background: var(--raised); }
+.pp-time i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--iris-soft); border: 1px solid var(--iris); box-sizing: border-box; }
+.pp-time s { position: absolute; top: -3px; width: 3px; height: 16px; margin-left: -1px; border-radius: 2px; } .pp-time s.tp { background: var(--profit); } .pp-time s.sl { background: var(--loss); }
+.pp-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.pp-table th, .pp-table td { padding: 4px 4px; text-align: right; border-bottom: 1px solid var(--line); vertical-align: top; }
+.pp-table th:first-child { text-align: left; } .pp-table thead th { color: var(--muted); font-weight: 700; font-size: 11px; }
+.pp-table td span, .pp-table th span { display: block; } .pp-table small { display: block; font-size: 10.5px; color: var(--muted); }
+.pp-table tr.end { background: var(--iris-soft); }
+.pp-rr { width: 64px; height: 28px; }
+.pp-model { margin: 0; font-size: 11px; color: var(--muted); }
+
+.patch-panel.left { right: auto; left: 48px; }
+@media (max-width: 640px) { .patch-panel, .patch-panel.left { position: fixed; left: 6px; right: 6px; width: auto; max-width: none; top: auto; bottom: 6px; max-height: 62vh; z-index: 60; } }

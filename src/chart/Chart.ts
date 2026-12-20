@@ -2,7 +2,8 @@
 // volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
-import { boxesOverlap, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolKind } from './drawings';
+import { movePatchHandle } from '../core/patch';
+import { boxesOverlap, isPatch, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -20,6 +21,13 @@ export interface ChartFeed {
   label: string;
 }
 export interface Overlay { p: number; color?: string; dash?: number[]; label?: string }
+/** What the chart writes on a Long/Short patch; the numbers come from src/core/patch.ts. */
+export interface PatchView {
+  pid: string; inTrade: boolean; warn: boolean; isDefault: boolean;
+  tpL1: string; tpL2: string; tpPos: boolean; slL1: string; slL2: string; slPos: boolean; chip: string; chipMode: string;
+  tpAvgG: number | null; slAvgG: number | null; ruler: string;
+}
+export const TP_COL = '#089981', SL_COL = '#f23645';
 export interface ChartCallbacks {
   overlays?: () => Overlay[];
   onContext?: (info: { x: number; y: number; price: number | null }) => void;
@@ -57,6 +65,9 @@ export class Chart {
   private suppressMenu = false;
   private creating: { kind: ToolKind; a: Anchor; b: Anchor; moved: boolean; x0: number; y0: number } | null = null;
   /** A template picked for the next drawing only. */
+  /** Long/Short patch: where a new patch goes (points and data) and what to write on it. Set by the app. */
+  patchFactory: ((kind: 'long' | 'short', at: Anchor) => Pick<Drawing, 'pts' | 'patch'>) | null = null;
+  patchView: ((d: Drawing) => PatchView | null) | null = null;
   oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'text' | 'levels' | 'tlevels' | 'reverse'>>) | null = null;
   /** Keys held during the last pointer event (Ctrl flips the magnet, Shift keeps lines at 0/45/90°). */
   private mods = { ctrl: false, shift: false };
@@ -82,6 +93,11 @@ export class Chart {
     const next = ids == null ? [] : typeof ids === 'string' ? [ids] : ids;
     if (next.length === this.sel.length && next.every((x, i) => x === this.sel[i])) return;
     this.sel = [...next]; this.cb.onDrawingSelect?.(this.sel); this.requestDraw();
+  }
+  /** Where a drawing is on screen as a share of the plot width (0 = left edge), for placing panels beside it. */
+  drawingSpan(id: string): { x0: number; x1: number } | null {
+    const d = this.ds?.items[id]; if (!d || !this.G) return null;
+    const e = this.extent(d); return { x0: e.x0 / this.G.pw, x1: e.x1 / this.G.pw };
   }
   cancelDrawing() { if (this.creating) { this.creating = null; this.draw(); return true; } return false; }
   /** Coalesce redraws to one per animation frame. */
@@ -228,6 +244,11 @@ export class Chart {
     ctx.textAlign = 'left';
     ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
     for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
+      if (isPatch(d.kind)) {                                           // selected patch: entry, TP and SL on the axis
+        if (this.sel.length === 1 && d.id === this.sel[0]) ([[d.pts[0].p, C.lbl], [d.pts[1].p, TP_COL], [d.pts[2].p, SL_COL]] as [number, string][])
+          .forEach(([p, col]) => { if (p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.fmtP(p)); });
+        continue;
+      }
       const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] ? d.pts.map(q => q.p) : [];
       for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p));
     }
@@ -376,15 +397,73 @@ export class Chart {
         break;
       }
       case 'fib': this.drawFib(d, a, b); break;
+      case 'long': case 'short': this.drawPatch(d, sel); break;
       case 'gann': this.drawGann(d, a, b); break;
     }
-    if (d.text && d.kind !== 'text' && d.kind !== 'range') this.drawLabel(d, P);
+    if (d.text && d.kind !== 'text' && d.kind !== 'range' && !isPatch(d.kind)) this.drawLabel(d, P);
     if (sel) {
       ctx.setLineDash([]); ctx.lineWidth = 1.5;
       const hs = this.handles(d, P);
       for (const h of hs) { ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = this.C.bg; ctx.fill(); ctx.strokeStyle = s.color; ctx.stroke(); }
     }
     ctx.restore();
+  }
+  /** Long/Short patch: TP zone, SL zone and entry line from start to end. Selected: labels with ₹, contract chip,
+   *  average TP/SL times and the time ruler. Not selected: light colour and a small tag (design "Real desk"). */
+  private patchBox(d: Drawing) {
+    const E = d.pts[0], T = d.pts[1], S = d.pts[2], x0 = this.px(E).x, x1 = this.px(T).x;
+    const yE = this.yOfP(E.p), yT = this.yOfP(T.p), yS = this.yOfP(S.p);
+    return { x0: Math.min(x0, x1), x1: Math.max(x0, x1), yE, yT, yS, top: Math.min(yT, yS), bot: Math.max(yT, yS) };
+  }
+  private drawPatch(d: Drawing, sel: boolean) {
+    const { ctx, C } = this, b = this.patchBox(d), v = this.patchView?.(d) ?? null, inTrade = !!d.patch?.inTrade;
+    const a = inTrade || sel ? 1 : 0.6, w = Math.max(1, b.x1 - b.x0);
+    ctx.setLineDash([]);
+    const zone = (y: number, col: string) => {
+      const top = Math.min(b.yE, y), h = Math.abs(y - b.yE);
+      ctx.globalAlpha = a * (sel ? 0.24 : 0.13); ctx.fillStyle = col; ctx.fillRect(b.x0, top, w, h);
+      if (sel) { ctx.globalAlpha = 0.85; ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); }
+    };
+    zone(b.yT, TP_COL); zone(b.yS, SL_COL);
+    ctx.globalAlpha = a;
+    if (!inTrade && !sel) { ctx.strokeStyle = C.axis; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(b.x0 + 0.5, b.top + 0.5, w - 1, b.bot - b.top - 1); ctx.setLineDash([]); }
+    ctx.strokeStyle = sel ? C.ink : C.axis; ctx.lineWidth = sel ? 1.5 : 1;                              // entry line
+    ctx.beginPath(); ctx.moveTo(b.x0, b.yE); ctx.lineTo(b.x1, b.yE); ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (!v) return;
+    ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
+    if (!sel) {                                                                                       // small tag under the patch
+      const t = v.pid + (v.warn ? ' ⚠' : '') + (v.inTrade ? '' : ' idea'), tw = ctx.measureText(t).width + 10;
+      ctx.fillStyle = C.bg; ctx.globalAlpha = 0.9; ctx.fillRect(b.x0, b.bot + 4, tw, 16); ctx.globalAlpha = 1;
+      ctx.strokeStyle = v.warn ? '#ffb020' : C.lbl; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, b.bot + 4.5, tw - 1, 15);
+      ctx.fillStyle = C.text; ctx.fillText(t, b.x0 + 5, b.bot + 12); return;
+    }
+    const mono = '600 11px "JetBrains Mono", Consolas, monospace';
+    const label = (yZone: number, l1: string, l2: string, pos: boolean, col: string) => {        // two lines in the middle of a zone
+      const top = Math.min(b.yE, yZone), h = Math.abs(yZone - b.yE), inside = h >= 34;
+      const cy = inside ? top + h / 2 : (yZone < b.yE ? top - 20 : top + h + 20);
+      ctx.font = mono; const tw = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) + 14;
+      const x = Math.max(b.x0 + 2, Math.min(b.x0 + w / 2 - tw / 2, this.G.pw - tw - 4));
+      ctx.fillStyle = C.bg; ctx.globalAlpha = 0.82; ctx.fillRect(x, cy - 17, tw, 34); ctx.globalAlpha = 1;
+      ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, cy - 16.5, tw - 1, 33);
+      ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText(l1, x + tw / 2, cy - 7);
+      ctx.fillStyle = pos ? TP_COL : SL_COL; ctx.fillText(l2, x + tw / 2, cy + 8); ctx.textAlign = 'left';
+    };
+    for (const [g, yZ, col] of [[v.tpAvgG, b.yT, TP_COL], [v.slAvgG, b.yS, SL_COL]] as [number | null, number, string][]) {   // average time to TP / SL
+      if (g == null) continue; const x = this.px({ g, p: 0 }).x; if (x <= b.x0 || x >= b.x1) continue;
+      ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, b.yE); ctx.lineTo(x, yZ); ctx.stroke(); ctx.setLineDash([]);
+    }
+    label(b.yT, v.tpL1, v.tpL2, v.tpPos, TP_COL); label(b.yS, v.slL1, v.slL2, v.slPos, SL_COL);
+    ctx.font = '700 10.5px Manrope, Inter, sans-serif';                                              // contract chip on the entry line
+    const mode = ` ${v.chipMode} `, cw = ctx.measureText(v.chip).width + ctx.measureText(mode).width + 22, cx = b.x0 + 4, cy = b.yE;
+    ctx.fillStyle = C.bg; ctx.fillRect(cx, cy - 10, cw, 20);
+    ctx.strokeStyle = '#7c6cff'; ctx.lineWidth = 1; ctx.setLineDash(v.isDefault ? [4, 3] : []); ctx.strokeRect(cx + 0.5, cy - 9.5, cw - 1, 19); ctx.setLineDash([]);
+    ctx.fillStyle = C.ink; ctx.fillText(v.chip, cx + 7, cy);
+    const mx = cx + 12 + ctx.measureText(v.chip).width, mw = ctx.measureText(mode).width;
+    ctx.fillStyle = v.chipMode === 'AUTO' ? 'rgba(8,153,129,0.25)' : 'rgba(124,108,255,0.3)'; ctx.fillRect(mx, cy - 7, mw, 14);
+    ctx.fillStyle = C.ink; ctx.fillText(mode, mx, cy);
+    ctx.font = '600 10.5px "JetBrains Mono", Consolas, monospace'; ctx.fillStyle = C.axis;            // the time ruler
+    ctx.fillText(v.ruler, b.x0, b.bot + 13);
   }
   /** Fib levels on screen: the level, its price and y, lowest value first. */
   private fibLines(d: Drawing): { l: Level; p: number; y: number }[] {
@@ -473,6 +552,11 @@ export class Chart {
           hit = distToSegment(p, a, b) <= tol || (inX && (L.some(q => Math.abs(q.y - p.y) <= tol) || (d.style.fill && L.length > 1 && p.y >= top && p.y <= bot)));
           break;
         }
+        case 'long': case 'short': {
+          const q = this.patchBox(d);
+          hit = p.x >= q.x0 - tol && p.x <= q.x1 + tol && p.y >= q.top - tol && p.y <= q.bot + tol;
+          break;
+        }
         case 'gann': {
           const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
           const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
@@ -501,6 +585,7 @@ export class Chart {
     else if (d.kind === 'vline') q = [{ x: a.x, y: 0 }, { x: a.x, y: G.ph }];
     else if (d.kind === 'ray') q = [a, extendRay(a, b, G.pw, G.ph)];
     else if (d.kind === 'rect' && d.extend) q = [a, b, { x: G.pw, y: a.y }];
+    else if (isPatch(d.kind)) { const q = this.patchBox(d); return { x0: q.x0, y0: q.top, x1: q.x1, y1: q.bot }; }
     else if (d.kind === 'fib') { const { x0, x1 } = this.fibX(d, a, b); q = [a, b, ...this.fibLines(d).flatMap(l => [{ x: x0, y: l.y }, { x: x1, y: l.y }])]; }
     else if (d.kind === 'text') { this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`; q = [a, { x: a.x + this.ctx.measureText(d.text || 'Text').width, y: a.y - 16 }]; }
     return { x0: Math.min(...q.map(v => v.x)), y0: Math.min(...q.map(v => v.y)), x1: Math.max(...q.map(v => v.x)), y1: Math.max(...q.map(v => v.y)) };
@@ -511,6 +596,7 @@ export class Chart {
     if (d.kind === 'hline') return [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }];
     if (d.kind === 'vline') return [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }];
     if (d.kind === 'rect' || d.kind === 'gann') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
+    if (isPatch(d.kind)) { const q = this.patchBox(d), xs = P[0].x, xe = P[1].x; return [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }]; }
     return P;
   }
   /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */
@@ -520,6 +606,7 @@ export class Chart {
     const w = this.ctx.measureText(t).width, h = 16;
     switch (d.kind) {
       case 'rect': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
+      case 'long': case 'short': return null;
       case 'gann': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
       case 'fib': return { x: Math.min(a.x, b.x) + 5, y: Math.min(...this.fibLines(d).map(l => l.y), a.y, b.y) - h - 8, w, h };
       case 'hline': return { x: 8, y: a.y - h - 2, w, h };
@@ -547,6 +634,7 @@ export class Chart {
     if (os?.levels) d.levels = os.levels.map(l => ({ ...l }));
     if (os?.tlevels) d.tlevels = os.tlevels.map(l => ({ ...l }));
     if (os?.reverse) d.reverse = true;
+    if (isPatch(c.kind) && this.patchFactory) Object.assign(d, this.patchFactory(c.kind, c.a));
     this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
   }
 
@@ -625,7 +713,7 @@ export class Chart {
         if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
         const dIdx = (p.x - drag.x0) / view.bw, dP = this.pOfY(p.y) - this.pOfY(drag.y0), sp = this.span();
         const shift = (q: Anchor) => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 });
-        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(shift) }), false);
+        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(shift).map(q => (isPatch(d.kind) ? { g: Math.round(q.g), p: q.p } : q)) }), false);
         this.requestDraw(); return;
       }
       if (drag && this.ds && drag.k === 'handle') {
@@ -636,6 +724,7 @@ export class Chart {
           if (d.kind === 'hline' || d.kind === 'hray') pts[0] = { g: d.kind === 'hray' ? a.g : pts[0].g, p: a.p };
           else if (d.kind === 'vline') pts[0] = { g: a.g, p: pts[0].p };
           else if (d.kind === 'rect' || d.kind === 'gann') pts = moveRectCorner(d.pts, drag.h, a);
+          else if (isPatch(d.kind)) pts = movePatchHandle(d.kind, d.pts, drag.h, a);
           else pts[drag.h] = a;
           this.ds.update(d.id, { pts }, false);
         }

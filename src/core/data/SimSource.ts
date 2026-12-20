@@ -2,6 +2,8 @@
 import { makeMarket, type Market } from '../sim/market';
 import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
+import type { PatchContract, PatchMarket } from '../patch';
+import { sigmaFromBars } from '../patch';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
 
 /** One closed (or partly closed) paper position. charges = Zerodha option charges for its buy + sell orders; null for futures. */
@@ -253,6 +255,34 @@ export class SimSource implements DataSource {
   /** The paper account as data, saved with the market. */
   paperSnapshot(): PaperSnapshot { return { v: 1, step: this.steps, state: this.mk.paperState() }; }
   restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.paperVer = this.mk.A.ver; } }
+
+  /** The patch's view of the sim market (R5): the same option model as the chain, so patch and chain agree.
+   *  IV = today's sim IV with its strike skew; time to expiry in trading minutes, like the chain. */
+  private sigmaCache: { day: number; v: number } | null = null;
+  patchMarket(): PatchMarket {
+    const mk = this.mk, DAY = 375, A = mk.A;
+    const nowDay = this.mk.now().d;
+    if (!this.sigmaCache || this.sigmaCache.day !== nowDay) {
+      const r = mk.bars(1 as TF) as { bars: { g: number; c: number }[]; n: number };
+      const from = Math.max(0, r.n - 20 * DAY);
+      this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n)) || 3 };
+    }
+    const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
+    const T = (exp: number, g: number) => Math.max(0, exp * DAY + DAY - 1 - g) / (DAY * 252);
+    const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type);
+    const prem = (c: PatchContract, S: number, g: number) => r05(raw(c, S, g).p);
+    const exps = mk.expiries();
+    const bal = this.getBalance().available;
+    return {
+      prem,
+      greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: mk.iv(c.K, S, c.exp) * 100 }; },
+      expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
+      expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
+      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, sigma: this.sigmaCache.v,
+      positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
+      day: DAY, clock: g => { const t = 555 + Math.round(((g % DAY) + DAY) % DAY); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); }
+    };
+  }
 
   getPositions(): Position[] {
     const A = this.mk.A;

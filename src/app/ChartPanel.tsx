@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Chart, type ChartFeed } from '../chart/Chart';
 import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
@@ -6,6 +6,9 @@ import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
+import { PatchPanel } from './PatchPanel';
+import { geoOf, minutesText, newPatchPoints, nextPid, planPatch, pts as ptsText, signedRupees, type PatchMarket, type RiskPrefs } from '../core/patch';
+import type { PatchView } from '../chart/Chart';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
 interface Props {
@@ -25,6 +28,8 @@ interface Props {
   selected: string[]; onSelect: (ids: string[]) => void;
   drawStyle: DrawStyle; onDrawStyle: (s: DrawStyle) => void;
   presets: Preset[]; onPresets: (p: Preset[]) => void;
+  // Long/Short patch (0.12.0)
+  risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void; picked: { type: 'CE' | 'PE'; K: number } | null;
 }
 /** Favourites until the user picks their own: the most used tools and the zone templates. */
 const DEFAULT_FAVS = [favTool('trend'), favTool('hline'), favTool('rect'), favPreset('p-fvg'), favPreset('p-ob'), favPreset('p-liq')];
@@ -35,6 +40,9 @@ export function ChartPanel(p: Props) {
   const host = useRef<HTMLDivElement>(null);
   const cbs = useRef(p);
   cbs.current = p;
+  // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
+  const mkt = useMemo<PatchMarket>(() => p.src.patchMarket(), [p.src, p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mktRef = useRef(mkt); mktRef.current = mkt;
 
   type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
@@ -59,13 +67,32 @@ export function ChartPanel(p: Props) {
     });
     c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
     c.style = p.drawStyle; c.showDrawings = p.chart.drawings !== false; c.setDrawings(p.ds);
+    c.patchFactory = (kind, at) => {
+      const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
+      return { pts: newPatchPoints(kind, at, P.risk.rr, m.day), patch: { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
+        contract: pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' } : null, lots: null, inTrade: false } };
+    };
+    c.patchView = (d): PatchView | null => {
+      if (!d.patch) return null;
+      const m = mktRef.current, geo = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch(geo, d.patch, m, cbs.current.risk);
+      const at = (late: boolean, t: number) => (late ? m.clock(geo.g1) : m.clock(geo.g0 + t));
+      const avg = (late: boolean, t: number) => (late ? 'after the patch' : m.clock(geo.g0 + t));
+      return {
+        pid: d.patch.pid, inTrade: d.patch.inTrade, warn: !r.rrOk, isDefault: r.isDefault,
+        tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedRupees(r.tpNet)} · ${at(r.tpLate, r.tpT)}`, tpPos: r.tpNet >= 0,
+        slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedRupees(r.slNet)} · ${at(r.slLate, r.slT)}`, slPos: r.slNet >= 0,
+        chip: `${d.patch.pid} · ${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
+        tpAvgG: r.tpLate ? null : geo.g0 + r.h.tTP, slAvgG: r.slLate ? null : geo.g0 + r.h.tSL,
+        ruler: `${m.clock(geo.g0)} → ${m.clock(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
+      };
+    };
     p.chartRef.current = c;
     return () => { c.destroy(); p.chartRef.current = null; };
   }, [p.feed, p.ds]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const c = p.chartRef.current; if (c && c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { p.chartRef.current?.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const c = p.chartRef.current; if (c) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.dsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const c = p.chartRef.current; if (c) { c.showDrawings = p.chart.drawings !== false; if (!c.showDrawings) p.onSelect([]); c.requestDraw(); } }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
   const deleteSelected = () => {
     const ids = p.selected.filter(id => p.ds.items[id] && !isLocked(p.ds.items[id], p.ds.folders));
@@ -166,7 +193,12 @@ export function ChartPanel(p: Props) {
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
         <div className="chart-host" ref={host} />
-        {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && (
+        {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
+          <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
+            strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected}
+            side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()} />
+        )}
+        {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
           <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}
             onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
             presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />

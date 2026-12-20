@@ -161,6 +161,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [src, setSrc] = useState(boot.src);
   const [world, setWorld] = useState(boot.world);
   const [settings, setSettings] = useState(boot.settings);
+  const [picked, setPicked] = useState<{ type: 'CE' | 'PE'; K: number } | null>(null);   // last contract clicked in the chain (patch links to it)
   const [tick, setTick] = useState<Tick>(() => boot.src.tick());
   const [tickKey, setTickKey] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -383,7 +384,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
           ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
-          presets={presets} onPresets={savePresets} />
+          presets={presets} onPresets={savePresets} picked={picked}
+          risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }}
+          onRisk={r => update({ ...settings, risk: { ...settings.risk, ...(r.minLoss != null ? { minLoss: r.minLoss } : {}), ...(r.maxLoss != null ? { maxLoss: r.maxLoss } : {}), ...(r.rr != null ? { rr: r.rr } : {}), ...(r.charges != null ? { chargesInPnl: r.charges } : {}) } })} />
         {narrow
           ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
@@ -391,7 +394,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
-          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} />}
+          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} />}
       </main>
       <footer className="statusbar">
         <span className="pill sim">SIM</span>

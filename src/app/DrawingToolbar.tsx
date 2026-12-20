@@ -15,7 +15,9 @@ export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
   text: I('M6 6h12M12 6v13M9 19h6'),
   range: I('M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4'),
   fib: I('M3 5h18M3 9.5h18M3 14h18M3 19h18M6 19L18 5'),
-  gann: I('M4 4h16v16H4zM4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16')
+  gann: I('M4 4h16v16H4zM4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16'),
+  long: I('M4 5h16v14H4zM4 13h16M9 9.5l3-2.5 3 2.5'),
+  short: I('M4 5h16v14H4zM4 11h16M9 14.5l3 2.5 3-2.5')
 };
 
 const STAR = (on: boolean) => <svg width="15" height="15" viewBox="0 0 24 24" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 3l2.7 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.6 20l1-6.1L3.1 9.5l6.2-.9z" /></svg>;
