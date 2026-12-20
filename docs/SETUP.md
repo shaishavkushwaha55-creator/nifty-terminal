@@ -1,5 +1,8 @@
 # Setting up your terminal website (one time)
 
+Done on 20 Dec 2026. Website: https://shaishavkushwaha55-creator.github.io/nifty-terminal/
+If you are signed in to several Google accounts in one browser, Google's permission window may open the wrong account and show "Sorry, unable to open the file". The permission is usually saved anyway: try the step again.
+
 You need: your Google account (the one with the NIFTY_Terminal folder) and this repository.
 Time: about 10 minutes.
 

@@ -5,7 +5,8 @@ v2 (`..\NIFTY_SIM_v2`) is untouched and still works on its own.
 Plan: Claude Doc "NIFTY Terminal: development plan". Design: canvas "NIFTY Terminal: Phase 0 wireframes".
 
 ## How to open (any device): your own website
-- Open your terminal website (GitHub Pages, address in `docs/SETUP.md` once published) in any browser, on any device. Claude is not needed to use it.
+- Open your terminal website in any browser, on any device: https://shaishavkushwaha55-creator.github.io/nifty-terminal/ . Claude is not needed to use it.
+- Code: https://github.com/shaishavkushwaha55-creator/nifty-terminal (public; the site is served from its `docs/` folder). Gatekeeper: Apps Script project "NIFTY Terminal Gatekeeper" in the Google account that owns NIFTY_Terminal_Data, deployment "Gatekeeper v1" (link in `src/core/storage/gatewayConfig.ts`).
 - Sign in with your own user ID and password. The device then remembers only the sign-in; it keeps no terminal data. Settings › Account lists the signed-in devices and can sign out one or all of them, or change the password.
 - Data path: website → your gatekeeper (Google Apps Script running inside your Google account, `server/Code.gs`) → the spreadsheet NIFTY_Terminal_Data in your Google Drive. The gatekeeper checks the sign-in on every request. It uses the same rows as before, so no data had to move.
 - Security: the password is never stored, only a salted, repeated SHA-256 fingerprint inside your Apps Script. 5 wrong tries lock sign-in for 15 minutes. First setup and a forgotten password need a setup code that only you can see in your Apps Script editor. A device unused for 180 days is signed out. The website code is public on GitHub but holds no passwords, keys or data.
