@@ -32,13 +32,14 @@ On every other device: open the website and sign in with the same user ID and pa
 
 ## Later
 - Forgot the password: run **setup** again in the Apps Script editor and use the new code on the sign-in page ("Forgot password or first time here?"). This signs every device out.
-- If the gatekeeper code changes: paste the new `server/Code.gs`, save, then **Deploy** → **Manage deployments** → pencil → Version: **New version** → **Deploy**. The link stays the same.
+- If the gatekeeper code changes: paste the new `server/Code.gs`, save, then **Deploy** → **Manage deployments** → the deployment whose Web app URL is the website's link (`AKfycbzJ2-3swmQ…`; the project also has an older one called "Gatekeeper v1" that nothing uses) → pencil → Version: **New version** → **Deploy**. The link stays the same.
+- "An error occurred" in Manage deployments: the code was not saved (look for a red "ParseError" message), or the browser is signed in to several Google accounts and another one is active. Save first; use the account shaishavkushwaha55@gmail.com.
 
 
 ## Update to Darbaan v2 (live sync, app 0.14.0)
 1. Open your Apps Script project "NIFTY Terminal Gatekeeper" (account shaishavkushwaha55@gmail.com).
 2. In Code.gs select everything (Ctrl+A) and paste the new Code.gs (server/Code.gs, version 2). Save (Ctrl+S).
-3. Deploy → Manage deployments → the pencil on "Gatekeeper v1" → Version: New version → Deploy. The Web app link stays the same.
+3. Deploy → Manage deployments → the deployment whose URL starts with `AKfycbzJ2-3swmQ` (the website's link, not "Gatekeeper v1") → pencil → Version: New version → Deploy. The Web app link stays the same.
 4. Refresh the terminal on every device. The status bar shows "Live sync".
 
 ## Darbaan 2.1 (app 0.15.2)

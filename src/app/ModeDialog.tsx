@@ -1,6 +1,7 @@
 // Markets window (0.26.1): REAL, SIM and MULTIPLAYER are always listed with their status and, when one is not on yet, what
 // to do. Before, the MULTI switch was hidden until a competition ran, so nobody could tell that the mode exists.
 import { useEffect, useRef, useState } from 'react';
+import { gatewayLink } from '../core/storage/Gateway';
 
 export type MultiStatus =
   | { k: 'on'; name: string }                                // a competition is running
@@ -33,6 +34,7 @@ export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
     return () => { live = false; };
   }, [old]);
   const copy = () => { if (!code) { setCopied('fail'); return; } navigator.clipboard.writeText(code).then(() => setCopied('ok')).catch(() => setCopied('fail')); };
+  const linkId = gatewayLink().match(/\/s\/([A-Za-z0-9_-]{12})/)?.[1];     // a project can have several deployments: only this one is the website's
   const go = (m: 'sim' | 'multi') => { onClose(); if (m !== mode) onMode(m); };
 
   return (
@@ -61,7 +63,7 @@ export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
                   {copied === 'ok' && <span className="muted small"> {code!.length.toLocaleString('en-IN')} characters copied.</span>}
                   {copied === 'fail' && <span className="muted small"> Could not copy here. <a href={CODE_FILE} target="_blank" rel="noopener noreferrer">Open the file</a>, select everything (Ctrl+A) and copy it.</span>}</li>
                 <li>Open <a href="https://script.google.com/home" target="_blank" rel="noopener noreferrer">script.google.com</a> → project <b>NIFTY Terminal Gatekeeper</b> → Code.gs: select everything (Ctrl+A), paste (Ctrl+V), save (Ctrl+S).</li>
-                <li><b>Deploy → Manage deployments → pencil → Version: New version → Deploy.</b> The link stays the same.</li>
+                <li><b>Deploy → Manage deployments</b> → choose the one whose URL has <span className="mono">{linkId ? linkId + '…' : 'this website\'s link'}</span> → <b>pencil → Version: New version → Deploy.</b> The link stays the same.</li>
                 <li>Refresh this page. The shield button (Master Control) appears in the top bar: open <b>Multiplayer</b> and press <b>Start</b>.</li>
               </ol>
             </>)}

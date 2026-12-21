@@ -98,6 +98,7 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.21.1: Multiplayer trading: fills on the gatekeeper with the terminal's own option model and account code (moved into pricing.ts and paper.ts, Sim unchanged), stops played while players are away, Top 3 and rank by equity after charges, standings in Master Control.
 - 0.22.0: roadmap #6 done: daily limits (max loss, max trades; ask or block), off until you set your numbers.
 - 0.23.0: TradingView chart workflow: Ctrl+C / Ctrl+V and Clone for drawings and patches (a copied patch is a new plan, never linked to a trade), typed timeframes ("15" Enter, "4h", "D").
+- 0.26.2: fixed: Google's editor could not save the Multiplayer gatekeeper file (class fields); it is now built as ES2017, with a test.
 - 0.26.1: REAL / SIM / MULTI always visible, with a Markets window that says what each needs (the hidden MULTI switch was a design mistake: you could not know the mode existed).
 - 0.26.0: UI polish from screenshots and measurements (not decoration): one P&L for an open position everywhere, sticky side-panel tabs, phone toolbar / favourites bar / monitor / top bar fixed; fixed a settings sync bug (a quick change back was not saved to Drive).
 - 0.25.0: journal breakdown by entry type (CL1/CL2/CL3), rules followed and mistakes, with the 95% range of each win rate and a "few trades" mark under 30; MULTI badge in Multiplayer; fixed: the journal scrolled sideways on phones.
