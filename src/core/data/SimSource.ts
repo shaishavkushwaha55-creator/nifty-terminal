@@ -4,6 +4,8 @@ import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
+import type { SimState } from '../sim/engine';
+import type { TapeEngine } from '../mp/TapeEngine';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
 
 /** One closed (or partly closed) paper position. charges = Zerodha option charges for its buy + sell orders; null for futures. */
@@ -20,6 +22,11 @@ export interface PaperSnapshot { v: 1; step: number; state: unknown }
 /** The terminal's sim: just over 5 years of realistic 1-minute history (1,310 trading days) after one year of daily-only bars.
  *  The live market (bots) starts at the same price as before, so saved worlds resume the same way. */
 export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic' as const };
+
+/** Multiplayer (0.21.0): the same 1 year of daily and 120 days of 1-minute history for everyone, ending where the
+ *  competition starts; the live days come from the gatekeeper. */
+export const MP_HISTORY = { histDays: 250, intraDays: 120, history: 'realistic' as const };
+export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number }
 
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
 
@@ -39,7 +46,11 @@ export class SimSource implements DataSource {
   private closedUntil: number | null = null;
 
   /** clock is injectable for tests; the browser uses performance.now(). */
-  constructor(readonly seed: number, private clock: () => number = () => performance.now()) { this.mk = makeMarket(seed, SIM_HISTORY); }
+  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null) {
+    this.mk = multi
+      ? makeMarket(seed, { ...MP_HISTORY, engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
+      : makeMarket(seed, SIM_HISTORY);
+  }
 
   private get daySteps() { return this.stepsPerTick * this.mk.DAY; }
   /** True right after the last minute of a session (15:30) and before the next session's first step. */
@@ -200,7 +211,7 @@ export class SimSource implements DataSource {
   chartFeed(): ChartFeed {
     const mk = this.mk;
     return {
-      TF: mk.TF, days: mk.days, MON: mk.MON, WD: mk.WD, label: 'NIFTY SIM',
+      TF: mk.TF, days: mk.days, MON: mk.MON, WD: mk.WD, label: this.multi ? 'NIFTY MULTI' : 'NIFTY SIM',
       bars: (tf: TF) => mk.bars(tf) as ReturnType<ChartFeed['bars']>,
       hhmm: mk.hhmm, dlabel: mk.dlabel, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
       stops: () => mk.eng.stops

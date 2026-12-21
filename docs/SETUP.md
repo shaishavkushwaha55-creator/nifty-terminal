@@ -44,6 +44,11 @@ On every other device: open the website and sign in with the same user ID and pa
 ## Darbaan 2.1 (app 0.15.2)
 Same steps as Darbaan v2 above, with the new server/Code.gs. It fixes a reload of everything in the first seconds of live sync. If you never deployed v2, deploy this one directly.
 
+## Darbaan 3 with the Multiplayer market (app 0.21.0)
+Same steps as Darbaan v2 above. server/Code.gs is now one bigger file (about 83,000 characters): the gatekeeper and, after it, the Multiplayer market code (made from the terminal's own engine). Select everything in the editor's Code.gs and paste the whole new file. Nothing else to set up: start the market from Master Control → Multiplayer.
+- The market's days are kept in a tab "_market" (one row per trading day, about 30,000 characters each).
+- If you paste only an older Code.gs, the terminal works as before and the MULTI switch does not appear.
+
 ## Darbaan 3 (app 0.20.0): friends, Master Control
 Same steps as Darbaan v2 above, with the new server/Code.gs (version 3). If you never deployed v2 or 2.1, deploy this one directly: it includes them.
 - Your data does not move: it stays in the first tab. Your signed-in devices stay signed in (they move to the new layout on the first request).

@@ -1,0 +1,828 @@
+/**
+ * MAARG — Gatekeeper ("Darbaan"), version 3 (21 Dec 2026).
+ *   v3: several users. You (the owner) are the admin. Friends sign up with an invite code you create; each one gets
+ *       a separate tab in your spreadsheet with only their own data (their own simulated market, settings, journal).
+ *       Master Control (admin only): the list of users, an activity log, sign anyone out, disable an account, reset a
+ *       password, invite codes. Nobody can sign the admin out, and wrong-password tries lock only that one account.
+ *   v2: live sync between devices: every write is noted in a short change list (CacheService), and "changes" returns
+ *       what changed since a time, with the new documents. 2.1: no false reset in the first seconds.
+ *
+ * What this is: a small program that lives in YOUR Google account (Google Apps Script). The terminal website talks to
+ * it. It checks the user ID and password, and only then reads or writes that user's part of the spreadsheet
+ * NIFTY_Terminal_Data in your Google Drive. Your own data stays where it always was (the first tab).
+ *
+ * Deploy it as: Web app · Execute as: Me · Who has access: Anyone.
+ * "Anyone" only means the website can reach it. Nothing is returned without a user's password.
+ *
+ * Security:
+ *  - Passwords are never stored. Only a salted, repeated SHA-256 fingerprint is kept (Script Properties, visible only to you).
+ *  - 5 wrong tries lock sign-in to that account for 15 minutes (other accounts are not affected).
+ *  - Each signed-in device gets a random pass, stored only as a fingerprint.
+ *  - Every request is answered from the signed-in user's own tab; a user cannot name another user's data.
+ *  - Admin requests are refused unless the device pass belongs to the owner. No request can sign the owner out except
+ *    the owner's own devices.
+ *  - First setup, and a forgotten owner password, need a setup code that only you can see: run the function `setup`
+ *    in this editor and read the code in the Execution log.
+ *  - Text written into the activity tab can never become a formula.
+ *
+ * No Zerodha keys, passwords or other secrets are written into this file.
+ */
+
+var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
+var GATE_VERSION = 3;
+var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
+var CHUNK = 45000;                // a cell holds 50,000 characters
+var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
+var MAX_FAILS = 5;
+var LOCKOUT_MS = 15 * 60 * 1000;
+var SETUP_CODE_MS = 30 * 60 * 1000;
+var SESSION_IDLE_MS = 180 * 24 * 60 * 60 * 1000;   // a device unused for 180 days is signed out
+var SEEN_EVERY_MS = 6 * 60 * 60 * 1000;
+var SESSION_CACHE_S = 21600;      // a device pass is looked up in Properties at most every 6 hours (Google allows 50,000 reads a day)
+var LOCK_PATH = 'sync/lock';
+var LIVE_PATH = 'sim/live';       // where the market device is, written every 2 s: kept in the cache, not the sheet (v3)
+var LOCK_STALE_MS = 3 * 60 * 1000;
+var HASH_ROUNDS = 400;
+var LOG_MAX = 400;                // live-sync list: entries kept per user
+var LOG_TTL = 21600;              // seconds (6 hours, the cache maximum)
+var MAX_PLAYERS = 100;
+var MAX_DEVICES = 5;              // per player; the owner may have 30
+var MAX_INVITES = 50;
+var MAX_PLAYER_ROWS = 3000;       // documents per player (drawings count one each): one player cannot fill the spreadsheet
+var ACT_TAB = '_activity';
+var ACT_MAX = 5000;               // activity rows kept
+var CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+// ---------------------------------------------------------------- run this once from the editor
+/** Checks access to your spreadsheet and shows a one-time setup code (valid 30 minutes). */
+function setup() {
+  var ss = ss_();
+  var code = String(100000 + (parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) % 900000));
+  props_().setProperty('setupCode', JSON.stringify({ code: code, until: now_() + SETUP_CODE_MS }));
+  console.log('Spreadsheet found: ' + ss.getName());
+  console.log('YOUR SETUP CODE: ' + code + '   (type it on the terminal website within 30 minutes)');
+  return code;
+}
+
+// ---------------------------------------------------------------- web entry points
+function doGet() {
+  return out_({ ok: true, app: 'nifty-terminal-gatekeeper', version: GATE_VERSION });
+}
+
+function doPost(e) {
+  var req;
+  try { req = JSON.parse(e && e.postData && e.postData.contents || ''); }
+  catch (x) { return out_({ ok: false, code: 'bad_request' }); }
+  try { return out_(handle_(req || {})); }
+  catch (x) { return out_({ ok: false, code: 'server_error', message: String(x && x.message || x) }); }
+}
+
+function handle_(req) {
+  migrate_();
+  switch (req.op) {
+    case 'status': return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: signupOpen_() };
+    case 'setup': return withLock_(function () { return setupLogin_(req); });
+    case 'login': return withLock_(function () { return login_(req); });
+    case 'signup': return withLock_(function () { return signup_(req); });
+  }
+  var s = session_(req.token);
+  if (!s) return { ok: false, code: 'signed_out' };
+  switch (req.op) {
+    case 'whoami': return whoami_(s);
+    case 'load': {
+      var docs = loadDocs_(s.uid), c = CacheService.getScriptCache();
+      if (!c.get('open:' + s.key)) { c.put('open:' + s.key, '1', 600); activity_(s, 'Opened the terminal', s.label); }   // at most every 10 minutes per device
+      return { ok: true, docs: docs };
+    }
+    case 'changes': return changes_(s.uid, Number(req.since), req.seen == null ? null : Number(req.seen));
+    case 'put': return withLock_(function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
+    case 'remove': return withLock_(function () { return removeDoc_(s.uid, String(req.path || '')); });
+    case 'devices': return { ok: true, devices: listSessions_(s) };
+    case 'logout': return withLock_(function () { dropSessions_(function (x) { return x.key === s.key; }); activity_(s, 'Signed out', s.label); return { ok: true }; });
+    case 'logoutAll': return withLock_(function () { dropSessions_(function (x) { return x.uid === s.uid; }); activity_(s, 'Signed out all devices', ''); return { ok: true }; });
+    case 'revoke': return withLock_(function () { return revoke_(s, String(req.session || '')); });
+    case 'password': return withLock_(function () { return changePassword_(req, s); });
+    case 'profile': return withLock_(function () { return setName_(s, req.name); });
+    case 'mpInfo': return mpInfo_();
+    case 'mpBars': return mpBars_();
+    case 'mpTick': return mpTick_(Number(req.k), Number(req.step));
+  }
+  if (typeof req.op === 'string' && req.op.indexOf('admin') === 0) {
+    if (s.uid !== ADMIN_UID) return { ok: false, code: 'forbidden' };
+    switch (req.op) {
+      case 'adminUsers': return { ok: true, users: adminUsers_() };
+      case 'adminActivity': return { ok: true, items: readActivity_(req.uid ? String(req.uid) : '', Number(req.limit) || 200) };
+      case 'adminSignOut': return withLock_(function () { return adminSignOut_(s, String(req.uid || '')); });
+      case 'adminDisable': return withLock_(function () { return adminDisable_(s, String(req.uid || ''), !!req.disabled); });
+      case 'adminResetPassword': return withLock_(function () { return adminResetPassword_(s, String(req.uid || '')); });
+      case 'adminRename': return withLock_(function () { return adminRename_(s, String(req.uid || ''), req.name); });
+      case 'adminInvites': return { ok: true, invites: listInvites_() };
+      case 'adminInviteCreate': return withLock_(function () { return createInvite_(s, req); });
+      case 'adminInviteRevoke': return withLock_(function () { return revokeInvite_(s, String(req.code || '')); });
+      case 'adminMp': return { ok: true, mp: mpPublic_(mpConf_()), clock: mpClockNow_(mpConf_()), made: mpMade_(mpConf_()) };
+      case 'adminMpStart': return withLock_(function () { return mpStart_(s, req); });
+      case 'adminMpStop': return withLock_(function () { return mpStop_(s); });
+    }
+  }
+  return { ok: false, code: 'bad_request' };
+}
+
+/** v2 → v3, once: the owner's signed-in devices move to one property each (the owner stays signed in). */
+function migrate_() {
+  var c = CacheService.getScriptCache();
+  if (c.get('schema') === '3') return;
+  if (props_().getProperty('schema') !== '3') withLock_(function () {
+    var p = props_();
+    if (p.getProperty('schema') === '3') return;
+    var legacy = getJson_('sessions'), auth = getJson_('auth');
+    if (legacy) {
+      var add = {}, lid = auth ? auth.id.toLowerCase() : '';
+      for (var k in legacy) add['S:' + k] = JSON.stringify({ uid: ADMIN_UID, lid: lid, sid: legacy[k].sid, label: legacy[k].label, created: legacy[k].created, seen: legacy[k].seen });
+      p.setProperties(add);
+      p.deleteProperty('sessions');
+    }
+    p.setProperty('schema', '3');
+  });
+  c.put('schema', '3', 21600);
+}
+
+// ---------------------------------------------------------------- accounts
+function validId_(id) { return typeof id === 'string' && /^[A-Za-z0-9._-]{3,32}$/.test(id); }
+function validPw_(pw) { return typeof pw === 'string' && pw.length >= 8 && pw.length <= 200; }
+/** A display name: 2 to 24 characters, no control characters or < > " `, not starting with = + - @ ' (never a formula). */
+function cleanName_(s) {
+  if (typeof s !== 'string') return '';
+  s = s.replace(/[\u0000-\u001f\u007f<>"`]/g, '').replace(/\s+/g, ' ').trim();
+  if (s.length < 2 || s.length > 24 || /^[=+\-@']/.test(s)) return '';
+  return s;
+}
+
+/** Every player record (Script Properties "U:<user id in lower case>"). */
+function players_(all) {
+  all = all || props_().getProperties();
+  var list = [];
+  for (var k in all) if (k.indexOf('U:') === 0) { try { var u = JSON.parse(all[k]); u.lid = k.slice(2); list.push(u); } catch (x) { /* skip */ } }
+  return list;
+}
+function owner_() { var a = getJson_('auth'); if (a) { a.uid = ADMIN_UID; a.lid = a.id.toLowerCase(); a.name = a.name || a.id; } return a; }
+/** The account behind a user ID typed at sign-in, or null. */
+function accountById_(lid) {
+  var a = owner_();
+  if (a && a.lid === lid) return a;
+  var u = getJson_('U:' + lid);
+  if (u) u.lid = lid;
+  return u;
+}
+/** The account of a signed-in device. */
+function accountOf_(s) { return s.uid === ADMIN_UID ? owner_() : accountById_(s.lid); }
+function saveAccount_(acc) {
+  var copy = {};
+  for (var k in acc) if (k !== 'lid' && !(k === 'uid' && acc.uid === ADMIN_UID)) copy[k] = acc[k];
+  if (acc.uid === ADMIN_UID) setJson_('auth', copy); else setJson_('U:' + acc.lid, copy);
+}
+function nameTaken_(name, exceptUid) {
+  var n = name.toLowerCase(), o = owner_();
+  if (o && o.uid !== exceptUid && o.name.toLowerCase() === n) return true;
+  return players_().some(function (u) { return u.uid !== exceptUid && String(u.name).toLowerCase() === n; });
+}
+
+function whoami_(s) {
+  var a = accountOf_(s);
+  if (!a) return { ok: false, code: 'signed_out' };
+  return { ok: true, id: a.id, uid: s.uid, name: a.name || a.id, role: s.uid === ADMIN_UID ? 'admin' : 'player', session: s.sid, version: GATE_VERSION, mustChange: !!a.mustChange };
+}
+
+// ---------------------------------------------------------------- sign-in, sign-up
+/** Wrong tries are counted per account (in the cache), so nobody can lock another account by guessing at theirs. */
+function failKey_(lid) { return 'f:' + sha_('fail|' + lid).slice(0, 24); }
+function lockedOut_(lid) { var f = cacheJson_(failKey_(lid)); return f && f.until > now_() ? f.until : 0; }
+function failed_(lid, code) {
+  var k = failKey_(lid), f = cacheJson_(k) || { n: 0, until: 0 };
+  f.n = (f.n || 0) + 1;
+  if (f.n >= MAX_FAILS) { f.n = 0; f.until = now_() + LOCKOUT_MS; }
+  CacheService.getScriptCache().put(k, JSON.stringify(f), Math.ceil(LOCKOUT_MS / 1000) + 60);
+  return f.until > now_() ? { ok: false, code: 'locked', until: f.until } : { ok: false, code: code || 'wrong', left: MAX_FAILS - f.n };
+}
+function clearFails_(lid) { CacheService.getScriptCache().remove(failKey_(lid)); }
+
+function setupLogin_(req) {
+  var until = lockedOut_('@setup');
+  if (until) return { ok: false, code: 'locked', until: until };
+  var sc = getJson_('setupCode');
+  if (!sc || sc.until < now_()) return { ok: false, code: 'no_setup_code' };
+  if (String(req.code || '').trim() !== sc.code) return failed_('@setup');
+  if (!validId_(req.id)) return { ok: false, code: 'bad_id' };
+  if (!validPw_(req.password)) return { ok: false, code: 'bad_password' };
+  var lid = req.id.toLowerCase();
+  if (getJson_('U:' + lid)) return { ok: false, code: 'id_taken' };
+  var old = getJson_('auth') || {}, salt = Utilities.getUuid();
+  setJson_('auth', { id: req.id, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), name: old.name || req.id });
+  props_().deleteProperty('setupCode');
+  clearFails_('@setup'); clearFails_(lid);
+  dropSessions_(function (x) { return x.uid === ADMIN_UID; });    // a new owner password signs the owner's old devices out
+  var acc = owner_();
+  var r = newSession_(acc, req.label);
+  activity_({ uid: ADMIN_UID, id: acc.id, name: acc.name, sid: r.session }, old.id ? 'Owner password reset with a setup code' : 'First setup', String(req.label || ''));
+  return r;
+}
+
+function login_(req) {
+  if (!getJson_('auth')) return { ok: false, code: 'not_ready' };
+  var lid = typeof req.id === 'string' ? req.id.trim().toLowerCase() : '';
+  if (!lid || lid.length > 64) return { ok: false, code: 'wrong', left: MAX_FAILS };
+  var until = lockedOut_(lid);
+  if (until) return { ok: false, code: 'locked', until: until };
+  var acc = accountById_(lid);
+  var pw = typeof req.password === 'string' ? req.password : '';
+  var pwOk = acc ? same_(hashPw_(pw, acc.salt, acc.rounds), acc.hash) : (hashPw_(pw, 'none', HASH_ROUNDS), false);   // same work either way
+  if (!pwOk) {
+    var r = failed_(lid);
+    if (acc && r.code === 'locked') activity_({ uid: acc.uid, id: acc.id, name: acc.name || acc.id }, '5 wrong passwords: sign-in locked for 15 minutes', String(req.label || ''));
+    return r;
+  }
+  if (acc.disabled) return { ok: false, code: 'disabled' };
+  clearFails_(lid);
+  var res = newSession_(acc, req.label);
+  activity_({ uid: acc.uid, id: acc.id, name: acc.name || acc.id, sid: res.session }, 'Signed in', String(req.label || ''));
+  return res;
+}
+
+function normCode_(c) { return String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+function showCode_(c) { return c.slice(0, 4) + '-' + c.slice(4); }
+function invites_() { return getJson_('invites') || {}; }
+function inviteLive_(it) { return it && it.used < it.max && !(it.until && it.until < now_()); }
+function signupOpen_() { var inv = invites_(); for (var k in inv) if (inviteLive_(inv[k])) return true; return false; }
+
+function signup_(req) {
+  var auth = getJson_('auth');
+  if (!auth) return { ok: false, code: 'not_ready' };
+  var until = lockedOut_('@signup');
+  if (until) return { ok: false, code: 'locked', until: until };
+  var code = normCode_(req.invite), inv = invites_(), it = inv[code];
+  if (!inviteLive_(it)) return failed_('@signup', 'bad_invite');
+  if (!validId_(req.id)) return { ok: false, code: 'bad_id' };
+  var lid = req.id.toLowerCase();
+  if (lid === auth.id.toLowerCase() || getJson_('U:' + lid)) return { ok: false, code: 'id_taken' };
+  var name = cleanName_(req.name);
+  if (!name) return { ok: false, code: 'bad_name' };
+  if (nameTaken_(name, null)) return { ok: false, code: 'name_taken' };
+  if (!validPw_(req.password)) return { ok: false, code: 'bad_password' };
+  if (players_().length >= MAX_PLAYERS) return { ok: false, code: 'full' };
+  var uid = newUid_();
+  tab_(uid, true);                                       // the player's own, empty tab
+  var salt = Utilities.getUuid();
+  var acc = { id: req.id, uid: uid, name: name, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), created: now_(), invite: code };
+  setJson_('U:' + lid, acc);
+  it.used = (it.used || 0) + 1; inv[code] = it; setJson_('invites', inv);
+  clearFails_('@signup');
+  acc.lid = lid;
+  var r = newSession_(acc, req.label);
+  activity_({ uid: uid, id: acc.id, name: name, sid: r.session }, 'Signed up', 'invite ' + showCode_(code) + (it.note ? ' (' + it.note + ')' : '') + ' · ' + String(req.label || ''));
+  return r;
+}
+function newUid_() {
+  var ss = ss_();
+  for (;;) { var u = 'p' + Utilities.getUuid().replace(/-/g, '').slice(0, 8); if (!ss.getSheetByName('u_' + u)) return u; }
+}
+
+function changePassword_(req, s) {
+  var acc = accountOf_(s);
+  if (!acc) return { ok: false, code: 'signed_out' };
+  if (!same_(hashPw_(String(req.old || ''), acc.salt, acc.rounds), acc.hash)) return failed_(acc.lid);
+  if (!validPw_(req.password)) return { ok: false, code: 'bad_password' };
+  acc.salt = Utilities.getUuid(); acc.rounds = HASH_ROUNDS; acc.hash = hashPw_(req.password, acc.salt, HASH_ROUNDS); acc.at = now_();
+  delete acc.mustChange;
+  saveAccount_(acc);
+  dropSessions_(function (x) { return x.uid === s.uid && x.key !== s.key; });   // this user's other devices must sign in again
+  activity_(s, 'Changed password', '');
+  return { ok: true };
+}
+
+function setName_(s, raw) {
+  var acc = accountOf_(s), name = cleanName_(raw);
+  if (!acc) return { ok: false, code: 'signed_out' };
+  if (!name) return { ok: false, code: 'bad_name' };
+  if (nameTaken_(name, s.uid)) return { ok: false, code: 'name_taken' };
+  var old = acc.name || acc.id;
+  acc.name = name; saveAccount_(acc);
+  activity_(s, 'Changed name', old + ' → ' + name);
+  return { ok: true, name: name };
+}
+
+function hashPw_(pw, salt, rounds) {
+  var h = salt;
+  for (var i = 0; i < rounds; i++) h = sha_(h + '|' + pw);
+  return h;
+}
+function sha_(s) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8));
+}
+function same_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+// ---------------------------------------------------------------- device sessions ("S:<fingerprint of the pass>")
+function newSession_(acc, label) {
+  var token = Utilities.getUuid() + Utilities.getUuid();
+  var key = sha_(token), sid = key.replace(/[^A-Za-z0-9]/g, '').slice(0, 10);
+  var mine = sessions_().filter(function (x) { return x.uid === acc.uid; }).sort(function (a, b) { return a.seen - b.seen; });
+  var cap = acc.uid === ADMIN_UID ? 30 : MAX_DEVICES;
+  var gone = [];
+  while (mine.length >= cap) { var old = mine.shift(); props_().deleteProperty('S:' + old.key); gone.push('s:' + old.key); }
+  if (gone.length) CacheService.getScriptCache().removeAll(gone);
+  setJson_('S:' + key, { uid: acc.uid, lid: acc.lid, sid: sid, label: String(label || 'Device').slice(0, 60), created: now_(), seen: now_() });
+  return { ok: true, token: token, session: sid };
+}
+
+function session_(token) {
+  if (typeof token !== 'string' || token.length < 40) return null;
+  var key = sha_(token), cache = CacheService.getScriptCache(), hit = cache.get('s:' + key);
+  if (hit) { try { var h = JSON.parse(hit); if (h && h.uid) { h.key = key; return h; } } catch (x) { /* an older entry: look it up */ } }
+  var s = getJson_('S:' + key);
+  if (!s) return null;
+  if (now_() - s.seen > SESSION_IDLE_MS) { props_().deleteProperty('S:' + key); return null; }
+  if (now_() - s.seen > SEEN_EVERY_MS) { s.seen = now_(); setJson_('S:' + key, s); }
+  var v = { uid: s.uid, lid: s.lid, sid: s.sid, label: s.label };
+  cache.put('s:' + key, JSON.stringify(v), SESSION_CACHE_S);
+  v.key = key;
+  return v;
+}
+
+function sessions_(all) {
+  all = all || props_().getProperties();
+  var list = [];
+  for (var k in all) if (k.indexOf('S:') === 0) { try { var s = JSON.parse(all[k]); s.key = k.slice(2); list.push(s); } catch (x) { /* skip */ } }
+  return list;
+}
+
+function listSessions_(s) {
+  return sessions_().filter(function (x) { return x.uid === s.uid; })
+    .map(function (x) { return { session: x.sid, label: x.label, created: x.created, seen: x.seen, current: x.key === s.key }; })
+    .sort(function (a, b) { return b.seen - a.seen; });
+}
+
+/** Removes every device pass that matches (and its cached copy). */
+function dropSessions_(match) {
+  var gone = [];
+  sessions_().forEach(function (x) { if (match(x)) { props_().deleteProperty('S:' + x.key); gone.push('s:' + x.key); } });
+  if (gone.length) CacheService.getScriptCache().removeAll(gone);
+  return gone.length;
+}
+
+function revoke_(s, sid) {
+  var label = '';
+  var n = dropSessions_(function (x) { if (x.uid === s.uid && x.sid === sid) { label = x.label; return true; } return false; });   // only your own devices
+  if (n) activity_(s, 'Signed out a device', label);
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- Master Control (owner only)
+function playerByUid_(uid) {
+  if (!uid || uid === ADMIN_UID) return null;
+  var p = players_().filter(function (u) { return u.uid === uid; });
+  return p.length ? p[0] : null;
+}
+
+function adminUsers_() {
+  var all = props_().getProperties(), sess = sessions_(all), o = owner_(), out = [];
+  var accts = (o ? [o] : []).concat(players_(all));
+  accts.forEach(function (a) {
+    var mine = sess.filter(function (x) { return x.uid === a.uid; });
+    out.push({ uid: a.uid, id: a.id, name: a.name || a.id, role: a.uid === ADMIN_UID ? 'admin' : 'player', created: a.created || a.at || 0,
+      disabled: !!a.disabled, devices: mine.length, lastSeen: mine.reduce(function (m, x) { return Math.max(m, x.seen || 0); }, 0), mustChange: !!a.mustChange });
+  });
+  return out;
+}
+
+function adminSignOut_(s, uid) {
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  var p = playerByUid_(uid);
+  if (!p) return { ok: false, code: 'not_found' };
+  var n = dropSessions_(function (x) { return x.uid === uid; });
+  activity_(s, 'Master Control: signed out ' + p.name, n + ' device' + (n === 1 ? '' : 's'));
+  activity_({ uid: uid, id: p.id, name: p.name }, 'Signed out by the organizer', n + ' device' + (n === 1 ? '' : 's'));
+  return { ok: true, devices: n };
+}
+
+function adminDisable_(s, uid, disabled) {
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  var p = playerByUid_(uid);
+  if (!p) return { ok: false, code: 'not_found' };
+  if (disabled) p.disabled = true; else delete p.disabled;
+  saveAccount_(p);
+  var n = disabled ? dropSessions_(function (x) { return x.uid === uid; }) : 0;
+  activity_(s, 'Master Control: ' + (disabled ? 'disabled ' : 'enabled ') + p.name, disabled ? n + ' device' + (n === 1 ? '' : 's') + ' signed out' : '');
+  return { ok: true };
+}
+
+function adminResetPassword_(s, uid) {
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  var p = playerByUid_(uid);
+  if (!p) return { ok: false, code: 'not_found' };
+  var temp = '';
+  for (var i = 0; i < 10; i++) temp += CODE_CHARS.charAt(parseInt(Utilities.getUuid().slice(0, 2), 16) % CODE_CHARS.length).toLowerCase();
+  p.salt = Utilities.getUuid(); p.rounds = HASH_ROUNDS; p.hash = hashPw_(temp, p.salt, HASH_ROUNDS); p.at = now_(); p.mustChange = true;
+  saveAccount_(p);
+  dropSessions_(function (x) { return x.uid === uid; });
+  clearFails_(p.lid);
+  activity_(s, 'Master Control: reset the password of ' + p.name, 'all their devices signed out');
+  return { ok: true, password: temp };
+}
+
+function adminRename_(s, uid, raw) {
+  var p = playerByUid_(uid), name = cleanName_(raw);
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  if (!p) return { ok: false, code: 'not_found' };
+  if (!name) return { ok: false, code: 'bad_name' };
+  if (nameTaken_(name, uid)) return { ok: false, code: 'name_taken' };
+  var old = p.name; p.name = name; saveAccount_(p);
+  activity_(s, 'Master Control: renamed ' + old, old + ' → ' + name);
+  return { ok: true };
+}
+
+function listInvites_() {
+  var inv = invites_(), out = [];
+  for (var c in inv) out.push({ code: showCode_(c), max: inv[c].max, used: inv[c].used || 0, until: inv[c].until || 0, note: inv[c].note || '', created: inv[c].created || 0, live: inviteLive_(inv[c]) });
+  out.sort(function (a, b) { return b.created - a.created; });
+  return out;
+}
+
+function createInvite_(s, req) {
+  var inv = invites_(), max = Math.max(1, Math.min(50, Math.floor(Number(req.max) || 1))), days = Math.max(1, Math.min(30, Math.floor(Number(req.days) || 7)));
+  for (var c in inv) if (!inviteLive_(inv[c]) && Object.keys(inv).length >= MAX_INVITES) delete inv[c];     // make room: drop used-up or expired codes
+  if (Object.keys(inv).length >= MAX_INVITES) return { ok: false, code: 'too_many_invites' };
+  var code = '';
+  do { code = ''; for (var i = 0; i < 8; i++) code += CODE_CHARS.charAt(parseInt(Utilities.getUuid().slice(0, 2), 16) % CODE_CHARS.length); } while (inv[code]);
+  var note = String(req.note || '').replace(/[\u0000-\u001f\u007f<>"`]/g, '').trim().slice(0, 40);
+  inv[code] = { max: max, used: 0, until: now_() + days * 86400000, note: note, created: now_() };
+  setJson_('invites', inv);
+  activity_(s, 'Master Control: created an invite code', showCode_(code) + ' · ' + max + (max === 1 ? ' use' : ' uses') + ' · ' + days + ' days' + (note ? ' · ' + note : ''));
+  return { ok: true, invite: { code: showCode_(code), max: max, used: 0, until: inv[code].until, note: note, created: inv[code].created, live: true } };
+}
+
+function revokeInvite_(s, raw) {
+  var inv = invites_(), code = normCode_(raw);
+  if (!inv[code]) return { ok: false, code: 'not_found' };
+  delete inv[code]; setJson_('invites', inv);
+  activity_(s, 'Master Control: removed an invite code', showCode_(code));
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- Multiplayer market (app 0.21.0)
+// One simulated NIFTY for every player, on the real Indian clock (Mon–Fri 09:15–15:30 IST, NSE holidays closed).
+// Each trading day's tape (every 3-second step) is made here by the same engine as the terminal's own market, from a
+// secret seed that never leaves this script. A player only ever receives the steps that have already happened.
+var MP_TAB = '_market';
+var MP_MAX_STEPS = 2500;          // steps in one answer (a device that was away catches up over a few answers)
+
+function mpConf_() {
+  var c = CacheService.getScriptCache(), hit = c.get('mp:conf');
+  if (hit) { try { return JSON.parse(hit).conf; } catch (x) { /* read it again */ } }
+  var conf = getJson_('mp');
+  c.put('mp:conf', JSON.stringify({ conf: conf }), 21600);
+  return conf;
+}
+function mpSetConf_(conf) { setJson_('mp', conf); CacheService.getScriptCache().put('mp:conf', JSON.stringify({ conf: conf }), 21600); }
+/** What players may know about the competition: everything except the seed. */
+function mpPublic_(conf) {
+  if (!conf) return null;
+  return { id: conf.id, name: conf.name || '', start: conf.start, price0: conf.price0, capital: conf.capital, lot: conf.lot, hseed: conf.hseed, on: !!conf.on, created: conf.created };
+}
+function mpClockNow_(conf) { return conf ? MAARG_MP.mpClock(now_(), conf.start) : null; }
+
+function mpTab_() {
+  var ss = ss_(), sh = ss.getSheetByName(MP_TAB);
+  if (!sh) { sh = ss.insertSheet(MP_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'date', 'json'], 3); }
+  return sh;
+}
+/** Day k's tape, or null if it has not been made. */
+function mpTape_(conf, k) {
+  var key = 'mpt:' + conf.id + ':' + k, c = CacheService.getScriptCache(), hit = c.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* read it again */ } }
+  var sh = mpTab_(), paths = pathsOf_(sh), r = paths.indexOf('mp/' + conf.id + '/' + k);
+  if (r < 1) return null;
+  var json = jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
+  c.put(key, json, 21600);
+  return JSON.parse(json);
+}
+function mpMade_(conf) { if (!conf) return 0; var n = 0; while (mpTape_(conf, n)) n++; return n; }
+/** Makes every missing day up to k, in order (each day starts from the previous day's close). */
+function mpEnsure_(conf, k) {
+  if (k < 0) return;
+  var c = CacheService.getScriptCache(), topKey = 'mp:top:' + conf.id, raw = c.get(topKey);
+  if (raw != null && Number(raw) >= k) return;
+  withLock_(function () {
+    var sh = null;
+    for (var d = 0; d <= k; d++) {
+      if (mpTape_(conf, d)) continue;
+      var prev = d === 0 ? conf.price0 : mpTape_(conf, d - 1).close;
+      var t = MAARG_MP.makeDayTape(conf.seed, d, MAARG_MP.dateOfDay(conf.start, d), prev);
+      var json = JSON.stringify(t), path = 'mp/' + conf.id + '/' + d;
+      sh = sh || mpTab_();
+      var paths = pathsOf_(sh), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+      var vals = [path, t.date].concat(parts); while (vals.length < width) vals.push('');
+      writeRow_(sh, paths.length + 1, vals, width);
+      c.put('mpt:' + conf.id + ':' + d, json, 21600);
+    }
+    c.put(topKey, String(k), 21600);
+  });
+}
+/** One-minute candles of a whole (finished) day, kept in the cache. */
+function mpDayBars_(conf, k) {
+  var key = 'mpb:' + conf.id + ':' + k, c = CacheService.getScriptCache(), hit = c.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* make them again */ } }
+  var t = mpTape_(conf, k), bars = MAARG_MP.barsOf(t.open, MAARG_MP.decodeSteps(t.open, t.steps));
+  c.put(key, JSON.stringify(bars), 21600);
+  return bars;
+}
+function mpBoard_(conf) {
+  var c = CacheService.getScriptCache(), hit = c.get('mp:board:' + conf.id);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* count again */ } }
+  var o = owner_(), list = (o ? [o] : []).concat(players_()).filter(function (a) { return !a.disabled; });
+  var board = { players: list.length, top: [] };          // equity comes with trading (0.21.1)
+  c.put('mp:board:' + conf.id, JSON.stringify(board), 60);
+  return board;
+}
+
+function mpInfo_() {
+  var conf = mpConf_();
+  if (!conf) return { ok: true, mp: null, version: MAARG_MP.MP_VERSION };
+  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf), board: mpBoard_(conf), version: MAARG_MP.MP_VERSION };
+}
+
+/** Everything that has happened so far: finished days as candles, and today's finished minutes plus the steps of the
+ *  minute in progress. Nothing after this moment. */
+function mpBars_() {
+  var conf = mpConf_();
+  if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), days: [], today: null };
+  var clock = mpClockNow_(conf), open = clock.status === 'open';
+  mpEnsure_(conf, clock.k);
+  var days = [], lastDone = open ? clock.k - 1 : clock.k;
+  for (var d = 0; d <= lastDone; d++) { var t = mpTape_(conf, d); days.push({ k: d, date: t.date, prev: t.prev, open: t.open, bars: mpDayBars_(conf, d) }); }
+  var today = null;
+  if (open) {
+    var tt = mpTape_(conf, clock.k), st = MAARG_MP.decodeSteps(tt.open, tt.steps), whole = clock.step - clock.step % MAARG_MP.SPC;
+    today = { k: clock.k, date: tt.date, prev: tt.prev, open: tt.open, bars: MAARG_MP.barsOf(tt.open, st, whole), from: whole,
+      steps: MAARG_MP.encodeSteps(tt.open, st, whole, clock.step) };
+  }
+  return { ok: true, mp: mpPublic_(conf), clock: clock, days: days, today: today, board: mpBoard_(conf) };
+}
+
+/** The steps after (day k, step) up to now. A device behind by a day gets the rest of its day first. */
+function mpTick_(k, step) {
+  var conf = mpConf_();
+  if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), steps: '' };
+  var clock = mpClockNow_(conf);
+  var res = { ok: true, clock: clock, board: mpBoard_(conf), k: k, from: step, steps: '' };
+  if (!(k >= 0) || !(step >= 0) || step > MAARG_MP.DAY_STEPS || k !== Math.floor(k) || step !== Math.floor(step)) return res;
+  if (step === MAARG_MP.DAY_STEPS) { k = k + 1; step = 0; res.k = k; res.from = 0; }
+  if (k > clock.k) return res;                                    // that day has not started
+  var upTo = k < clock.k ? MAARG_MP.DAY_STEPS : clock.step;       // never a step after now
+  if (step >= upTo) return res;
+  mpEnsure_(conf, k);
+  var t = mpTape_(conf, k), st = MAARG_MP.decodeSteps(t.open, t.steps), to = Math.min(upTo, step + MP_MAX_STEPS);
+  res.open = t.open; res.date = t.date; res.steps = MAARG_MP.encodeSteps(t.open, st, step, to);
+  return res;
+}
+
+function mpStart_(s, req) {
+  var old = mpConf_();
+  if (old && old.on && !req.replace) return { ok: false, code: 'mp_running' };
+  var start = String(req.start || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return { ok: false, code: 'bad_date' };
+  start = MAARG_MP.tradingOnOrAfter(start);
+  var t = MAARG_MP.istNow(now_());
+  if (start < t.key || (start === t.key && t.sec >= 15.5 * 3600)) return { ok: false, code: 'bad_date' };   // its first session must not be over
+  var price = Math.round(Number(req.price) || 24000);
+  if (price < 1000 || price > 200000) return { ok: false, code: 'bad_price' };
+  var name = String(req.name || '').replace(/[\u0000-\u001f\u007f<>"`]/g, '').trim().slice(0, 40);
+  var rnd = function () { return parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) >>> 0; };
+  var conf = { id: 'c' + Utilities.getUuid().replace(/-/g, '').slice(0, 6), seed: rnd() || 1, hseed: (rnd() % 2000000000) + 1, start: start, price0: price,
+    capital: 500000, lot: 65, on: true, name: name, created: now_() };
+  mpSetConf_(conf);
+  activity_(s, 'Master Control: started the Multiplayer market', (name ? name + ' · ' : '') + 'from ' + start + ' at ' + price);
+  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf) };
+}
+function mpStop_(s) {
+  var conf = mpConf_();
+  if (!conf) return { ok: false, code: 'not_found' };
+  conf.on = false; mpSetConf_(conf);
+  activity_(s, 'Master Control: stopped the Multiplayer market', conf.name || conf.id);
+  return { ok: true, mp: mpPublic_(conf) };
+}
+
+// ---------------------------------------------------------------- activity log (tab "_activity")
+/** One row per event. Best effort: a problem here never stops the request itself. */
+function activity_(who, event, detail) {
+  try {
+    var ss = ss_(), sh = ss.getSheetByName(ACT_TAB);
+    if (!sh) { sh = ss.insertSheet(ACT_TAB, ss.getNumSheets()); sh.appendRow(['time', 'uid', 'user', 'name', 'event', 'detail', 'device']); }
+    var name = who.name;
+    if (name == null) { var a = accountOf_(who); name = a ? a.name || a.id : ''; who.id = who.id || (a && a.id) || ''; }
+    sh.appendRow([now_(), txt_(who.uid), txt_(who.id || ''), txt_(name), txt_(event), txt_(String(detail || '').slice(0, 200)), txt_(who.sid || '')]);
+    var last = sh.getLastRow();
+    if (last > ACT_MAX + 500) sh.deleteRows(2, last - 1 - ACT_MAX);
+  } catch (x) { /* the log is best effort */ }
+}
+/** Text that a spreadsheet keeps as text: never a formula, number or date. */
+function txt_(v) { return "'" + String(v == null ? '' : v); }
+function untxt_(v) { var s = v == null ? '' : String(v); return s.charAt(0) === "'" ? s.slice(1) : s; }
+
+function readActivity_(uid, limit) {
+  var sh = ss_().getSheetByName(ACT_TAB);
+  if (!sh) return [];
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var want = Math.max(1, Math.min(500, limit)), from = Math.max(2, last - (uid ? 2000 : want) + 1);
+  var rows = sh.getRange(from, 1, last - from + 1, 7).getValues(), out = [];
+  for (var i = rows.length - 1; i >= 0 && out.length < want; i--) {
+    var r = rows[i], u = untxt_(r[1]);
+    if (uid && u !== uid) continue;
+    out.push({ t: Number(r[0]) || 0, uid: u, id: untxt_(r[2]), name: untxt_(r[3]), event: untxt_(r[4]), detail: untxt_(r[5]), session: untxt_(r[6]) });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- documents: one tab per user
+// Same layout the terminal has always used: one row per document. A = path, B = saved at, C.. = the document's JSON in pieces.
+// The owner's documents are in the first tab (as before); a player's are in the tab "u_<their id>".
+function tab_(uid, create) {
+  var ss = ss_();
+  if (uid === ADMIN_UID) {
+    var all = ss.getSheets();
+    for (var i = 0; i < all.length; i++) { var n = all[i].getName(); if (n.indexOf('u_') !== 0 && n.charAt(0) !== '_') return all[i]; }
+    return all[0];
+  }
+  var sh = ss.getSheetByName('u_' + uid);
+  if (!sh && create) {
+    sh = ss.insertSheet('u_' + uid, ss.getNumSheets());
+    writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3);
+  }
+  return sh;
+}
+
+function readRows_(sh) {
+  var last = sh.getLastRow();
+  if (last < 1) return [];
+  return sh.getRange(1, 1, last, Math.max(3, sh.getLastColumn())).getValues();
+}
+/** Column A only: the path of every row (cheap; a save no longer reads every document). */
+function pathsOf_(sh) {
+  var last = sh.getLastRow();
+  if (last < 1) return [];
+  return sh.getRange(1, 1, last, 1).getValues().map(function (r) { return typeof r[0] === 'string' ? r[0] : String(r[0] == null ? '' : r[0]); });
+}
+function jsonOfRow_(row) { return row.slice(2).map(function (v) { return v == null ? '' : String(v); }).join(''); }
+
+function loadDocs_(uid) {
+  var sh = tab_(uid, false), docs = [], live = CacheService.getScriptCache().get('live:' + uid);
+  if (sh) {
+    var rows = readRows_(sh);
+    for (var i = 1; i < rows.length; i++) {
+      var p = rows[i][0];
+      if (typeof p !== 'string' || !p || p.charAt(0) === '_' || (p === LIVE_PATH && live)) continue;
+      var json = jsonOfRow_(rows[i]);
+      if (json) docs.push({ path: p, json: json });
+    }
+  }
+  if (live) docs.push({ path: LIVE_PATH, json: live });
+  return docs;
+}
+
+/** Splits JSON into pieces that never start with a character a spreadsheet could read as a formula or number. */
+function pieces_(json) {
+  var out = [], i = 0;
+  while (i < json.length) {
+    var end = Math.min(i + CHUNK, json.length);
+    while (end < json.length && end > i + 1 && !/[{}\[\]",:A-Za-z]/.test(json.charAt(end))) end--;
+    out.push(json.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+/** Which device runs this user's market (the lock document), from the cache or the sheet. */
+function lockOf_(uid, sh, paths) {
+  var c = CacheService.getScriptCache(), hit = c.get('lock:' + uid);
+  if (hit) { try { return JSON.parse(hit).lock; } catch (x) { /* read it again */ } }
+  var lock = null, i = paths.indexOf(LOCK_PATH);
+  if (i > 0) { try { lock = JSON.parse(jsonOfRow_(sh.getRange(i + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0])).data; } catch (x) { lock = null; } }
+  c.put('lock:' + uid, JSON.stringify({ lock: lock }), 21600);
+  return lock;
+}
+
+function putDocs_(uid, docs, device) {
+  var sh = tab_(uid, true), paths = pathsOf_(sh), lock = null, lockRead = false, cache = CacheService.getScriptCache();
+  if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; }
+  for (var d = 0; d < docs.length; d++) {
+    var doc = docs[d], path = String(doc && doc.path || '');
+    if (!path || path.charAt(0) === '_' || typeof doc.json !== 'string') return { ok: false, code: 'bad_request' };
+    // Only the device that runs the market may change the market.
+    if (path.indexOf('sim/') === 0) {
+      if (!lockRead) { lock = lockOf_(uid, sh, paths); lockRead = true; }
+      if (lock && lock.deviceId !== device && now_() - Date.parse(lock.at) < LOCK_STALE_MS) return { ok: false, code: 'not_holder', lock: lock };
+    }
+    if (path === LIVE_PATH && doc.json.length < 90000) {          // every 2 s while playing: the cache, not the sheet
+      cache.put('live:' + uid, doc.json, LOG_TTL);
+      logChange_(uid, path, false);
+      continue;
+    }
+    var parts = pieces_(doc.json);
+    if (parts.length > MAX_COLS - 2) return { ok: false, code: 'too_large', path: path };
+    var r = paths.indexOf(path);
+    if (r < 1) { r = paths.indexOf('', 1); if (r < 1) r = paths.length; }       // a free row (left by a removed document) or a new one
+    if (uid !== ADMIN_UID && r >= MAX_PLAYER_ROWS) return { ok: false, code: 'too_many_docs' };
+    var width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+    var vals = [path, String(doc.savedAt || '')].concat(parts);
+    while (vals.length < width) vals.push('');
+    writeRow_(sh, r + 1, vals, width);
+    paths[r] = path;
+    if (path === LOCK_PATH) { try { lock = JSON.parse(doc.json).data; lockRead = true; cache.put('lock:' + uid, JSON.stringify({ lock: lock }), 21600); } catch (x) { cache.remove('lock:' + uid); } }
+    logChange_(uid, path, false);
+  }
+  return { ok: true };
+}
+
+function removeDoc_(uid, path) {
+  var sh = tab_(uid, false), cache = CacheService.getScriptCache();
+  if (path === LIVE_PATH) cache.remove('live:' + uid);
+  if (path === LOCK_PATH) cache.remove('lock:' + uid);
+  if (sh) {
+    var paths = pathsOf_(sh), width = Math.max(3, sh.getLastColumn());
+    for (var i = 1; i < paths.length; i++) if (paths[i] === path) {
+      var blank = []; while (blank.length < width) blank.push('');
+      writeRow_(sh, i + 1, blank, width);
+    }
+  }
+  logChange_(uid, path, true);
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- live sync: one short change list per user
+function logKey_(uid) { return uid === ADMIN_UID ? 'changes' : 'changes:' + uid; }
+function readLog_(uid) {
+  var raw = CacheService.getScriptCache().get(logKey_(uid));
+  try { var log = raw ? JSON.parse(raw) : null; if (log && log.items) return log; } catch (x) { /* start again */ }
+  return null;
+}
+function writeLog_(uid, log) { CacheService.getScriptCache().put(logKey_(uid), JSON.stringify(log), LOG_TTL); }
+/** Called inside the write lock after every write or removal. */
+function logChange_(uid, path, removed) {
+  var log = readLog_(uid) || { start: now_(), items: [] };
+  log.items.push({ p: path, t: now_(), r: removed ? 1 : 0 });
+  while (log.items.length > LOG_MAX) log.start = log.items.shift().t;
+  writeLog_(uid, log);
+}
+/** What changed after `since` (ms), with the new documents. since < 0: only the server time (a device starting to listen).
+ *  reset: the list does not reach back that far (the cache was emptied): load everything again. */
+function changes_(uid, since, seen) {
+  var t = now_(), log = readLog_(uid);
+  if (!log) { log = { start: t, items: [] }; writeLog_(uid, log); }      // a device starts listening: the list starts now
+  if (!(since >= 0)) return { ok: true, now: t, items: [] };
+  // 'since' is a little earlier than what the device has really seen ('seen', its last answer), as a safety margin.
+  // Only when even 'seen' is older than the list (the list was emptied or never reached back that far) can the
+  // device have missed something: then it reloads everything (Darbaan 2.1; before, the margin alone caused resets).
+  var known = seen != null && seen >= 0 ? seen : since;
+  if (known < log.start) return { ok: true, now: t, items: [], reset: true };
+  var last = {}, order = [];
+  for (var i = 0; i < log.items.length; i++) { var e = log.items[i]; if (e.t > since) { if (!(e.p in last)) order.push(e.p); last[e.p] = e; } }
+  if (!order.length) return { ok: true, now: t, items: [] };
+  var json = {}, need = order.filter(function (p) { return p !== LIVE_PATH && !last[p].r; });
+  if (last[LIVE_PATH] && !last[LIVE_PATH].r) { var lv = CacheService.getScriptCache().get('live:' + uid); if (lv) json[LIVE_PATH] = lv; }
+  if (need.length) {
+    var sh = tab_(uid, false);
+    if (sh) {
+      var paths = pathsOf_(sh), width = Math.max(3, sh.getLastColumn());
+      need.forEach(function (p) { var r = paths.indexOf(p); if (r > 0) json[p] = jsonOfRow_(sh.getRange(r + 1, 1, 1, width).getValues()[0]); });
+    }
+  }
+  var items = order.filter(function (p) { return !(p === LIVE_PATH && !last[p].r && !json[p]); })      // a live copy the cache lost: the next one comes in 2 s
+    .map(function (p) { return json[p] ? { path: p, t: last[p].t, json: json[p] } : { path: p, t: last[p].t, removed: true }; });
+  return { ok: true, now: t, items: items };
+}
+
+function writeRow_(sh, row, vals, width) {
+  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), Math.max(50, row - sh.getMaxRows()));
+  if (width > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), width - sh.getMaxColumns());
+  var range = sh.getRange(row, 1, 1, width);
+  range.setNumberFormat('@');          // plain text: no dates, numbers or formulas are guessed
+  range.setValues([vals]);
+}
+
+// ---------------------------------------------------------------- helpers
+var SS_ = null;                   // the spreadsheet, opened once per request
+function ss_() { return SS_ || (SS_ = SpreadsheetApp.openById(SHEET_ID)); }
+function props_() { return PropertiesService.getScriptProperties(); }
+function getJson_(k) { var v = props_().getProperty(k); return v ? JSON.parse(v) : null; }
+function setJson_(k, v) { props_().setProperty(k, JSON.stringify(v)); }
+function cacheJson_(k) { var v = CacheService.getScriptCache().get(k); try { return v ? JSON.parse(v) : null; } catch (x) { return null; } }
+function now_() { return Date.now(); }
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function withLock_(fn) {
+  var l = LockService.getScriptLock();
+  l.waitLock(20000);
+  try { return fn(); } finally { l.releaseLock(); }
+}

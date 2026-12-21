@@ -7,16 +7,19 @@ interface Props {
   bell?: React.ReactNode;
   /** Master Control (0.20.0): shown to the organizer only. */
   control?: React.ReactNode;
+  /** Market mode (0.21.0): the private simulator or the shared Multiplayer market. */
+  mode?: 'sim' | 'multi'; multiOn?: boolean; onMode?: (m: 'sim' | 'multi') => void;
   workspace: 'trade' | 'journal'; onWorkspace: (w: 'trade' | 'journal') => void;
 }
 
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace }: Props) {
+export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode }: Props) {
+  const multi = mode === 'multi';
   return (
     <header className="topbar">
-      <div className="ribbon sim" />
+      <div className={'ribbon ' + (multi ? 'multi' : 'sim')} />
       <div className="row">
         <div className="brand" title="MAARG: Khoji ko maarg mil jayega. (The seeker will find the path.)"><span className="logo" aria-hidden="true">M</span><span className="brand-name">MAARG</span><span className="brand-tag">Khoji ko maarg mil jayega.</span></div>
         <nav aria-label="Workspaces" className="tabs">
@@ -26,11 +29,12 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
           ))}
         </nav>
         <div className="tick mono" aria-live="off">
-          <span className="muted tick-name">NIFTY SIM</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span>
+          <span className="muted tick-name">{multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span>
         </div>
-        <div className="mode" role="group" aria-label="Market mode">
+        <div className={'mode' + (multiOn || multi ? ' has-multi' : '')} role="group" aria-label="Market mode">
           <button disabled title="Live trading arrives with the Zerodha Kite integration">REAL</button>
-          <button className="on" aria-pressed="true">SIM</button>
+          <button className={multi ? '' : 'on'} aria-pressed={!multi} onClick={() => onMode?.('sim')} title="Your own simulated market">SIM</button>
+          {(multiOn || multi) && <button className={multi ? 'on multi' : ''} aria-pressed={multi} onClick={() => onMode?.('multi')} title="The shared Multiplayer market: the same simulated NIFTY for every player, on the real clock">MULTI</button>}
         </div>
         <span className="chip paper" title="Paper trading balance (simulated money)"><span className="muted">Paper</span> <b className="mono">{inr(paperBalance)}</b></span>
         <span className={'chip small save ' + (saveOk ? '' : 'warn')} title={saveText}>

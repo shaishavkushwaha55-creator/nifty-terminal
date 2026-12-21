@@ -498,7 +498,8 @@ tr.atm { background: var(--iris-soft); }
 .chart-tools .sim-ctl select { padding: 0 3px; }
 @media (max-width: 640px) {
   .topbar .row { gap: 6px; padding: 6px 8px; }
-  .topbar .brand-name, .topbar .mode, .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name { display: none; }
+  .topbar .brand-name, .topbar .mode:not(.has-multi), .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name { display: none; }
+  .topbar .mode button:disabled { display: none; }   /* phones: SIM / MULTI only when Multiplayer is on (0.21.0) */
   .topbar .tabs button { padding: 0 8px; }
   .chart-card { height: clamp(440px, 74svh, 680px); }
   .banner { margin: 6px 6px 0; padding: 6px 6px 6px 10px; font-size: 12px; gap: 8px; }
@@ -593,3 +594,19 @@ tr.atm { background: var(--iris-soft); }
   .mc-log li { grid-template-columns: 1fr; }
   .mc-log li > span:last-child:nth-child(4) { grid-column: 1; }
 }
+
+/* Multiplayer (0.21.0) */
+.ribbon.multi { background: linear-gradient(90deg, var(--real), var(--iris)); }
+.mode button.on.multi { background: var(--real); color: #1b1300; }
+.run-state.multi.live { color: var(--real); border-color: var(--real); }
+.run-state.multi.live i { background: var(--real); }
+.mp-strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 8px 10px 0; padding: 7px 12px; border-radius: 10px; border: 1px solid rgba(255,176,32,0.35); background: rgba(255,176,32,0.07); font-size: 12.5px; }
+.mp-tag { font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; color: var(--real); }
+.mp-name { font-size: 13px; }
+.mp-top { display: inline-flex; gap: 14px; flex-wrap: wrap; flex: 1 1 260px; }
+.mp-rank { display: inline-flex; align-items: center; gap: 5px; }
+.medal { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10.5px; color: #1b1300; background: var(--line2); }
+.medal.m1 { background: #f2c94c; } .medal.m2 { background: #c9d1d9; } .medal.m3 { background: #d39b6a; }
+.mp-players { margin-left: auto; }
+@media (max-width: 640px) { .mp-rules { display: none; } .mp-strip { gap: 8px; } }
+.pill.sim.multi { background: rgba(255,176,32,0.16); color: var(--real); }

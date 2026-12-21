@@ -20,7 +20,13 @@ export interface Quote { mid: number; ltp: number; bid: number; ask: number; iv?
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Trading minutes that one night (or weekend) before expiry counts as: 0.18 of a 375-minute day (0.19.1). */
 export const NIGHT_MIN = 67;
-export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: number; endPrice?: number; lot?: number; history?: 'v2' | 'realistic' }) {
+export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: number; endPrice?: number; lot?: number; history?: 'v2' | 'realistic';
+  /** Multiplayer (0.21.0): the live market comes from the gatekeeper's tape (a TapeEngine) instead of the bots. */
+  engine?: SimState;
+  /** The last history day (default 27 Nov 2026); Multiplayer: the trading day before the competition starts. */
+  histEnd?: Date;
+  /** Multiplayer: orders are filled by the gatekeeper, never here. */
+  remoteFills?: boolean }) {
   opt = opt || {};
   let rs = (seed >>> 0) || 1;
   const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -35,7 +41,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
 
   // ---------- calendar ----------
   const days: Date[] = [];
-  { const back: Date[] = []; const d = new Date(2026, 10, 27); while (back.length < HD + HI) { if (isTD(d)) back.push(new Date(d)); d.setDate(d.getDate() - 1); } back.reverse(); days.push(...back); }
+  { const back: Date[] = []; const d = opt.histEnd ? new Date(opt.histEnd) : new Date(2026, 10, 27); while (back.length < HD + HI) { if (isTD(d)) back.push(new Date(d)); d.setDate(d.getDate() - 1); } back.reverse(); days.push(...back); }
   const INTRA0 = HD, LIVE0 = HD + HI;
   function ensureDay(i: number) { while (days.length <= i) { const n = new Date(days[days.length - 1]); do { n.setDate(n.getDate() + 1); } while (!isTD(n)); days.push(n); } }
   ensureDay(LIVE0 + 120);
@@ -77,10 +83,10 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const FIRST_INTRA_G = INTRA0 * DAY;
 
   // ---------- live engine ----------
-  const eng: SimState = makeSim(seed * 7 + 3, { start: M[M.length - 1].c });
+  const eng: SimState = opt.engine ?? makeSim(seed * 7 + 3, { start: M[M.length - 1].c });
   let engN = 0;
   function sync() { while (engN < eng.candles.length) { const c: Candle = eng.candles[engN]; c.d = LIVE0 + c.day; c.g = c.d * DAY + c.m; M.push(c); engN++; } }
-  for (let i = 0; i < 30 * eng.SPC; i++) eng.fn.step();
+  if (!opt.engine) for (let i = 0; i < 30 * eng.SPC; i++) eng.fn.step();
   sync();
   const S: { cursor: number; gen: number } = { cursor: M[M.length - 1].g, gen: 0 };
   const frontierG = () => M[M.length - 1].g as number;
@@ -299,6 +305,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
   function check(inStep = false) {
+    if (opt!.remoteFills) return;
     const sp = spot(), hi = inStep ? Math.max(sp, eng.hiStep) : sp, lo = inStep ? Math.min(sp, eng.loStep) : sp;
     for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && T(p.inst.exp) <= 0) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
     for (const o of A.orders.slice()) {

@@ -29,9 +29,11 @@ interface Props {
   /** A ticket filled from a patch ("Trade this patch"). */
   ticket: TicketPreset | null;
   risk: RiskPrefs;
+  /** Multiplayer (0.21.0): the shared market; no Market Lab, and trading waits for the gatekeeper (0.21.1). */
+  multi?: { name: string; players: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi }: Props) {
   const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   const [expIdx, setExpIdx] = useState(0);
@@ -49,7 +51,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         <button role="tab" aria-selected={tab === 'trade'} className={tab === 'trade' ? 'on' : ''} onClick={() => setTab('trade')}>Trade</button>
         <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')} aria-label="Option Chain" title="Option Chain">Chain</button>
         <button role="tab" aria-selected={tab === 'objects'} className={tab === 'objects' ? 'on' : ''} onClick={() => setTab('objects')}>Objects</button>
-        <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>
+        {!multi && <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>}
         <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>
       </div>
       {tab === 'chain' && (
@@ -81,10 +83,24 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
         </section>
       )}
-      {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk} />}
+      {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
+        lockedText={multi ? 'Multiplayer trading opens with the next update (0.21.1): your orders go to the gatekeeper, which fills them at its price, so everyone trades the same market fairly. Until then you can watch, chart and plan here.' : undefined} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
-      {tab === 'lab' && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
-      {tab === 'sim' && (
+      {tab === 'lab' && !multi && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
+      {tab === 'sim' && multi && (
+        <section className="card" aria-label="Multiplayer status">
+          <div className="head"><h2>Multiplayer</h2><span className="pill sim">SIMULATED</span></div>
+          <dl className="kv">
+            <dt>Competition</dt><dd>{multi.name || 'Multiplayer market'}</dd>
+            <dt>Market time</dt><dd className="mono">{tick.date} · <SimClock src={src} /></dd>
+            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · Mon–Fri 09:15 to 15:30 IST (NSE holidays closed)</dd>
+            <dt>NIFTY MULTI</dt><dd className="mono">{f2(tick.spot)}</dd>
+            <dt>Players</dt><dd className="mono">{multi.players}</dd>
+          </dl>
+          <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Not real NIFTY data.</p>
+        </section>
+      )}
+      {tab === 'sim' && !multi && (
         <section className="card" aria-label="Simulation status">
           <div className="head"><h2>Simulation</h2><span className="pill sim">SIMULATED</span></div>
           <dl className="kv">

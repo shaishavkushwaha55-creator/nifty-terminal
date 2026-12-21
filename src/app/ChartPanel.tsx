@@ -4,7 +4,7 @@ import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
-import { RunState } from './SimClock';
+import { RunState, SimClock } from './SimClock';
 import { Splitter } from './Splitter';
 import { DrawingSettings, type SettingsTab } from './DrawingSettings';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
@@ -19,6 +19,8 @@ import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPane
 interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
+  /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
+  multi?: { state: 'live' | 'closed' | 'wait'; text: string } | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
   onPlay: () => void; onSpeed: (s: number) => void; onStep: () => void;
   onContext: (info: { x: number; y: number; price: number | null }) => void;
@@ -228,6 +230,14 @@ export function ChartPanel(p: Props) {
         <OverlaysMenu chart={p.chart} onChart={p.onChart} />
         </div>
         <div className="ct-sim">
+        {p.multi ? (
+          <div className="sim-ctl" role="group" aria-label="Multiplayer market">
+            <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + ' multi'} role="status" aria-label={'Multiplayer ' + p.multi.text}>
+              <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} /></> : p.multi.text}
+            </span>
+            {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
+          </div>
+        ) : (
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
           <button className={'btn ' + (p.playing ? '' : 'primary')} onClick={p.onPlay} aria-label={p.playing ? 'Pause the simulation' : 'Play the simulation'}>
@@ -238,7 +248,7 @@ export function ChartPanel(p: Props) {
           </select>
           {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)">+1 min</button>}
           {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
-        </div>
+        </div>)}
         <div className="view-ctl" role="group" aria-label="Layout">
           <LayoutMenu layout={layout} onLayout={l => { p.onChart({ layout: l }); if (l === 'one') setActive(0); }} />
           {p.dockOpen !== null && !p.fullscreen && (
@@ -311,7 +321,10 @@ export function ChartPanel(p: Props) {
           : 'label' in textReq
             ? <TextDialog title="Text on the drawing" label="Text" allowEmpty initial={p.ds.items[textReq.label]?.text ?? ''} onSave={saveText} onCancel={() => setTextReq(null)} />
             : <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />)}
-        {p.session.market === 'closed' && (
+        {p.session.market === 'closed' && p.multi && (
+          <div className="closed-chip" role="status"><b>Market closed</b><span className="muted">{p.multi.text.replace('CLOSED · ', '')}</span></div>
+        )}
+        {p.session.market === 'closed' && !p.multi && (
           <div className="closed-chip" role="status">
             <b>Market closed</b>
             <span className="muted">{p.session.nextOpen ? 'Next session ' + p.session.nextOpen : 'Next session 09:15'}

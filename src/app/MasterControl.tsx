@@ -2,11 +2,14 @@
 // Only the owner's device pass can use these requests; the gatekeeper refuses everyone else (and the button is not shown).
 import { useEffect, useRef, useState } from 'react';
 import type { Account } from './App';
+import type { MpPublic } from '../core/mp/MultiFeed';
+import type { MpClock } from '../core/mp/tape';
+import { inr } from './format';
 
 interface User { uid: string; id: string; name: string; role: 'admin' | 'player'; created: number; disabled: boolean; devices: number; lastSeen: number; mustChange: boolean }
 interface Act { t: number; uid: string; id: string; name: string; event: string; detail: string; session: string }
 interface Invite { code: string; max: number; used: number; until: number; note: string; created: number; live: boolean }
-type Tab = 'players' | 'activity' | 'invites';
+type Tab = 'players' | 'activity' | 'invites' | 'multi';
 type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 
 const when = (ms: number) => (ms ? new Date(ms).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–');
@@ -24,6 +27,8 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
   const [renaming, setRenaming] = useState<{ uid: string; name: string } | null>(null);
   const [made, setMade] = useState<Invite | null>(null);
   const [uses, setUses] = useState('1'), [days, setDays] = useState('7'), [note, setNote] = useState('');
+  const [mp, setMp] = useState<{ mp: MpPublic | null; clock: MpClock | null; made: number } | null>(null);
+  const [mpName, setMpName] = useState(''), [mpStart, setMpStart] = useState(''), [mpPrice, setMpPrice] = useState('24000');
   const dlg = useRef<HTMLDivElement>(null);
   const gate = account.gate;
 
@@ -31,8 +36,17 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
   const loadUsers = () => gate.call<{ users: User[] }>('adminUsers').then(r => setUsers(r.users)).catch(fail);
   const loadActs = (uid = who) => gate.call<{ items: Act[] }>('adminActivity', { uid: uid || undefined, limit: 200 }).then(r => setActs(r.items)).catch(fail);
   const loadInvites = () => gate.call<{ invites: Invite[] }>('adminInvites').then(r => setInvites(r.invites)).catch(fail);
+  const loadMp = () => gate.call<{ mp: MpPublic | null; clock: MpClock | null; made: number }>('adminMp').then(r => {
+    setMp(r);
+    if (!mpStart) { const t = new Date(); setMpStart(new Date(t.getTime() - t.getTimezoneOffset() * 60_000 + (t.getHours() * 60 + t.getMinutes() >= 555 ? 86_400_000 : 0)).toISOString().slice(0, 10)); }
+  }).catch(e => { if ((e as { code?: string }).code === 'bad_request') setMsg('Multiplayer needs the new gatekeeper (server/Code.gs, Darbaan 3 with Multiplayer).'); else fail(e); });
+  const startMp = async (replace: boolean) => {
+    setMsg(null);
+    try { await gate.call('adminMpStart', { name: mpName, start: mpStart, price: Number(mpPrice.replace(/[,\s]/g, '')) || 24000, replace }); setMsg('The Multiplayer market is set. Players switch to MULTI in the top bar.'); await loadMp(); }
+    catch (e) { fail(e); }
+  };
   useEffect(() => { void loadUsers(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (tab === 'activity') void loadActs(); if (tab === 'invites' && !invites) void loadInvites(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (tab === 'activity') void loadActs(); if (tab === 'invites' && !invites) void loadInvites(); if (tab === 'multi') void loadMp(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
 
   const act = async (op: string, body: Record<string, unknown>, done: string) => {
@@ -51,7 +65,7 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
           <button className="icon-btn" onClick={onClose} aria-label="Close Master Control">×</button></div>
         <div className="dialog-body">
           <nav className="side-tabs" role="tablist" aria-label="Master Control sections">
-            {([['players', 'Players'], ['activity', 'Activity'], ['invites', 'Invite codes']] as [Tab, string][]).map(([id, label]) =>
+            {([['players', 'Players'], ['activity', 'Activity'], ['invites', 'Invite codes'], ['multi', 'Multiplayer']] as [Tab, string][]).map(([id, label]) =>
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setTab(id); setMsg(null); setAsk(null); }}>{label}</button>)}
           </nav>
           <div className="tab-body">
@@ -156,6 +170,29 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
                   </table>
                 </div>)}
               <p className="note">Sign-up needs an open code. 5 wrong codes lock sign-up for 15 minutes. Up to 100 players.</p>
+            </>)}
+            {tab === 'multi' && (<>
+              <h3>Multiplayer market</h3>
+              {!mp ? <p className="note">Loading…</p> : mp.mp ? (
+                <dl className="kv mc-kv">
+                  <dt>Competition</dt><dd>{mp.mp.name || '(no name)'} <span className={'tag ' + (mp.mp.on ? 'up' : '')}>{mp.mp.on ? 'Running' : 'Stopped'}</span></dd>
+                  <dt>First day</dt><dd className="mono">{mp.mp.start}</dd>
+                  <dt>Start price</dt><dd className="mono">{mp.mp.price0.toLocaleString('en-IN')}</dd>
+                  <dt>Capital each</dt><dd className="mono">{inr(mp.mp.capital)}</dd>
+                  <dt>Market now</dt><dd>{mp.clock ? ({ not_started: 'Not started yet', pre: 'Before 09:15', open: 'Open', closed: 'Closed for today', holiday: 'Closed (holiday or weekend)' }[mp.clock.status]) : '–'}{mp.clock?.next ? ` · next session ${mp.clock.next}` : ''}</dd>
+                  <dt>Days made</dt><dd className="mono">{mp.made}</dd>
+                </dl>) : <p className="note">No Multiplayer market yet.</p>}
+              {mp?.mp?.on && <div className="row-gap"><button className="btn danger" onClick={() => setAsk({ text: 'Stop the Multiplayer market? Players can no longer open it. A new one can be started later.', yes: 'Yes, stop', run: async () => { try { await gate.call('adminMpStop'); setMsg('Stopped.'); await loadMp(); } catch (e) { fail(e); } } })}>Stop</button></div>}
+              <h3>{mp?.mp?.on ? 'Start a new one instead' : 'Start'}</h3>
+              <div className="row-gap tight mc-new">
+                <label className="field">Name<input value={mpName} maxLength={40} onChange={e => setMpName(e.target.value)} placeholder="e.g. December Cup" /></label>
+                <label className="field narrow">First day<input type="date" value={mpStart} onChange={e => setMpStart(e.target.value)} /></label>
+                <label className="field narrow">Start price<input inputMode="numeric" value={mpPrice} onChange={e => setMpPrice(e.target.value)} /></label>
+                <button className="btn primary" onClick={() => mp?.mp?.on
+                  ? setAsk({ text: 'Replace the running market? Its days stay in the spreadsheet, but players move to the new market.', yes: 'Yes, start the new one', run: () => startMp(true) })
+                  : void startMp(false)}>Start</button>
+              </div>
+              <p className="note">Real Indian clock: Mon–Fri 09:15–15:30 IST, closed on NSE holidays, at real speed. Every player gets {inr(500000)} and the same market; the gatekeeper makes each day from a secret number and sends only what has already happened, so nobody (you included) sees a price before it comes. If the first day is today, the market opens at 09:15 (or at once, when it is already later).</p>
             </>)}
             <p className="note" role="status" aria-live="polite">{msg}</p>
           </div>

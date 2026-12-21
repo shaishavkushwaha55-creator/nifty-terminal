@@ -7,6 +7,10 @@ import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteSto
 import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
 import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
 import { MasterControl } from './MasterControl';
+import { TapeEngine } from '../core/mp/TapeEngine';
+import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
+import { tradingBefore } from '../core/mp/tape';
+import { MpBoardStrip } from './MpBoard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
@@ -42,7 +46,27 @@ function useMediaQuery(q: string) {
 const typingIn = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 import { clockTime, f2, speedLabel } from './format';
 
-interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null }
+interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null;
+  /** Multiplayer (0.21.0): the shared market from the gatekeeper; null in the private Sim market. */
+  multi?: MultiFeed | null }
+/** Which market this device shows: the private simulator or the shared Multiplayer market (remembered per device). */
+export type MarketMode = 'sim' | 'multi';
+const MODE_KEY = 'maarg-mode';
+const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
+
+/** Multiplayer: the same settings and drawings store, the shared market from the gatekeeper, nothing saved as a world. */
+async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic): Promise<Boot> {
+  const store = new SyncStore(new MemoryStore(), remote);
+  const s = await loadDoc(store, SETTINGS, PATHS.settings);
+  const eng = new TapeEngine(mp.price0);
+  const [y, m, d] = tradingBefore(mp.start).split('-').map(Number);
+  const src = new SimSource(mp.hseed, undefined, { engine: eng, histEnd: new Date(y, m - 1, d), endPrice: mp.price0 });
+  src.setCapital(mp.capital);
+  const feed = new MultiFeed(gate, eng, src, mp);
+  await feed.load();
+  const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: mp.hseed, createdAt: 'mp-' + mp.created, steps: 0, actions: [] };
+  return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed };
+}
 /** Website version: who is signed in on this device. */
 export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void;
   /** Who is signed in (0.20.0): display name, role (the owner is 'admin'), the gatekeeper's version. */
@@ -91,6 +115,9 @@ function SiteApp() {
   const account = useMemo<Account | null>(() => (acct && profile ? { ...acct, profile, setProfile } : null), [acct, profile]);
   const [err, setErr] = useState<string | null>(null);
   const [run, setRun] = useState(0);
+  const [mode, setModeState] = useState<MarketMode>(readMode);
+  const [mpInfo, setMpInfo] = useState<MpPublic | null>(null);          // a Multiplayer market is running (gatekeeper 3 with 0.21)
+  const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } setModeState(m); };
   const label = useMemo(deviceLabel, []);
   useEffect(() => {
     if (!login) return;
@@ -103,21 +130,30 @@ function SiteApp() {
       let prof: Profile;
       try { prof = await whoAmI(gate, login.id); }
       catch (e) { if ((e as { code?: string }).code === 'signed_out') throw e; prof = { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; }
-      const res = await boot(remote, null, new MemoryStore());
-      if (live) { setAcct({ id: login.id, gate, signOut }); setProfile(prof); setB(res); }
+      let mp: MpPublic | null = null;
+      if (prof.version >= 3) { try { const r = await gate.call<{ mp: MpPublic | null }>('mpInfo'); mp = r.mp && r.mp.on ? r.mp : null; } catch { mp = null; } }
+      const res = mode === 'multi' && mp ? await bootMulti(remote, gate, mp) : await boot(remote, null, new MemoryStore());
+      if (live) { setAcct({ id: login.id, gate, signOut }); setProfile(prof); setMpInfo(mp); setB(res); }
     })().catch(e => {
       if (!live) return;
       if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
       else setErr((e as Error).message || String(e));
     });
     return () => { live = false; };
-  }, [login, run]);
+  }, [login, run, mode]);
+  // a Multiplayer market started (or stopped) by the organizer shows up within a minute, without reloading
+  useEffect(() => {
+    if (!account || account.profile.version < 3) return;
+    const t = setInterval(() => { account.gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => setMpInfo(r.mp && r.mp.on ? r.mp : null)).catch(() => undefined); }, 60_000);
+    return () => clearInterval(t);
+  }, [account]);
   if (!login) return <Login link={gatewayLink()} message={msg} label={label} onDone={l => { saveLogin(l); setMsg(null); setLogin(l); }} />;
   if (err) return (
     <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
       <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
-  if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">Opening your market from Google Drive…</p></div>;
-  return <Terminal key={run} boot={b} account={account} restart={() => setRun(r => r + 1)} />;
+  if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market from Google Drive…'}</p></div>;
+  return <Terminal key={run + ':' + (b.multi ? 'multi' : 'sim')} boot={b} account={account} restart={() => setRun(r => r + 1)}
+    mode={b.multi ? 'multi' : 'sim'} multiOn={!!mpInfo} onMode={m => { if (m !== (b.multi ? 'multi' : 'sim')) { setB(null); setMode(m); } }} />;
 }
 
 /** Inside Claude: Google Drive through the Sheets connector, with a copy in this browser. */
@@ -163,8 +199,10 @@ function deviceLabel(): string {
   return `${os} · ${br}`;
 }
 
-function Terminal({ boot, account, restart }: { boot: Boot; account: Account | null; restart: () => void }) {
+function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMode }: { boot: Boot; account: Account | null; restart: () => void;
+  mode?: MarketMode; multiOn?: boolean; onMode?: (m: MarketMode) => void }) {
   const { store } = boot;
+  const multi = boot.multi ?? null;                            // Multiplayer: the gatekeeper runs the market, never this device
   const sync = store instanceof SyncStore ? store : null;
   const [syncState, setSyncState] = useState<SyncState>(sync ? { kind: 'ok', at: null } : { kind: 'off' });
   const [holding, setHolding] = useState(!sync);              // this device runs the market (always true without Drive)
@@ -235,7 +273,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   // the market runs from the moment the terminal opens, at real-time speed, until the user pauses it
   useEffect(() => {
     src.breakMs = settings.sim.breakSec * 1000;
-    if (!holding) return;                                       // another device runs this market
+    if (!holding || multi) return;                              // another device runs this market (or the gatekeeper does)
     src.play(1); setSpeedState(1); setPlaying(true);
     return () => src.pause();
   }, [src, holding]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -253,7 +291,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     sync.onSignedOut = () => account?.signOut('This device was signed out. Please sign in again.');
   }, [sync, src, account]);
   useEffect(() => {
-    if (!sync) return;
+    if (!sync || multi) return;                                 // Multiplayer never takes the private market's lock
     (async () => {
       const lock = await sync.readLock(false);
       if (lock && lock.deviceId !== myId && Date.now() - Date.parse(lock.at) < LOCK_STALE_MS) { setOther(lock); setHolding(false); }
@@ -284,6 +322,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
         else applyRemoteDrawing(id, env ? env.data as Drawing : null);
       } else if (path === presetsPath && env) applyRemotePresets((env.data as { presets: Preset[] }).presets || []);
+      else if (multi) continue;                                  // the private market's lock, world and live position do not concern this screen
       else if (path === LOCK_PATH && env) {
         const lock = env.data as Lock;
         if (holdingRef.current && lock.deviceId !== myId && lock.at > claimedAt.current) { src.pause(); setPlaying(false); setHolding(false); setOther(lock); }
@@ -311,6 +350,14 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     live.start();
     return () => live.stop();
   }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [mpKey, setMpKey] = useState(0);                         // Multiplayer: the clock or the board changed
+  useEffect(() => {
+    if (!multi) return;
+    multi.onUpdate = () => setMpKey(k => k + 1);
+    multi.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
+    multi.start();
+    return () => multi.stop();
+  }, [multi]);
   // the device that runs the market: where it is, every 2 s while playing, and at once on pause or a step
   const writeLive = useCallback(async () => {
     if (!sync || !live || !holdingRef.current || live.status === 'unsupported') return;
@@ -497,7 +544,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     { label: 'Chart settings…', onClick: openSettings }
   ] : [];
 
-  const session = src.session();
+  const mpLabel = multi ? multi.label() : null;            // Multiplayer: the gatekeeper's clock says open or closed
+  void mpKey;
+  const session = multi ? { market: (multi.clock?.status === 'open' ? 'open' : 'closed') as 'open' | 'closed', nextOpen: null, reopensInMs: null } : src.session();
   const prev = src.mk.prevClose(), change = (tick.spot - prev) / prev * 100;
   const balance = src.getBalance().available;
   const saveText = sync
@@ -513,7 +562,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl(true)} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
-        </button> : undefined} />
+        </button> : undefined}
+        mode={mode} multiOn={multiOn} onMode={onMode} />
+      {multi && <MpBoardStrip feed={multi} />}
       <AlertToasts items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && (
         <div className="banner warn" role="status">
@@ -529,7 +580,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
-        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={tickKey} playing={playing} speed={speed} live={tick.live} session={session} onOpenNow={openNow} src={src}
+        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={tickKey} playing={playing} speed={speed} live={tick.live} session={session} onOpenNow={openNow} src={src} multi={mpLabel}
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
@@ -549,17 +600,17 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
-          canTrade={holding} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
+          canTrade={holding && !multi} multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0 } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
           risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }} />}
       </main>
       <footer className="statusbar">
-        <span className="pill sim">SIM</span>
-        <span className={'pill ' + (tick.market === 'closed' ? 'closed' : 'open')}>{tick.market === 'closed' ? 'Market closed' : 'Market open'}</span>
+        <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
+        <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
-        <span className="muted">{playing ? speedLabel(speed) : !holding && followSpeed ? `Following · ${speedLabel(followSpeed)}` : 'Paused'}</span>
+        <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : 'Real time (IST)') : playing ? speedLabel(speed) : !holding && followSpeed ? `Following · ${speedLabel(followSpeed)}` : 'Paused'}</span>
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
-        <span className="muted">Simulated market. Not real NIFTY data.</span>
+        <span className="muted">{multi ? 'Shared simulated market. Not real NIFTY data.' : 'Simulated market. Not real NIFTY data.'}</span>
         <span className="spacer" />
         <span className="muted">{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
       </footer>

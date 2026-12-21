@@ -19,6 +19,8 @@ interface Props {
   onCharges: (on: boolean) => void; preset: TicketPreset | null;
   /** Risk range for the lots suggestion (0.13.0). */
   risk: RiskPrefs;
+  /** Why trading is off here, when it is (default: another device runs the market). */
+  lockedText?: string;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -26,7 +28,7 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText }: Props) {
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
   const [kind, setKind] = useState<Kind>('CE');
@@ -128,7 +130,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     <div className="trade">
       <section className="card ticket" aria-label="Paper order ticket">
         <div className="head"><h2>Paper order</h2><span className="pill sim">SIM</span></div>
-        {!canTrade && <p className="note warn-note">This market is running on another device. Take it over to trade here.</p>}
+        {!canTrade && <p className="note warn-note">{lockedText ?? 'This market is running on another device. Take it over to trade here.'}</p>}
         <fieldset disabled={!canTrade}>
           <div className="seg full" role="group" aria-label="Instrument">
             {(['CE', 'PE', 'FUT'] as Kind[]).map(k => <button key={k} className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>{k}</button>)}
