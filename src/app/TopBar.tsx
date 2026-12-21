@@ -9,13 +9,15 @@ interface Props {
   control?: React.ReactNode;
   /** Market mode (0.21.0): the private simulator or the shared Multiplayer market. */
   mode?: 'sim' | 'multi'; multiOn?: boolean; onMode?: (m: 'sim' | 'multi') => void;
+  /** Opens the Markets window (0.26.1): what each market is, whether it is on, and how to switch it on. */
+  onModes: () => void;
   workspace: 'trade' | 'journal'; onWorkspace: (w: 'trade' | 'journal') => void;
 }
 
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode }: Props) {
+export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes }: Props) {
   const multi = mode === 'multi';
   return (
     <header className="topbar">
@@ -28,13 +30,15 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
               title={w.soon ? 'Coming in ' + w.soon : undefined} onClick={() => w.id && onWorkspace(w.id)}>{w.name}</button>
           ))}
         </nav>
-        <div className="tick mono" aria-live="off">
-          <span className="muted tick-name">{multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span>
-        </div>
-        <div className={'mode' + (multiOn || multi ? ' has-multi' : '')} role="group" aria-label="Market mode">
-          <button disabled title="Live trading arrives with the Zerodha Kite integration">REAL</button>
+        <button type="button" className="tick mono" aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
+          <span className={'tick-mode' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'} ▾</span>
+          <span className="tick-line"><span className="muted tick-name">{multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
+        </button>
+        <div className="mode" role="group" aria-label="Market mode">
+          <button className="off" onClick={onModes} title="Not connected yet: opens with your Zerodha Kite Connect subscription. Click for details.">REAL</button>
           <button className={multi ? '' : 'on'} aria-pressed={!multi} onClick={() => onMode?.('sim')} title="Your own simulated market">SIM</button>
-          {(multiOn || multi) && <button className={multi ? 'on multi' : ''} aria-pressed={multi} onClick={() => onMode?.('multi')} title="The shared Multiplayer market: the same simulated NIFTY for every player, on the real clock">MULTI</button>}
+          <button className={multi ? 'on multi' : multiOn ? '' : 'off'} aria-pressed={multi} onClick={() => (multiOn || multi ? onMode?.('multi') : onModes())}
+            title={multiOn || multi ? 'The shared Multiplayer market: the same simulated NIFTY for every player, on the real clock' : 'Multiplayer is not running yet. Click to see how to start it.'}>MULTI</button>
         </div>
         <span className="chip paper" title="Paper trading balance (simulated money)"><span className="muted">Paper</span> <b className="mono">{inr(paperBalance)}</b></span>
         <span className={'chip small save ' + (saveOk ? '' : 'warn')} title={saveText}>

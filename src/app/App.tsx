@@ -7,6 +7,7 @@ import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteSto
 import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
 import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
 import { MasterControl } from './MasterControl';
+import { ModeDialog, type MultiStatus } from './ModeDialog';
 import { TapeEngine } from '../core/mp/TapeEngine';
 import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { tradingBefore } from '../core/mp/tape';
@@ -154,7 +155,7 @@ function SiteApp() {
       <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
   if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market from Google Drive…'}</p></div>;
   return <Terminal key={run + ':' + (b.multi ? 'multi' : 'sim')} boot={b} account={account} restart={() => setRun(r => r + 1)}
-    mode={b.multi ? 'multi' : 'sim'} multiOn={!!mpInfo} onMode={m => { if (m !== (b.multi ? 'multi' : 'sim')) { setB(null); setMode(m); } }} />;
+    mode={b.multi ? 'multi' : 'sim'} multiInfo={mpInfo} onMode={m => { if (m !== (b.multi ? 'multi' : 'sim')) { setB(null); setMode(m); } }} />;
 }
 
 /** Inside Claude: Google Drive through the Sheets connector, with a copy in this browser. */
@@ -200,8 +201,8 @@ function deviceLabel(): string {
   return `${os} · ${br}`;
 }
 
-function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMode }: { boot: Boot; account: Account | null; restart: () => void;
-  mode?: MarketMode; multiOn?: boolean; onMode?: (m: MarketMode) => void }) {
+function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMode }: { boot: Boot; account: Account | null; restart: () => void;
+  mode?: MarketMode; multiInfo?: MpPublic | null; onMode?: (m: MarketMode) => void }) {
   const { store } = boot;
   const multi = boot.multi ?? null;                            // Multiplayer: the gatekeeper runs the market, never this device
   const sync = store instanceof SyncStore ? store : null;
@@ -220,8 +221,11 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeedState] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
-  const [showControl, setShowControl] = useState(false);      // Master Control (0.20.0), the organizer only
+  const [showControl, setShowControl] = useState<false | 'players' | 'multi'>(false);      // Master Control (0.20.0), the organizer only
+  const [showModes, setShowModes] = useState(false);          // the Markets window (0.26.1)
   const isOrganizer = !!account && account.profile.role === 'admin' && account.profile.version >= 3;
+  const closeModes = useCallback(() => setShowModes(false), []);
+  const multiStatus: MultiStatus = multi || multiInfo ? { k: 'on', name: multiInfo?.name ?? multi?.mp.name ?? '' } : !account ? { k: 'site' } : account.profile.version < 3 ? { k: 'old' } : { k: 'none', organizer: isOrganizer };
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
@@ -580,10 +584,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
     <div className="app">
       <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
-        control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl(true)} aria-label="Master Control" title="Master Control: players, activity, invite codes">
+        control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
-        mode={mode} multiOn={multiOn} onMode={onMode} />
+        mode={mode} multiOn={!!multiInfo} onMode={onMode} onModes={() => setShowModes(true)} />
       {multi && <MpBoardStrip feed={multi} />}
       <AlertToasts items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && (
@@ -637,7 +641,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
         <span className="muted">{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
       </footer>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
-      {showControl && account && isOrganizer && <MasterControl account={account} onClose={() => setShowControl(false)} />}
+      {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} />}
+      {showModes && <ModeDialog mode={mode} multi={multiStatus} onMode={m => onMode?.(m)} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>

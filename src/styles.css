@@ -73,7 +73,8 @@ body.resizing .chart-host canvas { pointer-events: none; }
 .tabs button, .seg button { min-height: 28px; padding: 0 10px; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 700; white-space: nowrap; }
 .tabs button.on, .seg button.on { background: var(--iris); color: #fff; }
 .seg.full { width: 100%; } .seg.full button { flex: 1; }
-.tick { margin-left: auto; font-size: 12.5px; white-space: nowrap; }
+.tick { margin-left: auto; font-size: 12.5px; white-space: nowrap; border: 0; background: none; color: inherit; padding: 0; text-align: right; cursor: pointer; }
+.tick-mode { display: none; }
 .mode { border-radius: 999px; }
 .mode button { height: 26px; padding: 0 11px; border: none; border-radius: 999px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 800; }
 .mode button.on { background: var(--iris); color: #fff; }
@@ -504,8 +505,7 @@ tr.atm { background: var(--iris-soft); }
 .chart-tools .sim-ctl select { padding: 0 3px; }
 @media (max-width: 640px) {
   .topbar .row { gap: 6px; padding: 6px 8px; }
-  .topbar .brand-name, .topbar .mode:not(.has-multi), .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name { display: none; }
-  .topbar .mode button:disabled { display: none; }   /* phones: SIM / MULTI only when Multiplayer is on (0.21.0) */
+  .topbar .brand-name, .topbar .mode, .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name { display: none; }
   .topbar .tabs button { padding: 0 8px; }
   .chart-card { height: clamp(440px, 74svh, 680px); }
   .banner { margin: 6px 6px 0; padding: 6px 6px 6px 10px; font-size: 12px; gap: 8px; }
@@ -658,3 +658,22 @@ tr.atm { background: var(--iris-soft); }
 .mm-r { display: none; }
 @media (max-width: 400px) { .mm-live, .mm-or { display: none; } .mm-r { display: inline; } }   /* small phones: the monitor header fits on one line */
 @media (max-width: 400px) { .topbar .brand { display: none; } .topbar .icon-btn { width: 30px; height: 30px; } .topbar .tabs button { padding: 0 6px; } .topbar .tick { font-size: 11.5px; } }   /* small phones: the NIFTY change % stays readable */
+
+/* Markets (0.26.1): REAL / SIM / MULTI always visible; a phone opens the Markets window from the price */
+.mode button.off { opacity: 0.55; }
+.mode button.off:hover { opacity: 1; color: var(--text); }
+@media (max-width: 640px) {
+  .topbar .tick { display: grid; justify-items: end; gap: 1px; line-height: 1.15; overflow: visible; min-height: 32px; align-content: center; }
+  .topbar .tick-mode { display: block; font-family: Manrope, Inter, sans-serif; font-size: 10.5px; font-weight: 800; color: var(--iris); letter-spacing: 0.02em; }
+  .topbar .tick-mode.multi { color: var(--real); }
+  .topbar .tick-line { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+}
+.dialog.modes { width: min(620px, 100%); }
+.modes-body { overflow: auto; padding: 14px; display: grid; gap: 10px; }
+.mode-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--raised); display: grid; gap: 8px; justify-items: start; }
+.mode-card.on { border-color: var(--iris); }
+.mode-card p { margin: 0; font-size: 13px; line-height: 1.5; }
+.mode-head { display: flex; align-items: center; gap: 8px; }
+.mode-head b { font-size: 14px; }
+.mode-steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; line-height: 1.5; }
+.mode-steps a, .mode-card a { color: var(--iris); }

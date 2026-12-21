@@ -15,8 +15,8 @@ type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 const when = (ms: number) => (ms ? new Date(ms).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–');
 const dayOf = (ms: number) => (ms ? new Date(ms).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' }) : '–');
 
-export function MasterControl({ account, onClose }: { account: Account; onClose: () => void }) {
-  const [tab, setTab] = useState<Tab>('players');
+export function MasterControl({ account, onClose, start = 'players' }: { account: Account; onClose: () => void; start?: Tab }) {
+  const [tab, setTab] = useState<Tab>(start);
   const [users, setUsers] = useState<User[] | null>(null);
   const [acts, setActs] = useState<Act[] | null>(null);
   const [invites, setInvites] = useState<Invite[] | null>(null);
