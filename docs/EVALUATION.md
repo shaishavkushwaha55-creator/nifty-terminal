@@ -83,3 +83,8 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 ## 5. What you need to do
 - Deploy Darbaan v2 (server/Code.gs, steps in docs/SETUP.md) so live sync works on the real site.
 - Tell me your daily limits (max loss ₹ and max trades) if you want item 6.
+
+## 6. Progress since this evaluation
+- 0.15.1: 3.1 fixed (stops/targets see every trade, checked every step). Also found and fixed: option IV depended on how often prices were read.
+- 0.15.2: found and fixed: live sync reloaded everything in its first seconds and restarted the market device (Darbaan 2.1).
+- 0.16.0: roadmap #2 (layout and density) done: one-row chart toolbar down to ~1210 px, top bar never wraps, side tabs fit, placeholders removed, phone chart at 190 px instead of 458 px.

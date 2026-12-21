@@ -183,34 +183,29 @@ export function ChartPanel(p: Props) {
   }, [p.chart]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toggle = (k: 'volume' | 'vwap' | 'xray' | 'magnet', label: string, title: string) => (
-    <button className={'tb' + (p.chart[k] ? ' on' : '')} aria-pressed={p.chart[k]} title={title} onClick={() => p.onChart({ [k]: !p.chart[k] })}>{label}</button>
-  );
-
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
       <div className="chart-tools">
+        <div className="ct-chart">
         <div className="seg" role="group" aria-label="Timeframe">
           {TF_LIST.map(t => <button key={String(t.tf)} className={p.chart.tf === t.tf ? 'on' : ''} aria-pressed={p.chart.tf === t.tf} onClick={() => p.onChart({ tf: t.tf })}>{t.label}</button>)}
         </div>
-        <div className="seg" role="group" aria-label="Chart type">
-          <button className={p.chart.type === 'candle' ? 'on' : ''} aria-pressed={p.chart.type === 'candle'} onClick={() => p.onChart({ type: 'candle' })}>Candles</button>
-          <button className={p.chart.type === 'flow' ? 'on' : ''} aria-pressed={p.chart.type === 'flow'} onClick={() => p.onChart({ type: 'flow' })} title="Footprint: bought and sold volume at each price">Footprint</button>
+        <select className="ct-type" aria-label="Chart type" title="Chart type. Footprint: bought and sold volume at each price" value={p.chart.type} onChange={e => p.onChart({ type: e.target.value as typeof p.chart.type })}>
+          <option value="candle">Candles</option><option value="flow">Footprint</option>
+        </select>
+        <OverlaysMenu chart={p.chart} onChart={p.onChart} />
         </div>
-        {toggle('volume', 'Volume', 'Show volume')}
-        {toggle('vwap', 'VWAP', 'Session VWAP')}
-        {toggle('xray', 'X-ray', 'Show hidden stop orders and large-player activity (simulator only)')}
-        <div className="spacer" />
+        <div className="ct-sim">
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
           <button className={'btn ' + (p.playing ? '' : 'primary')} onClick={p.onPlay} aria-label={p.playing ? 'Pause the simulation' : 'Play the simulation'}>
             <span aria-hidden="true">{p.playing ? '❚❚' : '▶'}</span> {p.playing ? 'Pause' : 'Play'}
           </button>
-          <select aria-label="Simulation speed" value={p.speed} onChange={e => p.onSpeed(+e.target.value)}>
-            {SPEEDS.map(s => <option key={s} value={s}>{speedLabel(s)}</option>)}
+          <select aria-label="Simulation speed" title="Simulation speed (1x = real time)" value={p.speed} onChange={e => p.onSpeed(+e.target.value)}>
+            {SPEEDS.map(s => <option key={s} value={s}>{s === 1 ? '1x' : speedLabel(s)}</option>)}
           </select>
-          <button className="btn" onClick={p.onStep} disabled={p.playing} title="Advance one minute (opens the next session when the market is closed)">+1 min</button>
-          <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle">{p.live ? 'Live' : 'Go live'}</button>
+          {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)">+1 min</button>}
+          {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
         </div>
         <div className="view-ctl" role="group" aria-label="Layout">
           {p.dockOpen !== null && !p.fullscreen && (
@@ -225,6 +220,7 @@ export function ChartPanel(p: Props) {
               ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
               : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}</svg>
           </button>
+        </div>
         </div>
       </div>
       <div className="chart-wrap">
@@ -274,4 +270,39 @@ export function ChartPanel(p: Props) {
       </div>
     </section>
   );
+}
+
+/** Volume, VWAP and X-ray in one menu (0.16.0): one button instead of three keeps the chart toolbar on one row. */
+const OVERLAYS: { k: 'volume' | 'vwap' | 'xray'; name: string; hint: string }[] = [
+  { k: 'volume', name: 'Volume', hint: 'Volume bars under the candles' },
+  { k: 'vwap', name: 'VWAP', hint: 'Session VWAP' },
+  { k: 'xray', name: 'X-ray', hint: 'Hidden stop orders and large-player activity (simulator only)' }
+];
+function OverlaysMenu({ chart, onChart }: { chart: Props['chart']; onChart: Props['onChart'] }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setAt(null); };
+    window.addEventListener('pointerdown', h); window.addEventListener('keydown', k);
+    return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k); };
+  }, [at]);
+  const on = OVERLAYS.filter(o => chart[o.k]);
+  return (<>
+    <button ref={btn} className={'tb' + (on.length ? ' on' : '')} aria-haspopup="menu" aria-expanded={!!at}
+      title={on.length ? 'Overlays: ' + on.map(o => o.name).join(', ') : 'Overlays: none'}
+      onClick={() => { const r = btn.current!.getBoundingClientRect(); setAt(at ? null : { x: r.left, y: r.bottom + 4 }); }}>
+      Overlays <span aria-hidden="true">▾</span>
+    </button>
+    {at && (
+      <span ref={box} className="db-menu" role="menu" aria-label="Overlays" style={{ left: at.x, top: at.y }}>
+        {OVERLAYS.map(o => (
+          <button key={o.k} role="menuitemcheckbox" aria-checked={!!chart[o.k]} className={chart[o.k] ? 'on' : ''} title={o.hint} onClick={() => onChart({ [o.k]: !chart[o.k] })}>
+            <span aria-hidden="true">{chart[o.k] ? '✓' : '\u00a0\u00a0'}</span> {o.name}
+          </button>
+        ))}
+      </span>
+    )}
+  </>);
 }
