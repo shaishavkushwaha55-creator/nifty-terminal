@@ -1,5 +1,5 @@
 // SimSource: the v2 market (now TypeScript) exposed as a DataSource.
-import { makeMarket, type Market } from '../sim/market';
+import { makeMarket, NIGHT_MIN, type Market } from '../sim/market';
 import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
@@ -292,7 +292,7 @@ export class SimSource implements DataSource {
       this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n)) || 3 };
     }
     const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
-    const T = (exp: number, g: number) => Math.max(0, exp * DAY + DAY - 1 - g) / (DAY * 252);
+    const T = (exp: number, g: number) => { const left = exp * DAY + DAY - 1 - g; return left <= 0 ? 0 : (left + Math.max(0, exp - Math.floor(g / DAY)) * NIGHT_MIN) / (DAY * 252); };   // nights count too (0.19.1)
     const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type);
     const prem = (c: PatchContract, S: number, g: number) => r05(raw(c, S, g).p);
     const exps = mk.expiries();

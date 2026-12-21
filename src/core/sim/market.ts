@@ -18,6 +18,8 @@ export type Instrument = { type: 'FUT' } | { type: 'CE' | 'PE'; K: number; exp: 
 export interface Quote { mid: number; ltp: number; bid: number; ask: number; iv?: number; delta?: number; gamma?: number; theta?: number; vega?: number; T?: number; expired?: boolean }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** Trading minutes that one night (or weekend) before expiry counts as: 0.18 of a 375-minute day (0.19.1). */
+export const NIGHT_MIN = 67;
 export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: number; endPrice?: number; lot?: number; history?: 'v2' | 'realistic' }) {
   opt = opt || {};
   let rs = (seed >>> 0) || 1;
@@ -203,7 +205,10 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     return out;
   }
   function minsLeft(expD: number) { const n = now(); return (expD - n.d) * DAY + (DAY - 1 - n.m); }
-  function T(expD: number) { return Math.max(0, minsLeft(expD)) / (DAY * 252); }
+  // Time to expiry (0.19.1): trading minutes left plus, for every night or weekend still ahead, the share of a day's
+  // movement that the sim's own gaps carry (measured on 5 years + 12 sessions: 0.18 of a day a night, 0.19 a weekend).
+  // So an option loses some value overnight (it opens lower with NIFTY unchanged); within a session nothing changes.
+  function T(expD: number) { const left = minsLeft(expD); return left <= 0 ? 0 : (left + Math.max(0, expD - now().d) * NIGHT_MIN) / (DAY * 252); }
   // ATM implied volatility (0.15.1): a fixed average, 0.9 per minute over the last 60 minutes, of each minute's
   // 40-minute realised volatility. Before, every read moved the average, so prices depended on how often a screen
   // asked (an open option chain made IV move faster) and two devices could price the same option differently.
@@ -232,7 +237,9 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     if (inst.type === 'FUT') { const half = isLive() && atSpot == null ? 0.5 : 0.5; return { mid: Sp, bid: Sp - half, ask: Sp + half, ltp: Sp }; }
     const t = T(inst.exp), vol = iv(inst.K, Sp, inst.exp), g = bsFull(Sp, inst.K, t, vol, inst.type);
     const mid = Math.max(0.05, r05(g.p)), sp = Math.max(0.05, r05(mid * 0.004));
-    return { mid, ltp: mid, bid: Math.max(0.05, r05(mid - sp / 2)), ask: r05(mid + sp / 2), iv: vol, delta: g.d, gamma: g.g, theta: g.th, vega: g.vega, T: t, expired: t <= 0 };
+    // theta per day = one session and the night after it (0.19.1), like the patch's Theta/day; on expiry day no night is left
+    const perDay = inst.exp > now().d ? (DAY + NIGHT_MIN) / DAY : 1;
+    return { mid, ltp: mid, bid: Math.max(0.05, r05(mid - sp / 2)), ask: r05(mid + sp / 2), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
   }
   function chain(expD: number, width: number) {
     const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows: { K: number; ce: Quote; pe: Quote }[] = [];

@@ -12,11 +12,11 @@ import type { TF } from '../chart/Chart';
 
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
 type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number };
-/** The Greek shown next to each price (0.19.0); theta in ₹ per trading day for one unit, vega in ₹ per 1% IV. */
+/** The Greek shown next to each price (0.19.0); theta in ₹ per day (a session and the night after it, 0.19.1) for one unit, vega in ₹ per 1% IV. */
 const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega'; label: string; hint: string; fmt: (q: Q) => string }[] = [
   { k: 'delta', label: 'Δ', hint: 'Delta: premium change for 1 point of NIFTY', fmt: q => d2(q.delta) },
   { k: 'iv', label: 'IV', hint: 'Implied volatility, % a year', fmt: q => (q.iv == null ? '–' : (q.iv * 100).toFixed(1)) },
-  { k: 'theta', label: 'Θ', hint: 'Theta: ₹ lost per trading day (1 unit) if nothing else changes', fmt: q => (q.theta == null ? '–' : q.theta.toFixed(2)) },
+  { k: 'theta', label: 'Θ', hint: 'Theta: ₹ lost per day, a session and the night after it (1 unit), if nothing else changes', fmt: q => (q.theta == null ? '–' : q.theta.toFixed(2)) },
   { k: 'gamma', label: 'Γ', hint: 'Gamma: change in delta for 1 point of NIFTY', fmt: q => (q.gamma == null ? '–' : q.gamma.toFixed(4)) },
   { k: 'vega', label: 'Vega', hint: 'Vega: ₹ for 1% more IV (1 unit)', fmt: q => (q.vega == null ? '–' : q.vega.toFixed(2)) }
 ];
@@ -40,7 +40,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   const ch = expIdx === 0 ? chain : src.getOptionChain(6, expIdx);
   const gl = GREEKS.find(g => g.k === greek) ?? GREEKS[0];
   const atmRow = ch.rows.find(r => r.K === ch.atm), atmIv = atmRow?.ce.iv != null ? `${(atmRow.ce.iv * 100).toFixed(1)}%` : '–';
-  const tYears = atmRow?.ce.T, daysLeft = tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} trading days`;
+  const tYears = atmRow?.ce.T, daysLeft = tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
   useEffect(() => { if (ticket) { setPreset(ticket); setTab('trade'); } }, [ticket?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const pick = (kind: 'CE' | 'PE', strike: number, exp?: number) => { setPreset({ kind, strike, nonce: Date.now(), ...(exp != null && expIdx > 0 ? { exp } : {}) }); onPick(kind, strike); setTab('trade'); };
   return (
@@ -62,7 +62,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <div className="seg" role="group" aria-label="Greek shown">
               {GREEKS.map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
             </div>
-            <span className="muted small mono" title="At-the-money implied volatility and trading days left to this expiry">IV {atmIv} · {daysLeft}</span>
+            <span className="muted small mono" title="At-the-money implied volatility, and time left to this expiry in sessions: each night before it adds 0.18 of a session (the sim's overnight move)">IV {atmIv} · {daysLeft}</span>
           </div>
           <div className="table-box">
             <table className="chain">
