@@ -5,6 +5,12 @@ import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState, SimClock } from './SimClock';
+import { cloneDrawings, parseInterval, pasteShift } from '../chart/clipboard';
+
+/** Copied drawings (Ctrl+C), for Ctrl+V on either chart; kept while the terminal is open. */
+let clip: Drawing[] | null = null;
+/** Clone the given drawings now (Clone in the right-click menu). */
+export const cloneRef: { current: ((items: Drawing[]) => void) | null } = { current: null };
 import { Splitter } from './Splitter';
 import { DrawingSettings, type SettingsTab } from './DrawingSettings';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
@@ -59,6 +65,7 @@ export function ChartPanel(p: Props) {
   const [activeIdx, setActive] = useState<0 | 1>(0);
   const act: 0 | 1 = two ? activeIdx : 0;
   const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
+  const viewOfRef = useRef(viewOf); viewOfRef.current = viewOf;
   const textChart = useRef<0 | 1>(0);
   const allCharts = () => charts.current.filter((c): c is Chart => !!c);
   // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
@@ -174,6 +181,19 @@ export function ChartPanel(p: Props) {
     const ids = p.selected.filter(id => p.ds.items[id] && !isLocked(p.ds.items[id], p.ds.folders));
     if (ids.length) { p.ds.remove(ids); p.onSelect(p.selected.filter(id => !ids.includes(id))); }
   };
+  // 0.23.0: copy and paste drawings (TradingView's Ctrl+C / Ctrl+V), and a typed timeframe ("15" Enter, "4h", "D")
+  const [ivText, setIvText] = useState<string | null>(null);
+  const ivTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ivRef = useRef<string | null>(null); ivRef.current = ivText;
+  const actRef = useRef(act); actRef.current = act;
+  const pasteRef = useRef((items: Drawing[]) => {
+    const P = cbs.current, a = actRef.current, tf = viewOfRef.current(a).tf;
+    const copies = cloneDrawings(items, pasteShift(tf), P.ds.list().map(d => d.patch?.pid), undefined, { folders: P.ds.folders, tf });
+    copies.forEach((c, i) => P.ds.add(c, i === 0));                  // one undo step for the whole paste
+    P.onSelect(copies.map(c => c.id));
+  });
+  cloneRef.current = items => pasteRef.current(items);
+  const cloneSelected = () => pasteRef.current(p.selected.map(id => p.ds.items[id]).filter(Boolean));
   // keyboard: Delete removes, Esc cancels or deselects, Ctrl+Z / Ctrl+Y undo and redo, Alt+T/H/V pick a tool
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -181,6 +201,23 @@ export function ChartPanel(p: Props) {
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (document.querySelector('[aria-modal="true"]')) return;          // a dialog is open: its keys are its own
       const P = cbs.current;
+      const iv = ivRef.current, plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+      const resetIv = () => { if (ivTimer.current) clearTimeout(ivTimer.current); ivTimer.current = setTimeout(() => setIvText(null), 4000); };
+      if (iv != null && plain) {                                          // typing a timeframe
+        if (e.key === 'Escape') { e.preventDefault(); setIvText(null); return; }
+        if (e.key === 'Enter') {
+          e.preventDefault(); const tf = parseInterval(iv); setIvText(null);
+          if (tf != null) P.onChart(actRef.current === 1 ? { tf2: tf } : { tf });
+          return;
+        }
+        if (e.key === 'Backspace') { e.preventDefault(); setIvText(iv.length > 1 ? iv.slice(0, -1) : null); resetIv(); return; }
+        if (/^[0-9hdwmHDWM]$/.test(e.key) && iv.length < 4) { e.preventDefault(); setIvText(iv + e.key.toUpperCase()); resetIv(); return; }
+      }
+      if (plain && !e.shiftKey && (/^[0-9]$/.test(e.key) || (/^[dwm]$/i.test(e.key) && !P.tool))) { e.preventDefault(); setIvText(e.key.toUpperCase()); resetIv(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'c' || e.key === 'C') && P.selected.length && !window.getSelection()?.toString()) {
+        e.preventDefault(); clip = P.selected.map(id => P.ds.items[id]).filter(Boolean).map(d => JSON.parse(JSON.stringify(d))); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V') && clip && clip.length) { e.preventDefault(); pasteRef.current(clip); return; }
       if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
@@ -293,7 +330,7 @@ export function ChartPanel(p: Props) {
           side={p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })() ? 'left' : 'right'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
           <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
-            strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected}
+            strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected} onClone={cloneSelected}
             side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
             prefs={p.chart.patchPanel ?? {}} onPrefs={pp => p.onChart({ patchPanel: pp })}
             progress={(() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return null; const geo = geoOf(d.kind as 'long' | 'short', d.pts);
@@ -303,7 +340,7 @@ export function ChartPanel(p: Props) {
             onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />
         )}
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
-          <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}
+          <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClone={cloneSelected} onClose={() => p.onSelect([])}
             onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
             presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })}
             onSettings={() => setSettingsFor({ id: p.selected[p.selected.length - 1], tab: 'style' })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
@@ -321,6 +358,11 @@ export function ChartPanel(p: Props) {
           : 'label' in textReq
             ? <TextDialog title="Text on the drawing" label="Text" allowEmpty initial={p.ds.items[textReq.label]?.text ?? ''} onSave={saveText} onCancel={() => setTextReq(null)} />
             : <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />)}
+        {ivText != null && (
+          <div className="iv-box" role="status" aria-live="polite">
+            Timeframe <b className="mono">{ivText}</b>
+            <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : '1, 5, 15, 1h (60), 4h (240), D, W, M'}</span>
+          </div>)}
         {p.session.market === 'closed' && p.multi && (
           <div className="closed-chip" role="status"><b>Market closed</b><span className="muted">{p.multi.text.replace('CLOSED · ', '')}</span></div>
         )}

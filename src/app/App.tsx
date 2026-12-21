@@ -20,7 +20,7 @@ import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar } from './TopBar';
-import { ChartPanel } from './ChartPanel';
+import { ChartPanel, cloneRef } from './ChartPanel';
 import { Dock } from './Dock';
 import { SettingsDialog } from './SettingsDialog';
 import { ContextMenu, type MenuItem } from './ContextMenu';
@@ -536,6 +536,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
   const dockOpen = layout.dockOpen || narrow;
 
   const menuItems: MenuItem[] = menu ? [
+    ...(selDrawing.length ? [{ label: selDrawing.length > 1 ? `Clone ${selDrawing.length} drawings` : 'Clone drawing', hint: 'Ctrl+C, Ctrl+V', onClick: () => cloneRef.current?.(selDrawing.map(id => ds.items[id]).filter(Boolean)) }] : []),
     { label: 'Reset chart view', hint: 'Alt+R', onClick: () => chartRef.current?.reset() },
     { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },
     { label: 'Go to live', onClick: () => chartRef.current?.goLive() },

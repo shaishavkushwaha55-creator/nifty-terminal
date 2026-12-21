@@ -10,6 +10,8 @@ interface Props {
   d: Drawing; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void;
   strikes: (exp: number) => number[]; expiries: { d: number; label: string }[];
   onClose: () => void; onDelete: () => void;
+  /** Copy the patch a little to the right, as a new planned patch (0.23.0). */
+  onClone?: () => void;
   /** Which side of the chart the panel sits on (away from the patch). */
   side: 'left' | 'right';
   /** Width (px) and minimized, kept in settings so the panel opens the same way next time. */
@@ -20,7 +22,7 @@ interface Props {
   progress: PatchProgress | null;
 }
 
-export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, side, prefs, onPrefs, onTrade, progress }: Props) {
+export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, onClone, side, prefs, onPrefs, onTrade, progress }: Props) {
   const kind = d.kind as 'long' | 'short', geo = geoOf(kind, d.pts), data = d.patch as PatchData;
   const r = useMemo(() => planPatch(geo, data, m, risk), [d, m, risk]); // eslint-disable-line react-hooks/exhaustive-deps
   const locked = isLocked(d, ds.folders), short = kind === 'short';
@@ -77,6 +79,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         {bell}
         <button className="sbt" aria-pressed={d.hidden} onClick={() => ds.update(d.id, { hidden: !d.hidden })} title="Hide only the drawing; the trade, its numbers and monitoring stay">{d.hidden ? 'Show' : 'Hide'}</button>
         <button className="sbt" aria-pressed={d.locked} onClick={() => ds.update(d.id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
+        {onClone && <button className="sbt" title="A new planned patch a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone</button>}
         <button className="sbt danger" disabled={locked || linked} title={linked ? 'Close the position first; the patch is its plan' : undefined} onClick={onDelete}>Delete</button>
         <button className="pp-x" aria-label="Minimize the patch details" title="Minimize" onClick={() => onPrefs({ ...prefs, min: true })}>–</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>

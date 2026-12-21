@@ -97,3 +97,4 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.21.0: Multiplayer market part 1: one simulated NIFTY for everyone, made by the gatekeeper on the real IST clock with the same engine, sent only up to now; SIM / MULTI switch, board, Master Control → Multiplayer. Trading (fills on the gatekeeper), P&L and the Top 3 come in 0.21.1.
 - 0.21.1: Multiplayer trading: fills on the gatekeeper with the terminal's own option model and account code (moved into pricing.ts and paper.ts, Sim unchanged), stops played while players are away, Top 3 and rank by equity after charges, standings in Master Control.
 - 0.22.0: roadmap #6 done: daily limits (max loss, max trades; ask or block), off until you set your numbers.
+- 0.23.0: TradingView chart workflow: Ctrl+C / Ctrl+V and Clone for drawings and patches (a copied patch is a new plan, never linked to a trade), typed timeframes ("15" Enter, "4h", "D").

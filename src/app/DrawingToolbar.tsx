@@ -80,12 +80,14 @@ interface StyleProps {
   presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void; onLevels: () => void;
   /** Open the drawing's settings window (0.18.0). */
   onSettings?: () => void;
+  /** Copy the selected drawing(s) a little to the right (0.23.0). */
+  onClone?: () => void;
 }
 /** Floating bar above the chart for the selected drawing(s). */
-export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings }: StyleProps) {
+export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClone, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings }: StyleProps) {
   void version;
   const [menu, setMenu] = useState(false);
-  if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClose={onClose} onGroup={onGroup} />;
+  if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClone={onClone} onClose={onClose} onGroup={onGroup} />;
   const id = ids[0], d = ds.items[id]; if (!d) return null;
   const locked = isLocked(d, ds.folders);
   const mine = presets.filter(p => p.kind === d.kind);
@@ -109,6 +111,7 @@ export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, 
       <span className="sb-sep" />
       <button className={'sbt' + (d.locked ? ' on' : '')} aria-pressed={d.locked} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
       {onSettings && <button className="sbt" onClick={onSettings} title="All settings of this drawing (double-click it, too)" aria-label="Drawing settings">⚙ Settings</button>}
+      {onClone && <button className="sbt" title="Copy it a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone</button>}
       <button className="sbt danger" disabled={locked} onClick={onDelete}>Delete</button>
       <button className="sbt" aria-label="Close" onClick={onClose}>×</button>
     </div>
@@ -223,7 +226,7 @@ export function FavoritesBar({ favorites, presets, tool, activePreset, onPickToo
 }
 
 /** Several drawings selected (Ctrl+click or Ctrl+drag): style, lock, group into a folder or delete them together. */
-function MultiBar({ ds, ids, onStyle, onDelete, onClose, onGroup }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClose: () => void; onGroup: () => void }) {
+function MultiBar({ ds, ids, onStyle, onDelete, onClone, onClose, onGroup }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClone?: () => void; onClose: () => void; onGroup: () => void }) {
   const items = ids.map(id => ds.items[id]).filter(Boolean);
   const free = items.filter(d => !isLocked(d, ds.folders)).map(d => d.id);
   const allLocked = items.every(d => d.locked);
@@ -238,6 +241,7 @@ function MultiBar({ ds, ids, onStyle, onDelete, onClose, onGroup }: { ds: Drawin
       <span className="sb-sep" />
       <button className="sbt" onClick={onGroup} title="Put them in a new folder in the Object tree">Group…</button>
       <button className={'sbt' + (allLocked ? ' on' : '')} aria-pressed={allLocked} onClick={() => ds.updateMany(ids, () => ({ locked: !allLocked }))}>{allLocked ? 'Unlock all' : 'Lock all'}</button>
+      {onClone && <button className="sbt" title="Copy them a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone {ids.length}</button>}
       <button className="sbt danger" disabled={!free.length} onClick={onDelete}>Delete {free.length}</button>
       <button className="sbt" aria-label="Clear selection" onClick={onClose}>×</button>
     </div>
