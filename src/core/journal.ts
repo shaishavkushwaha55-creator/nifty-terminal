@@ -89,6 +89,58 @@ export function journalStats(trades: ClosedTrade[], entries: Record<number, Jour
   };
 }
 
+/** 95% range of a win rate for this many trades (Wilson score interval): 18 wins in 30 trades = 42–75%. */
+export function winRange(wins: number, n: number, z = 1.96): [number, number] | null {
+  if (n <= 0) return null;
+  const p = wins / n, z2 = z * z, den = 1 + z2 / n, c = (p + z2 / (2 * n)) / den, h = z * Math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / den;
+  return [Math.max(0, c - h), Math.min(1, c + h)];
+}
+/** Fewer trades than this: a row is marked "few trades" (at 30 trades a 60% win rate is still 42–75%). */
+export const FEW_TRADES = 30;
+
+/** One row of the journal's breakdown (0.25.0): the numbers of the trades in one group. */
+export interface GroupRow {
+  key: string; label: string; trades: number; wins: number; winRate: number | null; range: [number, number] | null;
+  net: number; perTrade: number | null; profitFactor: number | null; avgR: number | null; rTrades: number;
+  /** Sum of the losing trades (negative or 0). */
+  lost: number;
+}
+type Pair = { t: ClosedTrade; e: JournalEntryV1 | undefined };
+function groupRow(key: string, label: string, list: Pair[], withCharges: boolean): GroupRow {
+  let wins = 0, sumW = 0, sumL = 0, rN = 0, rSum = 0;
+  for (const { t, e } of list) {
+    const n = netOf(t, withCharges); if (n > 0) { wins++; sumW += n; } else sumL += n;
+    const r = rMultiple(t, e); if (r != null) { rN++; rSum += r; }
+  }
+  const n = list.length, net = sumW + sumL;
+  return { key, label, trades: n, wins, winRate: n ? wins / n : null, range: winRange(wins, n), net, perTrade: n ? net / n : null,
+    profitFactor: sumL < 0 ? sumW / -sumL : null, avgR: rN ? Math.round(rSum / rN * 100) / 100 : null, rTrades: rN, lost: sumL };
+}
+const pairs = (trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>): Pair[] => trades.map(t => ({ t, e: entries[t.id] }));
+
+/** By entry type: CL1 · ST, CL2 · ST + Re, CL3 · ST + 2Re (always shown), and Not marked (when there are such trades). */
+export function bySetup(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): GroupRow[] {
+  const all = pairs(trades, entries);
+  const rows = ENTRY_CL.map(([k, l]) => groupRow(k, l, all.filter(p => p.e?.entryCl === k), withCharges));
+  const none = all.filter(p => !p.e?.entryCl);
+  return none.length ? [...rows, groupRow('', 'Not marked', none, withCharges)] : rows;
+}
+/** By "Rules followed?": Yes, No, and Not marked (when there are such trades). */
+export function byRules(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): GroupRow[] {
+  const all = pairs(trades, entries);
+  const rows = [groupRow('yes', 'Rules followed', all.filter(p => p.e?.rulesFollowed === true), withCharges),
+    groupRow('no', 'Rules not followed', all.filter(p => p.e?.rulesFollowed === false), withCharges)];
+  const none = all.filter(p => p.e?.rulesFollowed == null);
+  return none.length ? [...rows, groupRow('', 'Not marked', none, withCharges)] : rows;
+}
+/** Each loss category (not Valid Loss) and psychology tag that was used: its trades, the most costly first. */
+export function byMistake(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): GroupRow[] {
+  const all = pairs(trades, entries), rows: GroupRow[] = [];
+  for (const c of LOSS_CATEGORIES) if (c !== 'Valid Loss') { const l = all.filter(p => p.e?.category === c); if (l.length) rows.push(groupRow('cat:' + c, c, l, withCharges)); }
+  for (const g of PSYCHOLOGY) { const l = all.filter(p => p.e?.psychology?.includes(g)); if (l.length) rows.push(groupRow('psy:' + g, g, l, withCharges)); }
+  return rows.sort((a, b) => a.lost - b.lost || b.trades - a.trades);
+}
+
 const csvCell = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 /** All trades with their review, oldest first, for Google Sheets or Excel. */
 export function journalCsv(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean): string {

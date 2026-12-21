@@ -4,21 +4,23 @@ import type { SimSource, ClosedTrade } from '../core/data/SimSource';
 import type { Store } from '../core/storage/Store';
 import { loadDoc, saveDoc } from '../core/storage/docs';
 import {
-  AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, JOURNAL_ENTRY, LOSS_CATEGORIES, PSYCHOLOGY, journalCsv, journalPath, journalPrefix, journalStats,
-  netOf, niftyPts, rMultiple, verdict, type JournalEntryV1
+  AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, FEW_TRADES, JOURNAL_ENTRY, LOSS_CATEGORIES, PSYCHOLOGY, byMistake, byRules, bySetup, journalCsv, journalPath, journalPrefix, journalStats,
+  netOf, niftyPts, rMultiple, verdict, type GroupRow, type JournalEntryV1
 } from '../core/journal';
 import { f2, inr, sgn } from './format';
 
 interface Props {
   src: SimSource; store: Store; worldKey: string; tickKey: number; chargesInPnl: boolean;
   onCharges: (on: boolean) => void; download: (name: string, text: string, mime: string) => void;
+  /** Multiplayer (0.25.0): the badge says MULTI; each competition has its own journal. */
+  multi?: boolean;
 }
 type Entries = Record<number, JournalEntryV1 | undefined>;
 const pnlClass = (v: number | null) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 'down' : '');
 const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 
-export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCharges, download }: Props) {
+export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCharges, download, multi }: Props) {
   void tickKey;
   const trades = src.closedTrades();
   const [entries, setEntries] = useState<Entries>({});
@@ -26,6 +28,7 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
   const [sel, setSel] = useState<number | null>(trades[0]?.id ?? null);
   const [filter, setFilter] = useState<'all' | 'todo'>('all');
   const [saveMsg, setSaveMsg] = useState('');
+  const [brk, setBrk] = useState<'setup' | 'rules' | 'mistakes'>('setup');
   const timers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
 
   // reviews are stored one row per trade; load the ones this market has
@@ -71,7 +74,7 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
     <div className="journal">
       <div className="j-main">
         <section className="card j-stats" aria-label="Journal numbers">
-          <div className="head"><h2>Paper journal</h2><span className="pill sim">SIM</span></div>
+          <div className="head"><h2>Paper journal</h2><span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span></div>
           <div className="tiles">
             <Tile label="Trades" value={String(stats.trades)} sub={`${stats.reviewed} reviewed`} />
             <Tile label="Win rate" value={pct(stats.winRate)} sub={`${stats.wins} won · ${stats.losses} lost`} />
@@ -83,7 +86,8 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
             <Tile label="R (NIFTY points)" value={stats.totalR == null ? '–' : sgn(stats.totalR) + 'R'} cls={pnlClass(stats.totalR)}
               sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : 'Add a planned SL to see R'} />
           </div>
-          <p className="note">Simulated market. These numbers are practice results; they do not prove an edge in the real market. Small samples can mislead.</p>
+          <Breakdown view={brk} onView={setBrk} rows={brk === 'setup' ? bySetup(trades, entries, chargesInPnl) : brk === 'rules' ? byRules(trades, entries, chargesInPnl) : byMistake(trades, entries, chargesInPnl)} />
+          <p className="note">{multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
         </section>
 
         <section className="card j-list" aria-label="Closed trades">
@@ -124,6 +128,43 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
 
       {t ? <Review key={t.id} t={t} e={entries[t.id]} chargesInPnl={chargesInPnl} edit={p => edit(t.id, p)} saveMsg={saveMsg} /> :
         <aside className="card j-detail"><p className="note">Choose a trade to review it.</p></aside>}
+    </div>
+  );
+}
+
+/** The journal's breakdown (0.25.0): the same numbers by entry type, by rules followed, or by mistake. */
+function Breakdown({ view, onView, rows }: { view: 'setup' | 'rules' | 'mistakes'; onView: (v: 'setup' | 'rules' | 'mistakes') => void; rows: GroupRow[] }) {
+  const mist = view === 'mistakes';
+  return (
+    <div className="j-break">
+      <div className="j-break-head"><h3>Breakdown</h3>
+        <div className="seg" role="group" aria-label="Breakdown by">
+          {([['setup', 'Entry type'], ['rules', 'Rules followed'], ['mistakes', 'Mistakes']] as const).map(([k, l]) =>
+            <button key={k} className={view === k ? 'on' : ''} aria-pressed={view === k} onClick={() => onView(k)}>{l}</button>)}
+        </div>
+      </div>
+      {mist && !rows.length ? <p className="muted small">No mistakes marked yet. In a trade's review: Loss category and Psychology.</p> : (
+        <div className="table-box"><table className="j-btable" aria-label={`Breakdown by ${view === 'setup' ? 'entry type' : view === 'rules' ? 'rules followed' : 'mistake'}`}>
+          <thead><tr>
+            <th>{view === 'setup' ? 'Entry' : view === 'rules' ? 'Rules' : 'Mistake'}</th><th className="num">Trades</th>
+            {mist && <th className="num">Lost ₹</th>}
+            <th className="num">Win rate</th><th className="num">Net ₹</th><th className="num">Per trade</th>
+            {!mist && <th className="num">Profit factor</th>}<th className="num">Avg R</th>
+          </tr></thead>
+          <tbody>{rows.map(r => (
+            <tr key={r.key} className={r.trades ? '' : 'muted'}>
+              <td>{r.label}{r.trades > 0 && r.trades < FEW_TRADES && <span className="j-few" title={`Fewer than ${FEW_TRADES} trades: too few to judge`}> · few trades</span>}</td>
+              <td className="num">{r.trades}</td>
+              {mist && <td className={'num ' + pnlClass(r.lost)}>{inr(r.lost)}</td>}
+              <td className="num">{pct(r.winRate)}{r.range && <small className="j-range" title="95% range for this many trades"> {Math.round(r.range[0] * 100)}–{Math.round(r.range[1] * 100)}%</small>}</td>
+              <td className={'num ' + pnlClass(r.trades ? r.net : null)}>{r.trades ? inr(r.net) : '–'}</td>
+              <td className={'num ' + pnlClass(r.perTrade)}>{r.perTrade == null ? '–' : inr(r.perTrade)}</td>
+              {!mist && <td className="num">{r.profitFactor == null ? '–' : r.profitFactor.toFixed(2)}</td>}
+              <td className={'num ' + pnlClass(r.avgR)} title={r.rTrades ? `${r.rTrades} trade${r.rTrades === 1 ? '' : 's'} with a planned SL` : 'Add a planned SL in the review to see R'}>{r.avgR == null ? '–' : sgn(r.avgR) + 'R'}</td>
+            </tr>))}
+          </tbody>
+        </table></div>)}
+      <p className="muted small">{mist ? 'Lost ₹: the losing trades with this mark. One trade can carry several marks. Valid Loss is not a mistake and is left out.' : 'Win rate range: where the true win rate lies (95%) for this many trades.'}</p>
     </div>
   );
 }

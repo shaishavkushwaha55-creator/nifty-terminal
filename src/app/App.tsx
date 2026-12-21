@@ -580,7 +580,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={openSettings}>Open Settings</button></div>}
-      {ws === 'journal' && <JournalView src={src} store={store} worldKey={wk} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl}
+      {ws === 'journal' && <JournalView src={src} store={store} worldKey={wk} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>

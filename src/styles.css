@@ -23,7 +23,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .up { color: var(--profit); }
 .down, .dn { color: var(--loss); }
 .spacer { flex: 1; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: -1px; }
 h1, h2, h3 { margin: 0; }
 h2 { font-size: 14px; font-weight: 800; }
 h3 { font-size: 13px; font-weight: 800; margin: 18px 0 8px; }
@@ -121,7 +121,7 @@ body.resizing .chart-host canvas { pointer-events: none; }
 .pill { padding: 3px 9px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line2); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .pill.sim { background: var(--iris-soft); color: var(--iris); border-color: transparent; }
 [data-theme='graphite'] .pill.sim, [data-theme='midnight'] .pill.sim, [data-theme='contrast'] .pill.sim { color: #c9c2ff; }
-.table-box { overflow-x: auto; }
+.table-box { overflow-x: auto; position: relative; }   /* relative: hidden screen-reader text inside a wide table stays in the box, so the page never scrolls sideways (0.25.0) */
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th, td { text-align: right; padding: 6px 5px; border-bottom: 1px solid var(--line); }
 thead th { color: var(--muted); font-weight: 700; font-size: 11.5px; }
@@ -254,7 +254,7 @@ tr.atm { background: var(--iris-soft); }
 .chip-btn { border: 1px solid var(--line2); background: var(--raised); color: var(--muted); border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 700; }
 .chip-btn.on { background: var(--iris-soft); color: var(--iris); border-color: var(--iris); }
 .verdict { margin-bottom: 9px; font-weight: 700; }
-@media (max-width: 1000px) { .journal { grid-template-columns: 1fr; } .j-detail { position: static; max-height: none; } }
+@media (max-width: 1000px) { .journal { grid-template-columns: minmax(0, 1fr); } .j-detail { position: static; max-height: none; min-width: 0; } }   /* minmax(0, …): a wide table scrolls inside its box, the page never scrolls sideways (0.25.0) */
 
 /* Drawing tools (app 0.9.0) */
 .dock > .seg.full { overflow-x: auto; scrollbar-width: none; }
@@ -621,3 +621,12 @@ tr.atm { background: var(--iris-soft); }
 .iv-box b { font-size: 16px; min-width: 2ch; }
 /* Label position in a drawing's Text settings (0.24.0) */
 .ds-lab { font-size: 12px; color: var(--muted); min-width: 56px; }
+/* Journal breakdown (0.25.0) */
+.j-break { margin-top: 14px; display: grid; gap: 8px; }
+.j-break-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.j-break-head h3 { margin: 0; font-size: 14px; }
+.j-btable td, .j-btable th { white-space: nowrap; padding: 6px 8px; text-align: left; }
+.j-btable tbody tr { border-top: 1px solid var(--line); }
+.j-btable th.num, .j-btable td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.j-btable tr.muted td { color: var(--muted); }
+.j-few, .j-range { color: var(--muted); font-size: 11px; font-weight: 400; }
