@@ -28,6 +28,12 @@ export function gateMessage(j: Record<string, unknown>): string {
     case 'not_owner_target': return "The organizer's own account cannot be changed from here.";
     case 'not_found': return 'That user or code no longer exists.';
     case 'too_many_invites': return 'There are 50 invite codes already. Remove some first.';
+    case 'order': return String(j.message || 'The order was not placed.');
+    case 'mp_closed': return 'The Multiplayer market is closed. Orders can be placed from 09:15 (IST, Monday to Friday).';
+    case 'mp_off': return 'No Multiplayer market is running.';
+    case 'mp_running': return 'A Multiplayer market is already running. Stop it first, or replace it.';
+    case 'bad_date': return 'Choose a first day that is today (before 15:30) or later.';
+    case 'bad_price': return 'Choose a start price between 1,000 and 2,00,000.';
     case 'too_many_docs': return 'You have 3,000 saved items (each drawing counts one). Delete some drawings first.';
     case 'no_setup_code': return 'There is no valid setup code. In your Apps Script editor run "setup" again and use the new code within 30 minutes.';
     case 'bad_id': return 'User ID must be 3 to 32 characters: letters, numbers, dot, dash or underscore.';

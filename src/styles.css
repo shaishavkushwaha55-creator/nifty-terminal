@@ -610,3 +610,4 @@ tr.atm { background: var(--iris-soft); }
 .mp-players { margin-left: auto; }
 @media (max-width: 640px) { .mp-rules { display: none; } .mp-strip { gap: 8px; } }
 .pill.sim.multi { background: rgba(255,176,32,0.16); color: var(--real); }
+.mp-me { padding: 2px 8px; border-radius: 999px; background: var(--iris-soft); }

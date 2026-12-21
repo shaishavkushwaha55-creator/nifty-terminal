@@ -30,7 +30,7 @@ interface Props {
   ticket: TicketPreset | null;
   risk: RiskPrefs;
   /** Multiplayer (0.21.0): the shared market; no Market Lab, and trading waits for the gatekeeper (0.21.1). */
-  multi?: { name: string; players: number } | null;
+  multi?: { name: string; players: number; closedText: string } | null;
 }
 
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi }: Props) {
@@ -84,7 +84,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi ? 'Multiplayer trading opens with the next update (0.21.1): your orders go to the gatekeeper, which fills them at its price, so everyone trades the same market fairly. Until then you can watch, chart and plan here.' : undefined} />}
+        lockedText={multi ? multi.closedText : undefined} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
       {tab === 'lab' && !multi && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
       {tab === 'sim' && multi && (
@@ -97,7 +97,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <dt>NIFTY MULTI</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>Players</dt><dd className="mono">{multi.players}</dd>
           </dl>
-          <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Not real NIFTY data.</p>
+          <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Your orders are filled by the gatekeeper at the price of that moment, with the same option model as this chain; stops and targets are checked there too, even while you are away. Not real NIFTY data.</p>
         </section>
       )}
       {tab === 'sim' && !multi && (

@@ -8,12 +8,13 @@ export function MpBoardStrip({ feed }: { feed: MultiFeed }) {
     <div className="mp-strip" role="region" aria-label="Multiplayer board">
       <span className="mp-tag">MULTIPLAYER</span>
       <b className="mp-name">{mp.name || 'Competition'}</b>
-      <span className="muted mp-rules">{inr(mp.capital)} each · same market for all</span>
+      <span className="muted mp-rules">{inr(mp.capital)} each · ranked by equity after charges</span>
       <span className="mp-top" aria-label="Top 3">
         {b && b.top.length
           ? b.top.slice(0, 3).map((t, i) => <span key={i} className="mp-rank"><b className={'medal m' + (i + 1)}>{i + 1}</b>{t.name} <span className="mono">{inr(t.equity)}</span></span>)
-          : <span className="muted">Top 3 starts with trading (next update)</span>}
+          : <span className="muted">No trades yet</span>}
       </span>
+      {b?.me && <span className="mp-me">You <b className="mono">#{b.me.rank}</b> <span className="mono">{inr(b.me.equity)}</span></span>}
       <span className="mp-players"><b className="mono">{b ? b.players : '–'}</b> <span className="muted">players</span></span>
       {err && <span className="err mp-err">Reconnecting…</span>}
     </div>

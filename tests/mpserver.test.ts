@@ -122,3 +122,90 @@ describe('Multiplayer market on the gatekeeper (0.21.0)', () => {
     expect(w.post({ op: 'adminMpStart', token: w.admin, start: '2026-12-22', price: 25000 }).mp.price0).toBe(25000);   // a new one may start
   });
 });
+
+describe('Multiplayer trading on the gatekeeper (0.21.1)', () => {
+  const EXP = 4;                                                   // Tue 29 Dec = day 4 (22, 23, 24, 28, 29)
+  const setup = () => {
+    const w = world();
+    w.post({ op: 'adminMpStart', token: w.admin, start: '2026-12-22', price: 24000, name: 'Cup' });
+    const conf = JSON.parse(w.props.get('mp')!); conf.seed = 777; w.props.set('mp', JSON.stringify(conf)); w.cache.delete('mp:conf');   // a known market
+    const code = w.post({ op: 'adminInviteCreate', token: w.admin, max: 1 }).invite.code;
+    const neha = w.post({ op: 'signup', invite: code, id: 'neha', name: 'Neha', password: 'player-pass-2' }).token as string;
+    return { ...w, neha };
+  };
+  const serverMarket = async (w: ReturnType<typeof setup>) => {
+    const { MpMarket } = await import('../src/core/mp/fills');
+    const conf = JSON.parse(w.props.get('mp')!);
+    return new MpMarket(conf.tail, conf.start, k => JSON.parse(w.cache.get(`mpt:${conf.id}:${k}`)!));
+  };
+  it('a market order fills at the gatekeeper\'s ask now; the market must be open', async () => {
+    const w = setup();
+    const o = { inst: { type: 'CE', K: 24000, exp: EXP }, side: 1, lots: 2, type: 'MKT' };
+    w.clock.t = ist('2026-12-22', 9, 0);
+    expect(w.post({ op: 'mpOrder', token: w.player, o }).code).toBe('mp_closed');
+    w.clock.t = ist('2026-12-22', 10, 30, 0);                    // step 1,500
+    const r = w.post({ op: 'mpOrder', token: w.player, o, device: 'phone-1' });
+    expect(r.ok).toBe(true);
+    const mk = (await serverMarket(w)).at(0, 1500), q = mk.quote({ type: 'CE', K: 24000, exp: EXP });
+    const pos = r.acct.state.pos[`${EXP}|24000|CE`];
+    expect(pos).toMatchObject({ q: 130, avg: q.ask });
+    expect([r.acct.dev, r.acct.n, r.acct.cash0, r.acct.lot]).toEqual(['phone-1', 1, 500000, 65]);
+    expect(JSON.stringify(r)).not.toContain(String(JSON.parse(w.props.get('mp')!).seed));
+    const acts = w.post({ op: 'adminActivity', token: w.admin, limit: 5 }).items.map((a: { event: string }) => a.event);
+    expect(acts[0]).toBe(`MULTI Buy 2 lots NIFTY 29 Dec 24000 CE at ${q.ask}`);
+    // the other player has nothing of it
+    w.clock.t += 3000;
+    expect(w.post({ op: 'mpTick', token: w.neha, k: 0, step: 1501, ver: -1 }).acct).toBeUndefined();
+    w.clock.t = ist('2026-12-25', 11, 0);                         // Christmas
+    expect(w.post({ op: 'mpOrder', token: w.player, o }).code).toBe('mp_closed');
+  });
+  it('checks: an expiry from the list, a strike on the 50 grid, enough balance', () => {
+    const w = setup();
+    w.clock.t = ist('2026-12-22', 11, 0);
+    const o = (x: Record<string, unknown>) => ({ inst: { type: 'CE', K: 24000, exp: EXP }, side: 1, lots: 1, type: 'MKT', ...x });
+    expect(w.post({ op: 'mpOrder', token: w.player, o: o({ inst: { type: 'CE', K: 24000, exp: 3 } }) }).message).toBe('Choose an expiry from the list.');
+    expect(w.post({ op: 'mpOrder', token: w.player, o: o({ inst: { type: 'CE', K: 24010, exp: EXP } }) }).message).toBe('Choose a strike from the chain.');
+    expect(w.post({ op: 'mpOrder', token: w.player, o: o({ inst: { type: 'CE', K: 20000, exp: EXP }, lots: 200 }) }).message).toMatch(/^Not enough balance: this order needs about ₹/);
+    expect(w.post({ op: 'mpOrder', token: w.player, o: o({ lots: 0 }) }).message).toBe('Enter 1 to 200 lots.');
+    expect(w.post({ op: 'mpOrder', token: w.player, o: o({ type: 'XX' }) }).code).toBe('bad_request');
+  });
+  it('a NIFTY-level stop fills while its owner is away; the standings count it; exits and cancels work', async () => {
+    const w = setup();
+    w.clock.t = ist('2026-12-22', 10, 0, 0);
+    const mk0 = (await (async () => { w.post({ op: 'mpBars', token: w.player }); return serverMarket(w); })()).at(0, 900);
+    const sl = mk0.spot() - 10;
+    const r = w.post({ op: 'mpOrder', token: w.player, o: { inst: { type: 'CE', K: 24000, exp: EXP }, side: 1, lots: 1, type: 'MKT', ulSL: sl, ulTP: mk0.spot() + 2000 } });
+    expect(r.acct.state.orders.map((o: { type: string; lvl: number }) => [o.type, o.lvl])).toEqual([['ULX', mk0.spot() + 2000], ['ULX', sl]]);
+    // the player goes away; at 15:31 the organizer looks at the standings
+    const tape = JSON.parse(w.cache.get([...w.cache.keys()].find(k => k.startsWith('mpt:') && k.endsWith(':0'))!)!);
+    const st = decodeSteps(tape.open, tape.steps), hit = st.lo.findIndex((lo, i) => i >= 900 && lo <= sl);
+    w.clock.t = ist('2026-12-22', 15, 31, 0);
+    const stand = w.post({ op: 'adminMp', token: w.admin }).standings;
+    expect(stand.map((x: { name: string }) => x.name).sort()).toEqual(['Neha', 'Rahul', 'SHAI0412']);
+    const acct = w.post({ op: 'mpTick', token: w.player, k: 0, step: DAY_STEPS, ver: -1 }).acct;
+    expect(hit).toBeGreaterThan(900);
+    {
+      expect(acct.state.closed[0]).toMatchObject({ exitWhy: 'Nifty stop level hit', spotOut: st.last[hit] });
+      expect(acct.state.orders).toEqual([]);
+      expect(w.post({ op: 'adminActivity', token: w.admin, limit: 20 }).items.some((a: { event: string; detail: string }) => a.event.startsWith('MULTI sold 1 lot') && a.detail === 'Nifty stop level hit')).toBe(true);
+      const me = stand.find((x: { name: string }) => x.name === 'Rahul');
+      const closed = acct.state.closed[0];
+      expect(me.equity).toBeCloseTo(500000 + closed.gross - closed.charges, 1);
+    }
+    // next day: a limit order, cancelled; a position, exited
+    w.clock.t = ist('2026-12-23', 11, 0, 0);
+    const lim = w.post({ op: 'mpOrder', token: w.neha, o: { inst: { type: 'PE', K: 24000, exp: EXP }, side: 1, lots: 1, type: 'LMT', px: 0.05 } });
+    expect(lim.acct.state.orders.length).toBe(1);
+    expect(w.post({ op: 'mpCancel', token: w.neha, id: lim.acct.state.orders[0].id }).acct.state.orders).toEqual([]);
+    const b = w.post({ op: 'mpOrder', token: w.neha, o: { inst: { type: 'PE', K: 24000, exp: EXP }, side: 1, lots: 3, type: 'MKT' } });
+    w.clock.t += 60_000;
+    const x = w.post({ op: 'mpExit', token: w.neha, key: `${EXP}|24000|PE` });
+    expect(x.acct.state.closed[0]).toMatchObject({ exitWhy: 'Manual exit', qty: 195 });
+    expect(x.acct.n).toBe(b.acct.n);
+    expect(w.post({ op: 'mpExit', token: w.neha, key: `${EXP}|24000|PE` }).message).toBe('That position is already closed.');
+    const board = w.post({ op: 'mpTick', token: w.neha, k: 1, step: 0, ver: -1 }).board;
+    expect(board.players).toBe(3);
+    expect(board.top.length).toBe(3);
+    expect(board.me.rank).toBeGreaterThanOrEqual(1);
+  });
+});

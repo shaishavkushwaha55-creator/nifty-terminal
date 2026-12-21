@@ -103,9 +103,12 @@ function handle_(req) {
     case 'revoke': return withLock_(function () { return revoke_(s, String(req.session || '')); });
     case 'password': return withLock_(function () { return changePassword_(req, s); });
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
-    case 'mpInfo': return mpInfo_();
-    case 'mpBars': return mpBars_();
-    case 'mpTick': return mpTick_(Number(req.k), Number(req.step));
+    case 'mpInfo': return mpInfo_(s);
+    case 'mpBars': return mpBars_(s);
+    case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
+    case 'mpOrder': return mpTrade_(s, 'order', req);
+    case 'mpCancel': return mpTrade_(s, 'cancel', req);
+    case 'mpExit': return mpTrade_(s, 'exit', req);
   }
   if (typeof req.op === 'string' && req.op.indexOf('admin') === 0) {
     if (s.uid !== ADMIN_UID) return { ok: false, code: 'forbidden' };
@@ -119,7 +122,7 @@ function handle_(req) {
       case 'adminInvites': return { ok: true, invites: listInvites_() };
       case 'adminInviteCreate': return withLock_(function () { return createInvite_(s, req); });
       case 'adminInviteRevoke': return withLock_(function () { return revokeInvite_(s, String(req.code || '')); });
-      case 'adminMp': return { ok: true, mp: mpPublic_(mpConf_()), clock: mpClockNow_(mpConf_()), made: mpMade_(mpConf_()) };
+      case 'adminMp': { var cf = mpConf_(); return { ok: true, mp: mpPublic_(cf), clock: mpClockNow_(cf), made: mpMade_(cf), standings: cf ? mpStandings_(cf, true) : [] }; }
       case 'adminMpStart': return withLock_(function () { return mpStart_(s, req); });
       case 'adminMpStop': return withLock_(function () { return mpStop_(s); });
     }
@@ -538,24 +541,43 @@ function mpDayBars_(conf, k) {
   c.put(key, JSON.stringify(bars), 21600);
   return bars;
 }
-function mpBoard_(conf) {
-  var c = CacheService.getScriptCache(), hit = c.get('mp:board:' + conf.id);
-  if (hit) { try { return JSON.parse(hit); } catch (x) { /* count again */ } }
-  var o = owner_(), list = (o ? [o] : []).concat(players_()).filter(function (a) { return !a.disabled; });
-  var board = { players: list.length, top: [] };          // equity comes with trading (0.21.1)
-  c.put('mp:board:' + conf.id, JSON.stringify(board), 60);
-  return board;
+/** Everyone's equity (after charges) at the price now, best first; worked out at most every 20 s. Every account is
+ *  played up to now first, so a stop that hit while its owner was away counts. */
+function mpStandings_(conf, fresh) {
+  var c = CacheService.getScriptCache(), key = 'mp:stand:' + conf.id, hit = fresh ? null : c.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* again */ } }
+  var clock = mpClockNow_(conf), G = mpG_(clock);
+  if (G > 0) mpEnsure_(conf, MAARG_MP.kOf(G));
+  var list = withLock_(function () {
+    var o = owner_(), people = (o ? [o] : []).concat(players_()).filter(function (a) { return !a.disabled; });
+    var mk = G > 0 ? mpMk_(conf) : null, out = [];
+    if (mk) mk.atG(G);
+    people.forEach(function (p) {
+      var a = mpAcctLoad_(conf, p.uid), eq = conf.capital, n = 0;
+      if (a && mk) { mpAdvance_(conf, a, { uid: p.uid, id: p.id, name: p.name || p.id }, mk, G); mk.atG(G); eq = MAARG_MP.equity(a, mk); n = a.n; }
+      out.push({ uid: p.uid, name: p.name || p.id, equity: eq, trades: n });
+    });
+    out.sort(function (x, y) { return y.equity - x.equity || (x.name < y.name ? -1 : 1); });
+    return out;
+  });
+  c.put(key, JSON.stringify(list), 20);
+  return list;
+}
+function mpBoard_(conf, uid) {
+  var list = mpStandings_(conf, false), me = null;
+  for (var i = 0; i < list.length; i++) if (list[i].uid === uid) me = { rank: i + 1, equity: list[i].equity };
+  return { players: list.length, top: list.slice(0, 3).map(function (x) { return { name: x.name, equity: x.equity }; }), me: me };
 }
 
-function mpInfo_() {
+function mpInfo_(s) {
   var conf = mpConf_();
   if (!conf) return { ok: true, mp: null, version: MAARG_MP.MP_VERSION };
-  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf), board: mpBoard_(conf), version: MAARG_MP.MP_VERSION };
+  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf), board: mpBoard_(conf, s.uid), version: MAARG_MP.MP_VERSION };
 }
 
 /** Everything that has happened so far: finished days as candles, and today's finished minutes plus the steps of the
  *  minute in progress. Nothing after this moment. */
-function mpBars_() {
+function mpBars_(s) {
   var conf = mpConf_();
   if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), days: [], today: null };
   var clock = mpClockNow_(conf), open = clock.status === 'open';
@@ -568,15 +590,17 @@ function mpBars_() {
     today = { k: clock.k, date: tt.date, prev: tt.prev, open: tt.open, bars: MAARG_MP.barsOf(tt.open, st, whole), from: whole,
       steps: MAARG_MP.encodeSteps(tt.open, st, whole, clock.step) };
   }
-  return { ok: true, mp: mpPublic_(conf), clock: clock, days: days, today: today, board: mpBoard_(conf) };
+  return { ok: true, mp: mpPublic_(conf), clock: clock, days: days, today: today, board: mpBoard_(conf, s.uid), acct: mpMine_(conf, s, clock) };
 }
 
 /** The steps after (day k, step) up to now. A device behind by a day gets the rest of its day first. */
-function mpTick_(k, step) {
+function mpTick_(s, k, step, ver) {
   var conf = mpConf_();
   if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), steps: '' };
   var clock = mpClockNow_(conf);
-  var res = { ok: true, clock: clock, board: mpBoard_(conf), k: k, from: step, steps: '' };
+  var res = { ok: true, clock: clock, board: mpBoard_(conf, s.uid), k: k, from: step, steps: '' };
+  var mine = mpMine_(conf, s, clock);
+  if (mine && mine.ver !== ver) res.acct = mine;
   if (!(k >= 0) || !(step >= 0) || step > MAARG_MP.DAY_STEPS || k !== Math.floor(k) || step !== Math.floor(step)) return res;
   if (step === MAARG_MP.DAY_STEPS) { k = k + 1; step = 0; res.k = k; res.from = 0; }
   if (k > clock.k) return res;                                    // that day has not started
@@ -586,6 +610,100 @@ function mpTick_(k, step) {
   var t = mpTape_(conf, k), st = MAARG_MP.decodeSteps(t.open, t.steps), to = Math.min(upTo, step + MP_MAX_STEPS);
   res.open = t.open; res.date = t.date; res.steps = MAARG_MP.encodeSteps(t.open, st, step, to);
   return res;
+}
+
+// ---------------------------------------------------------------- Multiplayer trading (app 0.21.1)
+// Each player's paper account lives here: orders are filled by this script at the price of the step now, with the
+// terminal's own account code; pending orders and expiry settlement are played step by step whenever the account is
+// next looked at (by its owner's device or for the standings), so a stop counts even while its owner is away.
+function mpG_(clock) { return Math.max(0, clock.k * MAARG_MP.DAY_STEPS + clock.step); }
+function mpMk_(conf) { return new MAARG_MP.MpMarket(conf.tail, conf.start, function (k) { return mpTape_(conf, k); }); }
+function mpAcctLoad_(conf, uid) {
+  var c = CacheService.getScriptCache(), hit = c.get('mpa:' + conf.id + ':' + uid);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* read it again */ } }
+  var sh = mpTab_(), paths = pathsOf_(sh), r = paths.indexOf('mpa/' + conf.id + '/' + uid);
+  if (r < 1) return null;
+  var a = JSON.parse(jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]));
+  c.put('mpa:' + conf.id + ':' + uid, JSON.stringify(a), 21600);
+  return a;
+}
+/** The cache always; the sheet when something real changed (an order or a fill). */
+function mpAcctSave_(conf, a, durable) {
+  var json = JSON.stringify(a);
+  CacheService.getScriptCache().put('mpa:' + conf.id + ':' + a.uid, json, 21600);
+  if (!durable) return;
+  var sh = mpTab_(), paths = pathsOf_(sh), path = 'mpa/' + conf.id + '/' + a.uid, r = paths.indexOf(path);
+  if (r < 1) r = paths.length;
+  var parts = pieces_(json);
+  if (parts.length > MAX_COLS - 2) throw new Error('account too large');
+  var width = Math.max(3, 2 + parts.length, sh.getLastColumn()), vals = [path, String(now_())].concat(parts);
+  while (vals.length < width) vals.push('');
+  writeRow_(sh, r + 1, vals, width);
+}
+/** Plays an account up to G; saves and notes any fills. Call inside the lock. */
+function mpAdvance_(conf, a, who, mk, G) {
+  var fills = MAARG_MP.advance(a, mk, G);
+  mpAcctSave_(conf, a, fills.length > 0);
+  fills.reverse().forEach(function (t) { activity_(who, 'MULTI ' + (t.side > 0 ? 'bought ' : 'sold ') + t.qty / a.lot + (t.qty / a.lot === 1 ? ' lot ' : ' lots ') + t.name + ' at ' + t.px, t.why); });
+  return fills;
+}
+function mpAcctOut_(a) { return { state: a.state, ver: a.ver, lot: a.lot, cash0: a.cash0, dev: a.dev, n: a.n }; }
+/** This player's account now (played up to now when it has orders or positions), or null before their first order. */
+function mpMine_(conf, s, clock) {
+  var a = mpAcctLoad_(conf, s.uid);
+  if (!a) return null;
+  var st = a.state || {}, busy = (st.orders && st.orders.length) || Object.keys(st.pos || {}).some(function (k) { return st.pos[k].q; });
+  var G = mpG_(clock);
+  if (busy && G > a.upTo) {
+    mpEnsure_(conf, MAARG_MP.kOf(G));
+    a = withLock_(function () { var b = mpAcctLoad_(conf, s.uid), mk = mpMk_(conf); mpAdvance_(conf, b, s, mk, G); return b; });
+  }
+  return mpAcctOut_(a);
+}
+/** An order, a cancel or an exit, filled by this script at the price of the step now. */
+function mpTrade_(s, kind, req) {
+  var conf = mpConf_();
+  if (!conf || !conf.on) return { ok: false, code: 'mp_off' };
+  var clock = mpClockNow_(conf);
+  if (kind !== 'cancel' && (clock.status !== 'open' || clock.step < 1)) return { ok: false, code: 'mp_closed' };
+  mpEnsure_(conf, Math.max(0, clock.k));
+  return withLock_(function () {
+    var cl = mpClockNow_(conf), G = mpG_(cl), mk = mpMk_(conf), me = accountOf_(s);
+    var a = mpAcctLoad_(conf, s.uid) || MAARG_MP.newMpAccount(s.uid, me ? me.name || me.id : s.uid, conf.lot, conf.capital, G);
+    mpAdvance_(conf, a, s, mk, G);
+    if (G < 1) return { ok: false, code: 'mp_closed' };
+    mk.atG(G);
+    var A = MAARG_MP.accountOf(a), msg = null, what = '';
+    if (kind === 'cancel') { MAARG_MP.cancelOrder(A, Number(req.id)); what = 'cancelled an order'; }
+    else if (kind === 'exit') {
+      var key = String(req.key || ''), p = A.pos[key];
+      if (!p || !p.q) return { ok: false, code: 'order', message: 'That position is already closed.' };
+      what = 'closed ' + mk.iname(p.inst) + ' at market';
+      MAARG_MP.closePos(A, mk, key);
+    } else {
+      var o = req.o || {}, inst = o.inst || {}, type = String(o.type || ''), side = Number(o.side), lots = Math.floor(Number(o.lots));
+      if (['FUT', 'CE', 'PE'].indexOf(inst.type) < 0 || [1, -1].indexOf(side) < 0 || ['MKT', 'LMT', 'SL'].indexOf(type) < 0) return { ok: false, code: 'bad_request' };
+      var ins = inst.type === 'FUT' ? { type: 'FUT' } : { type: inst.type, K: Math.round(Number(inst.K)), exp: Math.floor(Number(inst.exp)) };
+      if (ins.type !== 'FUT') {
+        if (!(ins.K > 0) || ins.K % 50 !== 0) return { ok: false, code: 'order', message: 'Choose a strike from the chain.' };
+        if (!mk.expiries().some(function (e) { return e.d === ins.exp; })) return { ok: false, code: 'order', message: 'Choose an expiry from the list.' };
+      }
+      var num = function (v) { var n = Number(v); return v == null || v === '' || !isFinite(n) ? null : n; };
+      if (side > 0 && ins.type !== 'FUT' && lots >= 1) {               // option buys use the account's cash, as in the terminal
+        var q = mk.quote(ins), px = type === 'LMT' ? (num(o.px) || 0) : type === 'SL' ? (num(o.trig) || q.ask) : q.ask, need = px * lots * a.lot, have = MAARG_MP.available(A);
+        if (need > have) return { ok: false, code: 'order', message: 'Not enough balance: this order needs about ₹' + Math.round(need).toLocaleString('en-IN') + ', available ₹' + Math.round(have).toLocaleString('en-IN') + '.' };
+      }
+      msg = MAARG_MP.place(A, mk, { inst: ins, side: side, lots: lots, type: type, px: num(o.px), trig: num(o.trig), tgt: num(o.tgt), sl: num(o.sl), ulTP: num(o.ulTP), ulSL: num(o.ulSL), src: String(o.src || '').slice(0, 40) });
+      if (msg) return { ok: false, code: 'order', message: msg };
+      what = (side > 0 ? 'Buy ' : 'Sell ') + lots + (lots === 1 ? ' lot ' : ' lots ') + mk.iname(ins) + (type === 'MKT' ? ' at ' + (A.trades[0] ? A.trades[0].px : '') : ' (' + type + ')');
+      a.n = (a.n || 0) + 1;
+    }
+    a.state = MAARG_MP.stateOf(A); a.ver++; a.dev = String(req.device || '').slice(0, 40);
+    mpAcctSave_(conf, a, true);
+    CacheService.getScriptCache().remove('mp:stand:' + conf.id);
+    activity_(s, 'MULTI ' + what, '');
+    return { ok: true, acct: mpAcctOut_(a), clock: cl };
+  });
 }
 
 function mpStart_(s, req) {
@@ -602,6 +720,7 @@ function mpStart_(s, req) {
   var rnd = function () { return parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) >>> 0; };
   var conf = { id: 'c' + Utilities.getUuid().replace(/-/g, '').slice(0, 6), seed: rnd() || 1, hseed: (rnd() % 2000000000) + 1, start: start, price0: price,
     capital: 500000, lot: 65, on: true, name: name, created: now_() };
+  conf.tail = MAARG_MP.historyTail(conf.hseed, start, price);     // the history's last 120 minutes (option IV looks back 100)
   mpSetConf_(conf);
   activity_(s, 'Master Control: started the Multiplayer market', (name ? name + ' · ' : '') + 'from ' + start + ' at ' + price);
   return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf) };
@@ -829,7 +948,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 59ff9ecfaab8a337 from: server/gatekeeper.gs, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/lab.ts, src/core/sim/nseHolidays.ts
+// build fb49cf2634ea50ef from: server/gatekeeper.gs, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
 // ======================================================================================================
 var MAARG_MP = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -1842,10 +1961,16 @@ var MAARG_MP = (function(exports) {
 	const DAY = 375;
 	const SPC = 20;
 	const DAY_STEPS = 7500;
+	/** Multiplayer history before the first day: the same 1 year of daily and 120 days of 1-minute candles for everyone. */
+	const MP_HISTORY = {
+		histDays: 250,
+		intraDays: 120,
+		history: "realistic"
+	};
 	const OPEN_SEC = 33300;
 	const IST_MS = 198e5;
-	const pad = (n) => String(n).padStart(2, "0");
-	const keyOfUTC = (d) => d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
+	const pad$1 = (n) => String(n).padStart(2, "0");
+	const keyOfUTC = (d) => d.getUTCFullYear() + "-" + pad$1(d.getUTCMonth() + 1) + "-" + pad$1(d.getUTCDate());
 	const utcOfKey = (key) => {
 		const [y, m, d] = key.split("-").map(Number);
 		return Date.UTC(y, m - 1, d);
@@ -2053,22 +2178,1629 @@ var MAARG_MP = (function(exports) {
 		if (!partial && n % 20 !== 0) bars.pop();
 		return bars;
 	}
+	function N(x) {
+		const t = 1 / (1 + .2316419 * Math.abs(x));
+		const p = .3989423 * Math.exp(-x * x / 2) * t * (.3193815 + t * (-.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+		return x > 0 ? 1 - p : p;
+	}
+	function bsFull(Sp, K, T, iv, type) {
+		if (T <= 0) return {
+			p: type === "CE" ? Math.max(0, Sp - K) : Math.max(0, K - Sp),
+			d: type === "CE" ? Sp > K ? 1 : 0 : Sp < K ? -1 : 0,
+			g: 0,
+			th: 0,
+			vega: 0
+		};
+		const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
+		const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
+		return {
+			p: Math.max(0, type === "CE" ? c : p),
+			d: type === "CE" ? N(d1) : N(d1) - 1,
+			g: nd / (Sp * v),
+			th: -Sp * nd * iv / (2 * Math.sqrt(T)) / 252,
+			vega: Sp * nd * Math.sqrt(T) / 100
+		};
+	}
+	/** Trading minutes left to the end of expiry day `expD`, now being minute m of day d. */
+	const minsLeftAt = (expD, d, m) => (expD - d) * 375 + (374 - m);
+	function timeToExpiry(expD, d, m) {
+		const left = minsLeftAt(expD, d, m);
+		return left <= 0 ? 0 : (left + Math.max(0, expD - d) * 67) / 94500;
+	}
+	/** Minute k's 40-minute realised volatility as an IV (c: closes, dd: day of each minute; minutes ≤ k). */
+	function ivAtMinute(k, c, dd) {
+		let sd = .0085 / Math.sqrt(375);
+		if (k > 40) {
+			const r = [];
+			for (let j = k - 39; j <= k; j++) if (dd(j) === dd(j - 1)) r.push(Math.log(c(j) / c(j - 1)));
+			if (r.length > 10) {
+				const mu = r.reduce((a, b) => a + b, 0) / r.length;
+				sd = Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / r.length);
+			}
+		}
+		return Math.min(.6, Math.max(.09, sd * Math.sqrt(94500) * .72 + .02));
+	}
+	/** ATM IV at minute i (0.15.1): a fixed average, 0.9 per minute over the last 60 minutes, of each minute's value. */
+	function ivAtmAt(i, ivAt) {
+		let num = 0, den = 0, w = 1;
+		for (let k = i; k >= 0 && k > i - 60; k--, w *= .9) {
+			num += w * ivAt(k);
+			den += w;
+		}
+		return num / den;
+	}
+	/** IV for a strike: ATM IV with the sim's term structure and skew. */
+	function skewIv(atm, K, Sp, expD, d, m) {
+		const k = Math.log(K / Sp), td = Math.max(.3, minsLeftAt(expD, d, m) / 375);
+		return Math.max(.05, atm * (1 + .1 * Math.exp(-td / 2)) - .6 * k + 4 * k * k);
+	}
+	const r05 = (x) => Math.round(x * 20) / 20;
+	/** An option's quote: mid (rounded to 0.05), a 0.4% spread, the Greeks; theta per day = a session and the night after it. */
+	function optionQuote(type, K, expD, Sp, d, m, atm) {
+		const t = timeToExpiry(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m), g = bsFull(Sp, K, t, vol, type);
+		const mid = Math.max(.05, r05(g.p)), sp = Math.max(.05, r05(mid * .004));
+		const perDay = expD > d ? 442 / 375 : 1;
+		return {
+			mid,
+			ltp: mid,
+			bid: Math.max(.05, r05(mid - sp / 2)),
+			ask: r05(mid + sp / 2),
+			iv: vol,
+			delta: g.d,
+			gamma: g.g,
+			theta: g.th * perDay,
+			vega: g.vega,
+			T: t,
+			expired: t <= 0
+		};
+	}
+	/** The expiries listed from day d, minute m: the next 4 weeklies (Tuesday, or Monday when Tuesday is a holiday) and
+	*  the next 2 monthlies (the month's last one). date(i): the date of day i; isTD: a trading day. */
+	function expiryDays(d, m, date, isTD) {
+		const out = [];
+		const tues = [];
+		for (let i = d; i < d + 75; i++) {
+			const x = date(i);
+			if (x.getDay() === 2 || x.getDay() === 1 && !isTD(new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1))) {
+				if (i > d || m < 374) tues.push(i);
+			}
+		}
+		const lastTue = (i) => {
+			const x = date(i);
+			return !tues.some((t) => t > i && date(t).getMonth() === x.getMonth());
+		};
+		tues.slice(0, 4).forEach((i) => out.push({
+			d: i,
+			monthly: lastTue(i)
+		}));
+		let months = 0;
+		for (const i of tues) {
+			if (lastTue(i) && !out.some((e) => e.d === i)) out.push({
+				d: i,
+				monthly: true
+			});
+			if (lastTue(i) && ++months >= 2) break;
+		}
+		out.sort((a, b) => a.d - b.d);
+		return out;
+	}
+	// src/core/calc/charges.ts
+	const ZERODHA_OPTIONS = {
+		brokeragePerOrder: 20,
+		sttSell: .0015,
+		exchangeTxn: 3553e-7,
+		sebiPerRupee: 1e-6,
+		gst: .18,
+		stampBuy: 3e-5,
+		asOf: "2026-12-20"
+	};
+	/** Ek round trip (buy phir sell) ke charges. buyPrem/sellPrem = premium per unit, qty = units. */
+	function roundTripCharges(buyPrem, sellPrem, qty, orders = 2, r = ZERODHA_OPTIONS) {
+		const bv = buyPrem * qty, sv = sellPrem * qty;
+		const brokerage = r.brokeragePerOrder * orders;
+		const stt = Math.round(sv * r.sttSell);
+		const exchange = (bv + sv) * r.exchangeTxn;
+		const sebi = (bv + sv) * r.sebiPerRupee;
+		const gst = r.gst * (brokerage + exchange + sebi);
+		const stamp = bv * r.stampBuy;
+		return {
+			brokerage,
+			stt,
+			exchange,
+			sebi,
+			gst,
+			stamp,
+			total: brokerage + stt + exchange + sebi + gst + stamp
+		};
+	}
+	// src/core/sim/paper.ts
+	const ikey = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
+	const newAccount = (lot = 65, cash0 = 5e5) => ({
+		lot,
+		cash0,
+		real: 0,
+		pos: {},
+		orders: [],
+		trades: [],
+		closed: [],
+		nid: 1,
+		cid: 1,
+		ver: 0,
+		log: []
+	});
+	/** Zerodha option charges for one closed piece (buy + sell orders). Futures: not counted yet (null). */
+	function closeCharges(inst, dir, entry, exit, qty) {
+		if (inst.type === "FUT") return null;
+		const c = dir > 0 ? roundTripCharges(entry, exit, qty) : roundTripCharges(exit, entry, qty);
+		return Math.round(c.total * 100) / 100;
+	}
+	function fill(A, m, inst, side, qty, px, why) {
+		const spot = () => m.spot(), stamp = () => m.stamp();
+		const k = ikey(inst), p = A.pos[k] || (A.pos[k] = {
+			inst,
+			q: 0,
+			avg: 0,
+			real: 0
+		}), q = p.q;
+		if (q === 0 || Math.sign(q) === side) {
+			if (q === 0) {
+				p.t0 = stamp();
+				p.why0 = why || "";
+				p.s0 = spot();
+				p.g0 = m.cursor();
+				p.sAvg = spot();
+			} else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty);
+			p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
+		} else {
+			const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir;
+			p.real += r;
+			A.real += r;
+			A.closed.unshift({
+				id: A.cid++,
+				name: m.iname(inst),
+				inst,
+				dir,
+				qty: cl,
+				lots: cl / A.lot,
+				entry: Math.round(p.avg * 100) / 100,
+				exit: px,
+				pts: Math.round((px - p.avg) * dir * 100) / 100,
+				gross: Math.round(r * 100) / 100,
+				charges: closeCharges(inst, dir, p.avg, px, cl),
+				openedAt: p.t0 || "",
+				closedAt: stamp(),
+				entryWhy: p.why0 || "",
+				exitWhy: why || "",
+				spotIn: p.s0 ?? null,
+				spotOut: spot()
+			});
+			if (A.closed.length > 5e3) A.closed.pop();
+			if (qty > Math.abs(q)) {
+				p.avg = px;
+				p.t0 = stamp();
+				p.why0 = why || "";
+				p.s0 = spot();
+				p.g0 = m.cursor();
+				p.sAvg = spot();
+			}
+		}
+		p.q += side * qty;
+		if (p.q === 0) p.avg = 0;
+		A.ver++;
+		A.trades.unshift({
+			t: stamp(),
+			name: m.iname(inst),
+			side,
+			qty,
+			px,
+			why: why || ""
+		});
+		if (A.trades.length > 200) A.trades.pop();
+		if (p.q === 0) A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k));
+	}
+	/** A new order: null when accepted (a market order fills at once), or why not. */
+	function place(A, m, o) {
+		const lots = Math.floor(+o.lots);
+		if (!(lots >= 1 && lots <= 200)) return "Enter 1 to 200 lots.";
+		if (o.inst.type !== "FUT" && m.T(o.inst.exp) <= 0) return "This expiry is over. Choose another one.";
+		const q = m.quote(o.inst), qty = lots * A.lot;
+		if (o.type === "LMT" && !(o.px > 0)) return "Enter a limit price.";
+		if (o.type === "SL") {
+			if (!(o.trig > 0)) return "Enter a trigger price.";
+			if (o.side > 0 ? o.trig <= q.ltp : o.trig >= q.ltp) return o.side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.";
+		}
+		const ord = {
+			id: A.nid++,
+			inst: o.inst,
+			side: o.side,
+			qty,
+			lots,
+			type: o.type,
+			px: o.px,
+			trig: o.trig,
+			tgt: o.tgt || null,
+			sl: o.sl || null,
+			ulTP: o.ulTP || null,
+			ulSL: o.ulSL || null,
+			t: m.stamp(),
+			src: o.src || ""
+		};
+		if (o.type === "MKT") {
+			exec(A, m, ord, o.side > 0 ? q.ask : q.bid);
+			return null;
+		}
+		A.orders.push(ord);
+		A.ver++;
+		return null;
+	}
+	function exec(A, m, ord, px) {
+		fill(A, m, ord.inst, ord.side, ord.qty, px, ord.exit ? ord.why : ord.src);
+		if (ord.exit) {
+			A.orders = A.orders.filter((o) => o.grp !== ord.grp);
+			return;
+		}
+		const sp = m.spot(), grp = "g" + ord.id, base = {
+			inst: ord.inst,
+			side: -ord.side,
+			qty: ord.qty,
+			exit: true,
+			grp,
+			t: m.stamp()
+		};
+		if (ord.tgt) A.orders.push(Object.assign({
+			id: A.nid++,
+			type: "LMT",
+			px: ord.tgt,
+			why: "Target hit"
+		}, base));
+		if (ord.sl) A.orders.push(Object.assign({
+			id: A.nid++,
+			type: "SL",
+			trig: ord.sl,
+			why: "Stop-loss hit"
+		}, base));
+		if (ord.ulTP) A.orders.push(Object.assign({
+			id: A.nid++,
+			type: "ULX",
+			lvl: ord.ulTP,
+			dir: Math.sign(ord.ulTP - sp) || 1,
+			why: "Nifty target level hit"
+		}, base));
+		if (ord.ulSL) A.orders.push(Object.assign({
+			id: A.nid++,
+			type: "ULX",
+			lvl: ord.ulSL,
+			dir: Math.sign(ord.ulSL - sp) || -1,
+			why: "Nifty stop level hit"
+		}, base));
+	}
+	/** Settles expired options at their intrinsic value and fills every order whose condition is met now. hi/lo: the
+	*  highest and lowest NIFTY traded in the step just played (a NIFTY-level order triggers on any of them, 0.15.1). */
+	function check(A, m, hi, lo) {
+		const sp = m.spot();
+		for (const k in A.pos) {
+			const p = A.pos[k];
+			if (p.q && p.inst.type !== "FUT" && m.T(p.inst.exp) <= 0) {
+				const intr = p.inst.type === "CE" ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp);
+				fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, "Expiry settlement (intrinsic value)");
+			}
+		}
+		for (const o of A.orders.slice()) {
+			if (!A.orders.includes(o)) continue;
+			if (o.inst.type !== "FUT" && m.T(o.inst.exp) <= 0) {
+				A.orders = A.orders.filter((x) => x !== o);
+				A.ver++;
+				continue;
+			}
+			if (o.type === "ULX") {
+				if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) {
+					const q = m.quote(o.inst);
+					A.orders = A.orders.filter((x) => x !== o);
+					exec(A, m, o, o.side > 0 ? q.ask : q.bid);
+				}
+				continue;
+			}
+			const q = m.quote(o.inst);
+			if (o.type === "LMT") {
+				if (o.side > 0 ? q.ask <= o.px : q.bid >= o.px) {
+					A.orders = A.orders.filter((x) => x !== o);
+					exec(A, m, o, o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px));
+				}
+			} else if (o.type === "SL") {
+				if (o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
+					A.orders = A.orders.filter((x) => x !== o);
+					exec(A, m, o, o.side > 0 ? q.ask : q.bid);
+				}
+			}
+		}
+	}
+	function cancelOrder(A, id) {
+		const o = A.orders.find((x) => x.id === id);
+		if (!o) return;
+		A.orders = A.orders.filter((x) => x !== o && !(o.grp && x.grp === o.grp && o.exit));
+		A.ver++;
+	}
+	function closePos(A, m, k) {
+		const p = A.pos[k];
+		if (!p || !p.q) return;
+		const q = m.quote(p.inst);
+		A.orders = A.orders.filter((o) => ikey(o.inst) !== k);
+		fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, "Manual exit");
+	}
+	function mtm(A, m) {
+		let u = 0;
+		for (const k in A.pos) {
+			const p = A.pos[k];
+			if (p.q) {
+				const q = m.quote(p.inst);
+				u += (q.ltp - p.avg) * p.q;
+			}
+		}
+		return {
+			real: A.real,
+			unreal: u,
+			total: A.real + u
+		};
+	}
+	/** The account as plain data, and putting it back. */
+	function stateOf(A) {
+		return JSON.parse(JSON.stringify({
+			real: A.real,
+			pos: A.pos,
+			orders: A.orders,
+			trades: A.trades,
+			closed: A.closed,
+			nid: A.nid,
+			cid: A.cid
+		}));
+	}
+	function setState(A, s) {
+		if (!s) return;
+		const c = JSON.parse(JSON.stringify(s));
+		A.real = +c.real || 0;
+		A.pos = c.pos || {};
+		A.orders = c.orders || [];
+		A.trades = c.trades || [];
+		A.closed = c.closed || [];
+		A.nid = c.nid || 1;
+		A.cid = c.cid || 1;
+		A.ver++;
+	}
+	/** Cash: starting capital + booked P&L − premium locked in open option buys (as the terminal shows it). */
+	function available(A) {
+		let locked = 0;
+		for (const k in A.pos) {
+			const p = A.pos[k];
+			if (p.q > 0 && p.inst.type !== "FUT") locked += p.avg * p.q;
+		}
+		return A.cash0 + A.real - locked;
+	}
+	// src/core/mp/fills.ts
+	const MON = [
+		"Jan",
+		"Feb",
+		"Mar",
+		"Apr",
+		"May",
+		"Jun",
+		"Jul",
+		"Aug",
+		"Sep",
+		"Oct",
+		"Nov",
+		"Dec"
+	];
+	const pad = (n) => String(n).padStart(2, "0");
+	const hhmm = (m) => {
+		const t = 555 + m;
+		return pad(Math.floor(t / 60)) + ":" + pad(t % 60);
+	};
+	const localDate = (key) => {
+		const [y, m, d] = key.split("-").map(Number);
+		return new Date(y, m - 1, d);
+	};
+	const keyOf = (x) => x.getFullYear() + "-" + pad(x.getMonth() + 1) + "-" + pad(x.getDate());
+	/** Steps of the competition so far (G): after step s (1…7,500) of day k is G = k × 7,500 + s. */
+	const kOf = (G) => Math.floor((G - 1) / DAY_STEPS);
+	const sOf = (G) => G - kOf(G) * DAY_STEPS;
+	var MpMarket = class {
+		start;
+		tape;
+		closes;
+		dayOf;
+		base;
+		steps = /* @__PURE__ */ new Map();
+		dates = /* @__PURE__ */ new Map();
+		ivCache = /* @__PURE__ */ new Map();
+		fullDays = 0;
+		k = 0;
+		s = 0;
+		m = 0;
+		i = 0;
+		price = 0;
+		hi = 0;
+		lo = 0;
+		constructor(tail, start, tape) {
+			this.start = start;
+			this.tape = tape;
+			this.closes = tail.c.slice();
+			this.dayOf = tail.d.slice();
+			this.base = tail.c.length;
+		}
+		stepsOf(k) {
+			let st = this.steps.get(k);
+			if (!st) {
+				const t = this.tape(k);
+				st = decodeSteps(t.open, t.steps);
+				this.steps.set(k, st);
+				st.open = t.open;
+			}
+			return st;
+		}
+		date(k) {
+			let d = this.dates.get(k);
+			if (!d) {
+				d = dateOfDay(this.start, k);
+				this.dates.set(k, d);
+			}
+			return d;
+		}
+		/** Puts the market just after step s (1 … 7,500) of day k. */
+		at(k, s) {
+			if (!(s >= 1 && s <= 7500)) throw new Error("bad step");
+			const dayStart = this.base + k * 375, m = Math.floor((s - 1) / 20), want = dayStart + m;
+			if (this.closes.length > dayStart && this.fullDays > k) this.fullDays = k;
+			if (this.closes.length > this.base + this.fullDays * 375) {
+				this.closes.length = this.base + this.fullDays * 375;
+				this.dayOf.length = this.closes.length;
+			}
+			while (this.fullDays < k) {
+				const st = this.stepsOf(this.fullDays), bars = barsOf(st.open, st);
+				for (const b of bars) {
+					this.closes.push(b[3]);
+					this.dayOf.push(this.fullDays);
+				}
+				this.fullDays++;
+			}
+			const st = this.stepsOf(k);
+			for (let mm = 0; mm < m; mm++) {
+				this.closes.push(st.last[mm * 20 + 20 - 1]);
+				this.dayOf.push(k);
+			}
+			this.closes.push(st.last[s - 1]);
+			this.dayOf.push(k);
+			this.k = k;
+			this.s = s;
+			this.m = m;
+			this.i = want;
+			this.price = st.last[s - 1];
+			this.hi = st.hi[s - 1];
+			this.lo = st.lo[s - 1];
+			return this;
+		}
+		atG(G) {
+			return this.at(kOf(G), sOf(G));
+		}
+		ivAtm() {
+			const i = this.i, c = (j) => this.closes[j], dd = (j) => this.dayOf[j];
+			return ivAtmAt(i, (kk) => {
+				const done = kk < i;
+				let v = done ? this.ivCache.get(kk) : void 0;
+				if (v === void 0) {
+					v = ivAtMinute(kk, c, dd);
+					if (done) this.ivCache.set(kk, v);
+				}
+				return v;
+			});
+		}
+		spot() {
+			return this.price;
+		}
+		quote(inst) {
+			const Sp = this.price;
+			if (inst.type === "FUT") return {
+				mid: Sp,
+				bid: Sp - .5,
+				ask: Sp + .5,
+				ltp: Sp
+			};
+			return optionQuote(inst.type, inst.K, inst.exp, Sp, this.k, this.m, this.ivAtm());
+		}
+		T(exp) {
+			return timeToExpiry(exp, this.k, this.m);
+		}
+		dlabel(k) {
+			const [, mo, d] = this.date(k).split("-").map(Number);
+			return pad(d) + " " + MON[mo - 1];
+		}
+		stamp() {
+			return this.dlabel(this.k) + " " + hhmm(this.m);
+		}
+		cursor() {
+			return this.k * 375 + this.m;
+		}
+		iname(inst) {
+			return inst.type === "FUT" ? "NIFTY SIM FUT" : `NIFTY ${this.dlabel(inst.exp)} ${inst.K} ${inst.type}`;
+		}
+		/** The expiries that can be traded now (day numbers of the competition). */
+		expiries() {
+			return expiryDays(this.k, this.m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOf(x)));
+		}
+	};
+	const newMpAccount = (uid, name, lot, cash0, upTo) => ({
+		uid,
+		name,
+		state: stateOf(newAccount(lot, cash0)),
+		lot,
+		cash0,
+		upTo,
+		ver: 0,
+		dev: "",
+		n: 0
+	});
+	function accountOf(a) {
+		const A = newAccount(a.lot, a.cash0);
+		setState(A, a.state);
+		A.ver = 0;
+		return A;
+	}
+	/** Plays every step after the account's last one up to G: its orders (a NIFTY-level exit triggers on any price traded in
+	*  a step) and the expiry settlement, with the terminal's own account code. Returns the trade lines it added. */
+	function advance(a, mk, G) {
+		if (G <= a.upTo) return [];
+		const A = accountOf(a), t0 = A.trades.length;
+		const anyPos = () => Object.keys(A.pos).some((k) => A.pos[k].q);
+		for (let g = a.upTo + 1; g <= G && (A.orders.length || anyPos()); g++) {
+			mk.atG(g);
+			check(A, mk, Math.max(mk.price, mk.hi), Math.min(mk.price, mk.lo));
+		}
+		a.upTo = G;
+		if (!A.ver) return [];
+		a.state = stateOf(A);
+		a.ver++;
+		return A.trades.slice(0, Math.max(0, A.trades.length - t0));
+	}
+	/** Equity after charges: capital + closed P&L − charges + open P&L at the price now. */
+	function equity(a, mk) {
+		const A = accountOf(a);
+		let charges = 0;
+		for (const c of A.closed) charges += c.charges || 0;
+		let open = 0;
+		if (mk) for (const k in A.pos) {
+			const p = A.pos[k];
+			if (p.q) {
+				const q = mk.quote(p.inst);
+				open += (q.ltp - p.avg) * p.q;
+			}
+		}
+		return Math.round((a.cash0 + A.real - charges + open) * 100) / 100;
+	}
+	// src/core/sim/history.ts
+	const REG = {
+		up: {
+			mu: .22,
+			vol: .9,
+			days: [8, 30],
+			vf: 1
+		},
+		down: {
+			mu: -.25,
+			vol: 1.05,
+			days: [6, 22],
+			vf: 1.1
+		},
+		range: {
+			mu: 0,
+			vol: .8,
+			days: [5, 25],
+			vf: .85
+		},
+		volatile: {
+			mu: 0,
+			vol: 1.55,
+			days: [3, 10],
+			vf: 1.35
+		}
+	};
+	const NEXT = [
+		["up", .32],
+		["down", .24],
+		["range", .3],
+		["volatile", .14]
+	];
+	const TYPES = {
+		up: [
+			["trend", .45],
+			["normal", .3],
+			["range", .15],
+			["reversal", .1]
+		],
+		down: [
+			["trend", .45],
+			["normal", .3],
+			["range", .15],
+			["reversal", .1]
+		],
+		range: [
+			["range", .5],
+			["normal", .3],
+			["reversal", .12],
+			["trend", .08]
+		],
+		volatile: [
+			["reversal", .28],
+			["trend", .28],
+			["normal", .24],
+			["news", .2]
+		]
+	};
+	/** NIFTY weekly expiry rule: Thursday up to 31 Aug 2025, Tuesday from 1 Sep 2025; a holiday moves it to the
+	*  previous trading day. Monthly = the last expiry of the month. */
+	function expiryOf(date, isTD) {
+		const wdExp = date < new Date(2025, 8, 1) ? 4 : 2;
+		const expiryInWeek = (ref) => {
+			const off = wdExp - ref.getDay();
+			const e = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + off);
+			for (let k = 0; k < 7; k++) {
+				if (isTD(e)) return e;
+				e.setDate(e.getDate() - 1);
+			}
+			return null;
+		};
+		if (!isTD(date)) return null;
+		const e = expiryInWeek(date);
+		if (!e || e.getTime() !== new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) return null;
+		const nextWeek = expiryInWeek(new Date(date.getFullYear(), date.getMonth(), date.getDate() + 7));
+		return nextWeek && nextWeek.getMonth() !== date.getMonth() ? "monthly" : "weekly";
+	}
+	function genRealisticIntraday(I) {
+		const { rnd, randn, DAY, tod, todN } = I;
+		const pick = (list) => {
+			let u = rnd(), acc = 0;
+			for (const [k, p] of list) {
+				acc += p;
+				if (u < acc) return k;
+			}
+			return list[list.length - 1][0];
+		};
+		const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+		const sgn = () => rnd() < .5 ? -1 : 1;
+		const rawMin = new Array(I.n * DAY);
+		const info = [];
+		let lp = I.lp, vr = I.vr, k = 0;
+		let regime = pick(NEXT), left = ri(...REG[regime].days), anchor = lp;
+		const lp0 = lp, growth = (.03 + .09 * rnd()) / 250;
+		for (let day = 0; day < I.n; day++) {
+			const d = I.d0 + day, date = I.days[d];
+			if (left <= 0) {
+				const dev = lp - (lp0 + growth * day);
+				const w = NEXT.map(([k, p]) => [k, p * (k === "up" ? dev > .1 ? .3 : dev < -.1 ? 1.7 : 1 : k === "down" ? dev < -.1 ? .3 : dev > .1 ? 1.8 : 1 : 1) * (k === regime ? .5 : 1)]);
+				const tot = w.reduce((a, x) => a + x[1], 0);
+				regime = pick(w.map(([k, p]) => [k, p / tot]));
+				left = ri(...REG[regime].days);
+				anchor = lp;
+			}
+			left--;
+			const R = REG[regime], sd = Math.sqrt(vr) * R.vol, sm = sd / Math.sqrt(DAY);
+			const expiry = expiryOf(date, I.isTD);
+			let type = pick(TYPES[regime]);
+			const regDir = regime === "up" ? 1 : regime === "down" ? -1 : 0;
+			const dir = type === "trend" && regDir !== 0 && rnd() < .85 ? regDir : sgn();
+			const bigGapP = regime === "volatile" ? .12 : .05;
+			let gap = randn() * sd * .35;
+			if (rnd() < bigGapP) gap += (regDir !== 0 && rnd() < .6 ? regDir : sgn()) * (.6 + 1.2 * rnd()) * sd;
+			const prevClose = lp, open = lp + gap;
+			const fillGap = Math.abs(gap) > .35 * sd && rnd() < .45, fillUntil = ri(60, 150);
+			const longPull = -.008 * (lp - (lp0 + growth * day));
+			const base = (R.mu * sd + growth + longPull + (regime === "range" ? -.3 * (lp - anchor) : 0)) / DAY;
+			let legA = 0, legB = 0, turn = DAY;
+			if (type === "trend") legA = dir * (.5 + .7 * rnd()) * sd;
+			if (type === "reversal") {
+				turn = ri(90, 240);
+				legA = dir * (.5 + .5 * rnd()) * sd;
+				legB = -legA * (1.1 + .6 * rnd());
+			}
+			const rangeK = type === "range" ? .015 : 0;
+			const volScale = type === "range" ? .75 : type === "trend" ? 1.05 : 1;
+			const dayVF = R.vf * (.8 + .4 * rnd()) * (type === "trend" || type === "news" ? 1.2 : type === "range" ? .85 : 1) * (expiry ? expiry === "monthly" ? 1.35 : 1.2 : 1);
+			const shockP = type === "news" ? 1 : regime === "volatile" ? .12 : .04;
+			let shockAt = -1, shockLen = 0, shockSize = 0;
+			if (rnd() < shockP) {
+				shockAt = ri(15, DAY - 30);
+				shockLen = ri(3, 8);
+				shockSize = sgn() * (.5 + .9 * rnd()) * sd;
+				if (type !== "news" && type !== "reversal") type = "news";
+			}
+			let x = open;
+			for (let m = 0; m < DAY; m++) {
+				const f = tod(m) / todN;
+				const late = expiry && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.45 : 1;
+				let drift = base;
+				if (legA) drift += m < turn ? legA / Math.min(turn, DAY - 15) * (m < 15 ? .5 : 1) : 0;
+				if (legB && m >= turn) drift += legB / (DAY - turn);
+				let pull = 0;
+				if (rangeK) pull -= rangeK * (x - open);
+				if (fillGap && m < fillUntil) pull -= .02 * (x - prevClose) * (m < 10 ? .3 : 1);
+				let shock = 0, vm = 1;
+				if (shockAt >= 0) {
+					if (m >= shockAt && m < shockAt + shockLen) {
+						shock = shockSize / shockLen;
+						vm = 3 + 3 * rnd();
+					} else if (m >= shockAt + shockLen && m < shockAt + shockLen + 12) vm = 1.5;
+				}
+				const z = randn() * (rnd() < .01 ? 2.5 : 1);
+				const s = sm * f * volScale * late;
+				const r = drift + pull + shock + s * z;
+				const o = x, c = x + r;
+				const h = Math.max(o, c) + Math.abs(randn()) * s * .55, l = Math.min(o, c) - Math.abs(randn()) * s * .55;
+				const lateV = expiry && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.4 : 1;
+				rawMin[k++] = {
+					d,
+					m,
+					o,
+					h,
+					l,
+					c,
+					v: Math.max(1, Math.round(90 * tod(m) * dayVF * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .4) * vm * lateV))
+				};
+				x = c;
+			}
+			info.push({
+				d,
+				regime,
+				type,
+				gap,
+				expiry
+			});
+			const surprise = (x - lp - legA - legB - shockSize - base * DAY) / R.vol;
+			vr = Math.min(.016 ** 2, Math.max(.0045 ** 2, 28e-7 + .09 * surprise * surprise + .86 * vr));
+			lp = x;
+		}
+		return {
+			rawMin,
+			info,
+			lp,
+			vr
+		};
+	}
+	// src/core/sim/market.ts
+	function makeMarket(seed, opt) {
+		opt = opt || {};
+		let rs = seed >>> 0 || 1;
+		const rnd = () => {
+			rs |= 0;
+			rs = rs + 0x6d2b79f5 | 0;
+			let t = Math.imul(rs ^ rs >>> 15, 1 | rs);
+			t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+			return ((t ^ t >>> 14) >>> 0) / 4294967296;
+		};
+		const randn = () => {
+			let u = 0, v = 0;
+			while (!u) u = rnd();
+			while (!v) v = rnd();
+			return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+		};
+		const DAY = 375, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24e3;
+		const MON = [
+			"Jan",
+			"Feb",
+			"Mar",
+			"Apr",
+			"May",
+			"Jun",
+			"Jul",
+			"Aug",
+			"Sep",
+			"Oct",
+			"Nov",
+			"Dec"
+		];
+		const WD = [
+			"Sun",
+			"Mon",
+			"Tue",
+			"Wed",
+			"Thu",
+			"Fri",
+			"Sat"
+		];
+		const HOL = opt?.history === "realistic" ? NSE_HOLIDAYS : /* @__PURE__ */ new Set([
+			"2026-12-25",
+			"2027-01-26",
+			"2027-03-04",
+			"2027-03-26"
+		]);
+		const dkey = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+		const isTD = (d) => d.getDay() > 0 && d.getDay() < 6 && !HOL.has(dkey(d));
+		const days = [];
+		{
+			const back = [];
+			const d = opt.histEnd ? new Date(opt.histEnd) : new Date(2026, 10, 27);
+			while (back.length < HD + HI) {
+				if (isTD(d)) back.push(new Date(d));
+				d.setDate(d.getDate() - 1);
+			}
+			back.reverse();
+			days.push(...back);
+		}
+		const INTRA0 = HD, LIVE0 = HD + HI;
+		function ensureDay(i) {
+			while (days.length <= i) {
+				const n = new Date(days[days.length - 1]);
+				do
+					n.setDate(n.getDate() + 1);
+				while (!isTD(n));
+				days.push(n);
+			}
+		}
+		ensureDay(LIVE0 + 120);
+		const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
+		let todN = 0;
+		for (let m = 0; m < DAY; m++) todN += tod(m) ** 2;
+		todN = Math.sqrt(todN / DAY);
+		const rawDaily = [];
+		const rawMin = [];
+		let lp = 0, vr = .0085 ** 2;
+		for (let d = 0; d < HD; d++) {
+			const sig = Math.sqrt(vr), z = randn() * (rnd() < .03 ? 2.4 : 1), r = 38e-5 + sig * z;
+			const o = lp + randn() * sig * .3, c = lp + r;
+			const h = Math.max(o, c) + Math.abs(randn()) * sig * .45, l = Math.min(o, c) - Math.abs(randn()) * sig * .45;
+			rawDaily.push({
+				d,
+				o,
+				h,
+				l,
+				c,
+				v: Math.round(DAY * 95 * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .3))
+			});
+			vr = 42e-7 + .09 * r * r + .86 * vr;
+			lp = c;
+		}
+		let histInfo = [];
+		if (opt?.history === "realistic") {
+			const g = genRealisticIntraday({
+				rnd,
+				randn,
+				days,
+				d0: HD,
+				n: HI,
+				DAY,
+				tod,
+				todN,
+				lp,
+				vr,
+				isTD
+			});
+			for (const b of g.rawMin) rawMin.push(b);
+			histInfo = g.info;
+			lp = g.lp;
+			vr = g.vr;
+		} else for (let k = 0; k < HI; k++) {
+			const d = HD + k, sig = Math.sqrt(vr), sm = sig / Math.sqrt(DAY);
+			let x = lp + randn() * sig * .3;
+			for (let m = 0; m < DAY; m++) {
+				const f = tod(m) / todN, z = randn() * (rnd() < .01 ? 2.5 : 1), r = sm * f * z + 38e-5 / DAY;
+				const o = x, c = x + r, h = Math.max(o, c) + Math.abs(randn()) * sm * f * .55, l = Math.min(o, c) - Math.abs(randn()) * sm * f * .55;
+				rawMin.push({
+					d,
+					m,
+					o,
+					h,
+					l,
+					c,
+					v: Math.round(90 * tod(m) * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .4))
+				});
+				x = c;
+			}
+			const r = x - lp;
+			vr = 42e-7 + .09 * r * r + .86 * vr;
+			lp = x;
+		}
+		const scale = (v) => Math.round(END_PRICE * Math.exp(v - lp));
+		const hDaily = rawDaily.map((b) => ({
+			g: b.d * DAY,
+			d: b.d,
+			m: 0,
+			o: scale(b.o),
+			h: scale(b.h),
+			l: scale(b.l),
+			c: scale(b.c),
+			v: b.v,
+			hist: true
+		}));
+		const M = rawMin.map((b) => {
+			const o = scale(b.o), c = scale(b.c);
+			return {
+				g: b.d * DAY + b.m,
+				d: b.d,
+				m: b.m,
+				o,
+				c,
+				h: Math.max(scale(b.h), o, c),
+				l: Math.min(scale(b.l), o, c),
+				v: b.v,
+				hist: true
+			};
+		});
+		const FIRST_INTRA_G = INTRA0 * DAY;
+		const eng = opt.engine ?? makeSim(seed * 7 + 3, { start: M[M.length - 1].c });
+		let engN = 0;
+		function sync() {
+			while (engN < eng.candles.length) {
+				const c = eng.candles[engN];
+				c.d = LIVE0 + c.day;
+				c.g = c.d * DAY + c.m;
+				M.push(c);
+				engN++;
+			}
+		}
+		if (!opt.engine) for (let i = 0; i < 30 * eng.SPC; i++) eng.fn.step();
+		sync();
+		const S = {
+			cursor: M[M.length - 1].g,
+			gen: 0
+		};
+		const frontierG = () => M[M.length - 1].g;
+		const isLive = () => S.cursor >= frontierG();
+		function idxOfG(g) {
+			let lo = 0, hi = M.length - 1, r = -1;
+			while (lo <= hi) {
+				const mid = lo + hi >> 1;
+				if (M[mid].g <= g) {
+					r = mid;
+					lo = mid + 1;
+				} else hi = mid - 1;
+			}
+			return r;
+		}
+		const curIdx = () => S.cursor < FIRST_INTRA_G ? -1 : idxOfG(S.cursor);
+		/** Runs the live market n steps. With paper orders waiting, they are checked after every step against every price
+		*  traded in it (0.15.1): before, they saw only the last price of a whole batch, so at high speed a stop could be
+		*  crossed and missed. */
+		function liveSteps(n) {
+			for (let i = 0; i < n; i++) {
+				eng.fn.step();
+				if (A.orders.length) {
+					sync();
+					S.cursor = frontierG();
+					check$1(true);
+				}
+			}
+			sync();
+			S.cursor = frontierG();
+		}
+		function fwdMinute() {
+			if (S.cursor < FIRST_INTRA_G) {
+				const d = Math.floor(S.cursor / DAY) + 1;
+				S.cursor = d * DAY + DAY - 1;
+				if (S.cursor >= FIRST_INTRA_G) S.cursor = FIRST_INTRA_G;
+				return;
+			}
+			if (S.cursor < frontierG()) {
+				const i = idxOfG(S.cursor);
+				S.cursor = M[i + 1].g;
+				return;
+			}
+			const before = eng.candles.length;
+			let guard = 0;
+			while (eng.candles.length === before && guard++ < 200) eng.fn.step();
+			sync();
+			S.cursor = frontierG();
+		}
+		const MIN_G = 60 * DAY - 1;
+		function backMinute() {
+			if (S.cursor <= MIN_G) return false;
+			if (S.cursor < FIRST_INTRA_G + .5 && S.cursor >= FIRST_INTRA_G) {
+				S.cursor = FIRST_INTRA_G - 1;
+				return true;
+			}
+			if (S.cursor < FIRST_INTRA_G) {
+				S.cursor = (Math.floor(S.cursor / DAY) - 1) * DAY + DAY - 1;
+				return true;
+			}
+			const i = idxOfG(S.cursor);
+			if (i > 0) S.cursor = M[i - 1].g;
+			else S.cursor = FIRST_INTRA_G - 1;
+			return true;
+		}
+		function setCursor(g) {
+			g = Math.max(MIN_G, Math.min(frontierG(), g));
+			if (g < FIRST_INTRA_G) S.cursor = Math.floor(g / DAY) * DAY + DAY - 1;
+			else S.cursor = M[idxOfG(g)].g;
+		}
+		function goLive() {
+			S.cursor = frontierG();
+		}
+		const TF = {
+			1: 1,
+			5: 5,
+			15: 15,
+			60: 60,
+			240: 240,
+			D: DAY,
+			W: DAY * 5,
+			M: DAY * 21
+		};
+		const cache = {};
+		function newBar(c, g, i) {
+			return {
+				g,
+				d: c.d,
+				m: c.m,
+				o: c.o,
+				h: c.h,
+				l: c.l,
+				c: c.c,
+				v: c.v,
+				buyV: c.buyV || 0,
+				sellV: c.sellV || 0,
+				stopV: c.stopV || 0,
+				fp: c.fp ? Object.assign({}, ...Object.keys(c.fp).map((k) => ({ [k]: c.fp[k].slice() }))) : null,
+				agg: c.agg ? Object.assign({}, c.agg) : null,
+				pas: c.pas ? Object.assign({}, c.pas) : null,
+				ev: c.ev ? c.ev.slice() : [],
+				i0: i,
+				i1: i,
+				hist: !!c.hist
+			};
+		}
+		function merge(b, c, i) {
+			b.h = Math.max(b.h, c.h);
+			b.l = Math.min(b.l, c.l);
+			b.c = c.c;
+			b.v += c.v;
+			b.i1 = i;
+			if (c.fp) {
+				b.buyV += c.buyV;
+				b.sellV += c.sellV;
+				b.stopV += c.stopV;
+				if (!b.fp) b.fp = {};
+				for (const k in c.fp) {
+					const t = b.fp[k] || (b.fp[k] = [0, 0]);
+					t[0] += c.fp[k][0];
+					t[1] += c.fp[k][1];
+				}
+				if (c.agg) {
+					if (!b.agg) {
+						b.agg = {};
+						b.pas = {};
+					}
+					for (const k in c.agg) {
+						b.agg[k] = (b.agg[k] || 0) + c.agg[k];
+						b.pas[k] = (b.pas[k] || 0) + c.pas[k];
+					}
+				}
+			}
+			if (c.ev && c.ev.length) b.ev.push(...c.ev);
+		}
+		function aggIntra(key, bucket) {
+			const ci = curIdx();
+			let C = cache[key];
+			if (!C || ci < C.ci || C.gen !== S.gen) C = cache[key] = {
+				bars: [],
+				ci: -1,
+				gen: S.gen
+			};
+			if (ci < 0) {
+				C.bars = [];
+				C.ci = ci;
+				return C.bars;
+			}
+			let from = 0;
+			if (C.bars.length) from = C.bars.pop().i0;
+			for (let i = from; i <= ci; i++) {
+				const c = M[i], g = bucket(c), last = C.bars[C.bars.length - 1];
+				if (!last || last.g !== g) C.bars.push(newBar(c, g, i));
+				else merge(last, c, i);
+			}
+			C.ci = ci;
+			return C.bars;
+		}
+		function daily() {
+			const lastFull = Math.floor((S.cursor + 1) / DAY) - 1;
+			const hist = hDaily.slice(0, Math.max(0, Math.min(HD, lastFull + 1)));
+			const intra = S.cursor >= FIRST_INTRA_G ? aggIntra("D", (c) => c.d * DAY) : [];
+			return hist.concat(intra);
+		}
+		function groupBy(bars, keyFn) {
+			const out = [];
+			for (const b of bars) {
+				const k = keyFn(b), last = out[out.length - 1];
+				if (!last || last.k !== k) out.push({
+					k,
+					g: b.g,
+					d: b.d,
+					m: 0,
+					o: b.o,
+					h: b.h,
+					l: b.l,
+					c: b.c,
+					v: b.v,
+					buyV: 0,
+					sellV: 0,
+					fp: null,
+					ev: [],
+					hist: true
+				});
+				else {
+					last.h = Math.max(last.h, b.h);
+					last.l = Math.min(last.l, b.l);
+					last.c = b.c;
+					last.v += b.v;
+				}
+			}
+			return out;
+		}
+		function weekKey(d) {
+			const dt = days[d], mon = new Date(dt);
+			mon.setDate(dt.getDate() - (dt.getDay() + 6) % 7);
+			return dkey(mon);
+		}
+		function bars(tf) {
+			if (tf === 1) {
+				const ci = curIdx();
+				return {
+					bars: M,
+					n: ci + 1
+				};
+			}
+			let b;
+			if (tf === "D") b = daily();
+			else if (tf === "W") b = groupBy(daily(), (x) => weekKey(x.d));
+			else if (tf === "M") b = groupBy(daily(), (x) => days[x.d].getFullYear() * 12 + days[x.d].getMonth());
+			else {
+				const n = tf;
+				b = aggIntra("t" + tf, (c) => c.d * DAY + Math.floor(c.m / n) * n);
+			}
+			return {
+				bars: b,
+				n: b.length
+			};
+		}
+		const vw = {
+			pv: [],
+			v: []
+		};
+		function vwapAt(i) {
+			for (let k = Math.max(0, vw.pv.length - 1); k <= i; k++) {
+				const c = M[k], tp = (c.h + c.l + c.c) / 3, newDay = k === 0 || M[k - 1].d !== c.d;
+				vw.pv[k] = (newDay ? 0 : vw.pv[k - 1]) + tp * c.v;
+				vw.v[k] = (newDay ? 0 : vw.v[k - 1]) + c.v;
+			}
+			return vw.v[i] ? vw.pv[i] / vw.v[i] : M[i].c;
+		}
+		function spot() {
+			if (isLive()) return eng.last;
+			const i = curIdx();
+			if (i >= 0) return M[i].c;
+			const d = Math.floor(S.cursor / DAY);
+			return hDaily[Math.min(d, HD - 1)].c;
+		}
+		function now() {
+			const d = Math.floor(S.cursor / DAY);
+			return {
+				d,
+				m: S.cursor % DAY,
+				date: days[d]
+			};
+		}
+		const hhmm = (m) => {
+			const t = 555 + m;
+			return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
+		};
+		const dlabel = (d) => {
+			const x = days[d];
+			return String(x.getDate()).padStart(2, "0") + " " + MON[x.getMonth()];
+		};
+		function prevClose() {
+			const d = now().d - 1;
+			if (d < 0) return spot();
+			if (d < HD) return hDaily[d].c;
+			const i = idxOfG(d * DAY + DAY - 1);
+			return i >= 0 ? M[i].c : spot();
+		}
+		function expiries() {
+			const n = now();
+			ensureDay(n.d + 80);
+			const out = expiryDays(n.d, n.m, (i) => days[i], isTD);
+			out.forEach((e) => e.label = dlabel(e.d) + (e.monthly ? " (M)" : " (W)"));
+			return out;
+		}
+		function minsLeft(expD) {
+			const n = now();
+			return minsLeftAt(expD, n.d, n.m);
+		}
+		function T(expD) {
+			const n = now();
+			return timeToExpiry(expD, n.d, n.m);
+		}
+		const ivMin = /* @__PURE__ */ new Map();
+		const ivAt = (k) => ivAtMinute(k, (j) => M[j].c, (j) => M[j].d);
+		function ivAtm() {
+			const i = curIdx();
+			if (i < 0) return ivAt(-1);
+			if (ivMin.size > 2e5) ivMin.clear();
+			const live = isLive();
+			return ivAtmAt(i, (k) => {
+				const done = k < i || !live;
+				let v = done ? ivMin.get(M[k].g) : void 0;
+				if (v === void 0) {
+					v = ivAt(k);
+					if (done) ivMin.set(M[k].g, v);
+				}
+				return v;
+			});
+		}
+		function iv(K, Sp, expD) {
+			const n = now();
+			return skewIv(ivAtm(), K, Sp, expD, n.d, n.m);
+		}
+		function quote(inst, atSpot) {
+			const Sp = atSpot == null ? spot() : atSpot;
+			if (inst.type === "FUT") {
+				const half = isLive() && atSpot == null ? .5 : .5;
+				return {
+					mid: Sp,
+					bid: Sp - half,
+					ask: Sp + half,
+					ltp: Sp
+				};
+			}
+			const n = now();
+			return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
+		}
+		function chain(expD, width) {
+			const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows = [];
+			for (let k = -width; k <= width; k++) {
+				const K = atm + k * 50;
+				rows.push({
+					K,
+					ce: quote({
+						type: "CE",
+						K,
+						exp: expD
+					}),
+					pe: quote({
+						type: "PE",
+						K,
+						exp: expD
+					})
+				});
+			}
+			return {
+				atm,
+				rows,
+				spot: Sp
+			};
+		}
+		const A = newAccount(opt.lot || 65, 5e5);
+		const ikey$1 = ikey;
+		const iname = (i) => i.type === "FUT" ? "NIFTY SIM FUT" : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
+		const stamp = () => {
+			const n = now();
+			return dlabel(n.d) + " " + hhmm(n.m);
+		};
+		const view = {
+			spot,
+			quote: (i) => quote(i),
+			T,
+			stamp,
+			cursor: () => S.cursor,
+			iname
+		};
+		const place$1 = (o) => place(A, view, o);
+		/** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
+		*  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
+		function check$1(inStep = false) {
+			if (opt.remoteFills) return;
+			const sp = spot(), hi = inStep ? Math.max(sp, eng.hiStep) : sp, lo = inStep ? Math.min(sp, eng.loStep) : sp;
+			check(A, view, hi, lo);
+		}
+		const cancelOrder$1 = (id) => cancelOrder(A, id);
+		const closePos$1 = (k) => closePos(A, view, k);
+		const mtm$1 = () => mtm(A, view);
+		const busy = () => Object.values(A.pos).some((p) => p.q) || A.orders.length > 0;
+		/** The paper account as plain data (saved with the market), and putting it back after a reload. */
+		const paperState = () => stateOf(A);
+		const setPaperState = (st) => setState(A, st);
+		S.gen = 0;
+		return {
+			histInfo,
+			S,
+			M,
+			days,
+			DAY,
+			TF,
+			HD,
+			LIVE0,
+			INTRA0,
+			FIRST_INTRA_G,
+			eng,
+			sync,
+			isLive,
+			frontierG,
+			curIdx,
+			idxOfG,
+			liveSteps,
+			fwdMinute,
+			backMinute,
+			setCursor,
+			goLive,
+			bars,
+			vwapAt,
+			spot,
+			now,
+			hhmm,
+			dlabel,
+			prevClose,
+			MON,
+			WD,
+			bsFull,
+			expiries,
+			T,
+			minsLeft,
+			iv,
+			ivAtm,
+			quote,
+			chain,
+			A,
+			ikey: ikey$1,
+			iname,
+			place: place$1,
+			check: check$1,
+			cancelOrder: cancelOrder$1,
+			closePos: closePos$1,
+			mtm: mtm$1,
+			busy,
+			paperState,
+			setPaperState
+		};
+	}
+	// src/core/mp/TapeEngine.ts
+	const clockOf = (t) => {
+		const m = 555 + t % 375;
+		return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+	};
+	const emptyCandle = (t, day, o) => ({
+		t,
+		m: t % 375,
+		day,
+		time: clockOf(t),
+		o,
+		h: o,
+		l: o,
+		c: o,
+		v: 0,
+		buyV: 0,
+		sellV: 0,
+		fp: {},
+		agg: {},
+		pas: {},
+		stopV: 0,
+		ev: []
+	});
+	var TapeEngine = class {
+		SPC = 20;
+		dayLen = 375;
+		/** Steps played since the first competition day (day k starts at k × 7,500). */
+		step = 0;
+		last;
+		prevClose;
+		fair;
+		hiStep;
+		loStep;
+		candles = [];
+		cur = null;
+		log = [];
+		prints = [];
+		stops = [];
+		rtPos = [];
+		bids = /* @__PURE__ */ new Map();
+		asks = /* @__PURE__ */ new Map();
+		bidPx = [];
+		askPx = [];
+		byId = /* @__PURE__ */ new Map();
+		nid = 1;
+		P = {
+			mm: {
+				q: 0,
+				c: 0
+			},
+			hf: {
+				q: 0,
+				c: 0
+			},
+			rt: {
+				q: 0,
+				c: 0
+			},
+			nz: {
+				q: 0,
+				c: 0
+			},
+			you: {
+				q: 0,
+				c: 0
+			},
+			bp: {
+				q: 0,
+				c: 0
+			}
+		};
+		volEW = 0;
+		liq = 1;
+		liqLow = false;
+		iv = .12;
+		hf = {
+			st: "idle",
+			until: 0
+		};
+		dayN = 0;
+		day0 = {};
+		ctl = { ...SMART_DEFAULTS };
+		ended = false;
+		hfPnl0 = 0;
+		flow = 0;
+		pending = null;
+		you = {
+			avg: 0,
+			real: 0
+		};
+		queue = [];
+		/** The price after the last step that has arrived (played or not): where the next tape text continues from. */
+		tail;
+		fn;
+		constructor(startPrice) {
+			this.last = this.prevClose = this.fair = this.hiStep = this.loStep = this.tail = startPrice;
+			const none = () => null;
+			this.fn = {
+				step: () => this.playOne(),
+				market: () => 0,
+				limit: none,
+				addStop: () => 0,
+				cancel: none,
+				cancelStop: none,
+				cancelWhere: none,
+				bestBid: () => this.last,
+				bestAsk: () => this.last,
+				pnl: () => 0,
+				clock: clockOf,
+				bs: () => ({
+					p: 0,
+					d: 0,
+					g: 0,
+					th: 0
+				}),
+				fmt: (p) => p.toFixed(2),
+				clusters: none,
+				hfLevels: () => [],
+				cmd: () => "The Multiplayer market is the same for everyone: it cannot be changed from here."
+			};
+		}
+		/** Completed minutes of day k (from minute 0, or after the minutes already here). */
+		addBars(day, bars) {
+			this.flushQueue();
+			for (const b of bars) {
+				const t = this.candles.length;
+				if (t < day * 375 || t >= (day + 1) * 375) throw new Error("tape out of order");
+				if (t % 375 === 0) {
+					this.prevClose = this.last;
+					this.dayN = day;
+				}
+				const c = emptyCandle(this.candles.length, day, b[0]);
+				c.h = b[1];
+				c.l = b[2];
+				c.c = b[3];
+				c.v = b[4];
+				this.candles.push(c);
+				this.cur = c;
+				this.last = this.tail = this.hiStep = this.loStep = this.fair = b[3];
+				this.step = this.candles.length * 20;
+			}
+		}
+		/** Steps of day k from step `from` of that day (`open`: the day's first price, used when from = 0). */
+		addSteps(day, from, open, text) {
+			const have = this.step + this.queue.length, at = day * DAY_STEPS + from;
+			if (at !== have) throw new Error(`tape gap: have ${have}, got ${at}`);
+			if (from === 0) this.openOf.set(day, open);
+			const s = decodeSteps(from === 0 ? open : this.tail, text);
+			for (let i = 0; i < s.last.length; i++) this.queue.push({
+				day,
+				inDay: from + i,
+				last: s.last[i],
+				hi: s.hi[i],
+				lo: s.lo[i],
+				v: s.v[i]
+			});
+			if (s.last.length) this.tail = s.last[s.last.length - 1];
+			return s.last.length;
+		}
+		/** Steps that have arrived and not been played yet. */
+		get waiting() {
+			return this.queue.length;
+		}
+		/** The day and step the next text must start at. */
+		get next() {
+			const at = this.step + this.queue.length;
+			return {
+				day: Math.floor(at / DAY_STEPS),
+				step: at % DAY_STEPS
+			};
+		}
+		playOne() {
+			const q = this.queue.shift();
+			if (!q) return;
+			if (q.inDay % 20 === 0) {
+				if (q.inDay === 0) {
+					this.prevClose = this.last;
+					this.dayN = q.day;
+				}
+				const o = q.inDay === 0 ? this.openOf.get(q.day) ?? q.last : this.last;
+				this.cur = emptyCandle(this.candles.length, q.day, o);
+				this.candles.push(this.cur);
+			}
+			const c = this.cur;
+			this.hiStep = q.hi;
+			this.loStep = q.lo;
+			this.last = this.fair = q.last;
+			c.h = Math.max(c.h, q.hi);
+			c.l = Math.min(c.l, q.lo);
+			c.c = q.last;
+			c.v += q.v;
+			this.step++;
+		}
+		/** Each day's first price (after the overnight gap): the first candle opens there. */
+		openOf = /* @__PURE__ */ new Map();
+		flushQueue() {
+			while (this.queue.length) this.playOne();
+		}
+	};
+	// src/core/mp/history.ts
+	function historyTail(hseed, start, price0, n = 120) {
+		const [y, m, d] = tradingBefore(start).split("-").map(Number);
+		const mk = makeMarket(hseed, {
+			...MP_HISTORY,
+			engine: new TapeEngine(price0),
+			histEnd: new Date(y, m - 1, d),
+			endPrice: price0,
+			remoteFills: true
+		});
+		const tail = mk.M.slice(mk.M.length - n);
+		return {
+			c: tail.map((b) => b.c),
+			d: tail.map((b) => b.d - mk.LIVE0)
+		};
+	}
 	// src/core/mp/server.ts
-	const MP_VERSION = 1;
+	const MP_VERSION = 2;
 	exports.DAY = DAY;
 	exports.DAY_STEPS = DAY_STEPS;
 	exports.MP_VERSION = MP_VERSION;
+	exports.MpMarket = MpMarket;
 	exports.SPC = SPC;
+	exports.accountOf = accountOf;
+	exports.advance = advance;
+	exports.available = available;
 	exports.barsOf = barsOf;
+	exports.cancelOrder = cancelOrder;
+	exports.closePos = closePos;
 	exports.dateOfDay = dateOfDay;
 	exports.dayIndex = dayIndex;
 	exports.decodeSteps = decodeSteps;
 	exports.encodeSteps = encodeSteps;
+	exports.equity = equity;
+	exports.historyTail = historyTail;
+	exports.ikey = ikey;
 	exports.isTradingDay = isTradingDay;
 	exports.istNow = istNow;
+	exports.kOf = kOf;
 	exports.makeDayTape = makeDayTape;
 	exports.mpClock = mpClock;
+	exports.newMpAccount = newMpAccount;
 	exports.nextTradingDay = nextTradingDay;
+	exports.place = place;
+	exports.sOf = sOf;
+	exports.stateOf = stateOf;
 	exports.tradingBefore = tradingBefore;
 	exports.tradingOnOrAfter = tradingOnOrAfter;
 	return exports;

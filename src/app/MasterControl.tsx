@@ -27,7 +27,7 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
   const [renaming, setRenaming] = useState<{ uid: string; name: string } | null>(null);
   const [made, setMade] = useState<Invite | null>(null);
   const [uses, setUses] = useState('1'), [days, setDays] = useState('7'), [note, setNote] = useState('');
-  const [mp, setMp] = useState<{ mp: MpPublic | null; clock: MpClock | null; made: number } | null>(null);
+  const [mp, setMp] = useState<{ mp: MpPublic | null; clock: MpClock | null; made: number; standings?: { uid: string; name: string; equity: number; trades: number }[] } | null>(null);
   const [mpName, setMpName] = useState(''), [mpStart, setMpStart] = useState(''), [mpPrice, setMpPrice] = useState('24000');
   const dlg = useRef<HTMLDivElement>(null);
   const gate = account.gate;
@@ -36,7 +36,7 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
   const loadUsers = () => gate.call<{ users: User[] }>('adminUsers').then(r => setUsers(r.users)).catch(fail);
   const loadActs = (uid = who) => gate.call<{ items: Act[] }>('adminActivity', { uid: uid || undefined, limit: 200 }).then(r => setActs(r.items)).catch(fail);
   const loadInvites = () => gate.call<{ invites: Invite[] }>('adminInvites').then(r => setInvites(r.invites)).catch(fail);
-  const loadMp = () => gate.call<{ mp: MpPublic | null; clock: MpClock | null; made: number }>('adminMp').then(r => {
+  const loadMp = () => gate.call<{ mp: MpPublic | null; clock: MpClock | null; made: number; standings?: { uid: string; name: string; equity: number; trades: number }[] }>('adminMp').then(r => {
     setMp(r);
     if (!mpStart) { const t = new Date(); setMpStart(new Date(t.getTime() - t.getTimezoneOffset() * 60_000 + (t.getHours() * 60 + t.getMinutes() >= 555 ? 86_400_000 : 0)).toISOString().slice(0, 10)); }
   }).catch(e => { if ((e as { code?: string }).code === 'bad_request') setMsg('Multiplayer needs the new gatekeeper (server/Code.gs, Darbaan 3 with Multiplayer).'); else fail(e); });
@@ -182,6 +182,21 @@ export function MasterControl({ account, onClose }: { account: Account; onClose:
                   <dt>Market now</dt><dd>{mp.clock ? ({ not_started: 'Not started yet', pre: 'Before 09:15', open: 'Open', closed: 'Closed for today', holiday: 'Closed (holiday or weekend)' }[mp.clock.status]) : '–'}{mp.clock?.next ? ` · next session ${mp.clock.next}` : ''}</dd>
                   <dt>Days made</dt><dd className="mono">{mp.made}</dd>
                 </dl>) : <p className="note">No Multiplayer market yet.</p>}
+              {mp?.mp && mp.standings && mp.standings.length > 0 && (<>
+                <h3>Standings</h3>
+                <div className="table-box">
+                  <table className="mc-table">
+                    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Equity (after charges)</th><th scope="col">P&amp;L</th><th scope="col">Orders</th><th scope="col"><span className="sr">Activity</span></th></tr></thead>
+                    <tbody>{mp.standings.map((x, i) => (
+                      <tr key={x.uid}><td className="mono">{i + 1}</td><th scope="row">{x.name}</th><td className="mono">{inr(x.equity)}</td>
+                        <td className={'mono ' + (x.equity >= mp.mp!.capital ? 'up' : 'dn')}>{(x.equity >= mp.mp!.capital ? '+' : '−') + inr(Math.abs(x.equity - mp.mp!.capital))}</td>
+                        <td className="mono">{x.trades}</td>
+                        <td><button className="btn small" onClick={() => { setWho(x.uid); setTab('activity'); void loadActs(x.uid); }}>Activity</button></td></tr>))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="row-gap tight"><button className="btn small" onClick={() => void loadMp()}>Refresh</button></div>
+              </>)}
               {mp?.mp?.on && <div className="row-gap"><button className="btn danger" onClick={() => setAsk({ text: 'Stop the Multiplayer market? Players can no longer open it. A new one can be started later.', yes: 'Yes, stop', run: async () => { try { await gate.call('adminMpStop'); setMsg('Stopped.'); await loadMp(); } catch (e) { fail(e); } } })}>Stop</button></div>}
               <h3>{mp?.mp?.on ? 'Start a new one instead' : 'Start'}</h3>
               <div className="row-gap tight mc-new">

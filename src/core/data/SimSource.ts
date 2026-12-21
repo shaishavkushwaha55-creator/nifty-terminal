@@ -6,6 +6,7 @@ import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
 import type { TapeEngine } from '../mp/TapeEngine';
+import { MP_HISTORY } from '../mp/tape';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
 
 /** One closed (or partly closed) paper position. charges = Zerodha option charges for its buy + sell orders; null for futures. */
@@ -23,9 +24,8 @@ export interface PaperSnapshot { v: 1; step: number; state: unknown }
  *  The live market (bots) starts at the same price as before, so saved worlds resume the same way. */
 export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic' as const };
 
-/** Multiplayer (0.21.0): the same 1 year of daily and 120 days of 1-minute history for everyone, ending where the
- *  competition starts; the live days come from the gatekeeper. */
-export const MP_HISTORY = { histDays: 250, intraDays: 120, history: 'realistic' as const };
+/** Multiplayer (0.21.0): the same history for everyone, ending where the competition starts; live days come from the gatekeeper. */
+export { MP_HISTORY };
 export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number }
 
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
@@ -236,6 +236,31 @@ export class SimSource implements DataSource {
       rows: ch.rows.map(r => ({ K: r.K, ce: r.ce, pe: r.pe }))
     };
   }
+
+  // ----- Multiplayer (0.21.1): the gatekeeper keeps the account and fills the orders -----
+  /** Set by MultiFeed: sends orders, cancels and exits to the gatekeeper and puts its answer into this account. */
+  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string): Promise<OrderResult> } | null = null;
+  /** The account as the gatekeeper has it (day numbers already in this market's numbering). */
+  applyRemote(state: unknown, lot: number, cash0: number) {
+    this.mk.A.lot = lot; this.mk.A.cash0 = cash0;
+    this.mk.setPaperState(state);
+    this.paperChanged(); this.emit();
+  }
+  async placeRemote(o: OrderRequest): Promise<OrderResult> {
+    if (!this.remote) return { ok: false, message: 'Not connected to the Multiplayer market.' };
+    if (!this.mk.isLive() || this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
+    const inst = SimSource.inst(o.instrument), lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
+    if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // the same check the gatekeeper makes
+      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask;
+      const need = px * qty, have = this.getBalance().available;
+      if (need > have) return { ok: false, message: `Not enough balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
+    }
+    const b = o.bracket || {};
+    return this.remote.place({ inst, side: o.side, lots: o.lots, type: o.type, px: o.price, trig: o.trigger, src: o.source || '',
+      tgt: b.target ?? null, sl: b.stop ?? null, ulTP: b.niftyTarget ?? null, ulSL: b.niftyStop ?? null });
+  }
+  cancelRemote(id: number) { return this.remote ? this.remote.cancel(id) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
+  exitRemote(key: string) { return this.remote ? this.remote.exit(key) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
 
   // ----- Paper trading (R4) -----
   /** Called after anything in the paper account changed (an order, a fill, a cancel), so the terminal saves. */

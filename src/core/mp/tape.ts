@@ -9,6 +9,8 @@ import { NSE_HOLIDAYS } from '../sim/nseHolidays';
 import { SMART_DEFAULTS } from '../sim/lab';
 
 export const DAY = 375, SPC = 20, DAY_STEPS = DAY * SPC;
+/** Multiplayer history before the first day: the same 1 year of daily and 120 days of 1-minute candles for everyone. */
+export const MP_HISTORY = { histDays: 250, intraDays: 120, history: 'realistic' as const };
 export const OPEN_SEC = (9 * 60 + 15) * 60;          // 09:15 IST, seconds after midnight
 const IST_MS = 330 * 60_000;                           // India: UTC+05:30, no daylight saving
 

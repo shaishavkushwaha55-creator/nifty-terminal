@@ -103,9 +103,12 @@ function handle_(req) {
     case 'revoke': return withLock_(function () { return revoke_(s, String(req.session || '')); });
     case 'password': return withLock_(function () { return changePassword_(req, s); });
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
-    case 'mpInfo': return mpInfo_();
-    case 'mpBars': return mpBars_();
-    case 'mpTick': return mpTick_(Number(req.k), Number(req.step));
+    case 'mpInfo': return mpInfo_(s);
+    case 'mpBars': return mpBars_(s);
+    case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
+    case 'mpOrder': return mpTrade_(s, 'order', req);
+    case 'mpCancel': return mpTrade_(s, 'cancel', req);
+    case 'mpExit': return mpTrade_(s, 'exit', req);
   }
   if (typeof req.op === 'string' && req.op.indexOf('admin') === 0) {
     if (s.uid !== ADMIN_UID) return { ok: false, code: 'forbidden' };
@@ -119,7 +122,7 @@ function handle_(req) {
       case 'adminInvites': return { ok: true, invites: listInvites_() };
       case 'adminInviteCreate': return withLock_(function () { return createInvite_(s, req); });
       case 'adminInviteRevoke': return withLock_(function () { return revokeInvite_(s, String(req.code || '')); });
-      case 'adminMp': return { ok: true, mp: mpPublic_(mpConf_()), clock: mpClockNow_(mpConf_()), made: mpMade_(mpConf_()) };
+      case 'adminMp': { var cf = mpConf_(); return { ok: true, mp: mpPublic_(cf), clock: mpClockNow_(cf), made: mpMade_(cf), standings: cf ? mpStandings_(cf, true) : [] }; }
       case 'adminMpStart': return withLock_(function () { return mpStart_(s, req); });
       case 'adminMpStop': return withLock_(function () { return mpStop_(s); });
     }
@@ -538,24 +541,43 @@ function mpDayBars_(conf, k) {
   c.put(key, JSON.stringify(bars), 21600);
   return bars;
 }
-function mpBoard_(conf) {
-  var c = CacheService.getScriptCache(), hit = c.get('mp:board:' + conf.id);
-  if (hit) { try { return JSON.parse(hit); } catch (x) { /* count again */ } }
-  var o = owner_(), list = (o ? [o] : []).concat(players_()).filter(function (a) { return !a.disabled; });
-  var board = { players: list.length, top: [] };          // equity comes with trading (0.21.1)
-  c.put('mp:board:' + conf.id, JSON.stringify(board), 60);
-  return board;
+/** Everyone's equity (after charges) at the price now, best first; worked out at most every 20 s. Every account is
+ *  played up to now first, so a stop that hit while its owner was away counts. */
+function mpStandings_(conf, fresh) {
+  var c = CacheService.getScriptCache(), key = 'mp:stand:' + conf.id, hit = fresh ? null : c.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* again */ } }
+  var clock = mpClockNow_(conf), G = mpG_(clock);
+  if (G > 0) mpEnsure_(conf, MAARG_MP.kOf(G));
+  var list = withLock_(function () {
+    var o = owner_(), people = (o ? [o] : []).concat(players_()).filter(function (a) { return !a.disabled; });
+    var mk = G > 0 ? mpMk_(conf) : null, out = [];
+    if (mk) mk.atG(G);
+    people.forEach(function (p) {
+      var a = mpAcctLoad_(conf, p.uid), eq = conf.capital, n = 0;
+      if (a && mk) { mpAdvance_(conf, a, { uid: p.uid, id: p.id, name: p.name || p.id }, mk, G); mk.atG(G); eq = MAARG_MP.equity(a, mk); n = a.n; }
+      out.push({ uid: p.uid, name: p.name || p.id, equity: eq, trades: n });
+    });
+    out.sort(function (x, y) { return y.equity - x.equity || (x.name < y.name ? -1 : 1); });
+    return out;
+  });
+  c.put(key, JSON.stringify(list), 20);
+  return list;
+}
+function mpBoard_(conf, uid) {
+  var list = mpStandings_(conf, false), me = null;
+  for (var i = 0; i < list.length; i++) if (list[i].uid === uid) me = { rank: i + 1, equity: list[i].equity };
+  return { players: list.length, top: list.slice(0, 3).map(function (x) { return { name: x.name, equity: x.equity }; }), me: me };
 }
 
-function mpInfo_() {
+function mpInfo_(s) {
   var conf = mpConf_();
   if (!conf) return { ok: true, mp: null, version: MAARG_MP.MP_VERSION };
-  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf), board: mpBoard_(conf), version: MAARG_MP.MP_VERSION };
+  return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf), board: mpBoard_(conf, s.uid), version: MAARG_MP.MP_VERSION };
 }
 
 /** Everything that has happened so far: finished days as candles, and today's finished minutes plus the steps of the
  *  minute in progress. Nothing after this moment. */
-function mpBars_() {
+function mpBars_(s) {
   var conf = mpConf_();
   if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), days: [], today: null };
   var clock = mpClockNow_(conf), open = clock.status === 'open';
@@ -568,15 +590,17 @@ function mpBars_() {
     today = { k: clock.k, date: tt.date, prev: tt.prev, open: tt.open, bars: MAARG_MP.barsOf(tt.open, st, whole), from: whole,
       steps: MAARG_MP.encodeSteps(tt.open, st, whole, clock.step) };
   }
-  return { ok: true, mp: mpPublic_(conf), clock: clock, days: days, today: today, board: mpBoard_(conf) };
+  return { ok: true, mp: mpPublic_(conf), clock: clock, days: days, today: today, board: mpBoard_(conf, s.uid), acct: mpMine_(conf, s, clock) };
 }
 
 /** The steps after (day k, step) up to now. A device behind by a day gets the rest of its day first. */
-function mpTick_(k, step) {
+function mpTick_(s, k, step, ver) {
   var conf = mpConf_();
   if (!conf || !conf.on) return { ok: true, mp: mpPublic_(conf), steps: '' };
   var clock = mpClockNow_(conf);
-  var res = { ok: true, clock: clock, board: mpBoard_(conf), k: k, from: step, steps: '' };
+  var res = { ok: true, clock: clock, board: mpBoard_(conf, s.uid), k: k, from: step, steps: '' };
+  var mine = mpMine_(conf, s, clock);
+  if (mine && mine.ver !== ver) res.acct = mine;
   if (!(k >= 0) || !(step >= 0) || step > MAARG_MP.DAY_STEPS || k !== Math.floor(k) || step !== Math.floor(step)) return res;
   if (step === MAARG_MP.DAY_STEPS) { k = k + 1; step = 0; res.k = k; res.from = 0; }
   if (k > clock.k) return res;                                    // that day has not started
@@ -586,6 +610,100 @@ function mpTick_(k, step) {
   var t = mpTape_(conf, k), st = MAARG_MP.decodeSteps(t.open, t.steps), to = Math.min(upTo, step + MP_MAX_STEPS);
   res.open = t.open; res.date = t.date; res.steps = MAARG_MP.encodeSteps(t.open, st, step, to);
   return res;
+}
+
+// ---------------------------------------------------------------- Multiplayer trading (app 0.21.1)
+// Each player's paper account lives here: orders are filled by this script at the price of the step now, with the
+// terminal's own account code; pending orders and expiry settlement are played step by step whenever the account is
+// next looked at (by its owner's device or for the standings), so a stop counts even while its owner is away.
+function mpG_(clock) { return Math.max(0, clock.k * MAARG_MP.DAY_STEPS + clock.step); }
+function mpMk_(conf) { return new MAARG_MP.MpMarket(conf.tail, conf.start, function (k) { return mpTape_(conf, k); }); }
+function mpAcctLoad_(conf, uid) {
+  var c = CacheService.getScriptCache(), hit = c.get('mpa:' + conf.id + ':' + uid);
+  if (hit) { try { return JSON.parse(hit); } catch (x) { /* read it again */ } }
+  var sh = mpTab_(), paths = pathsOf_(sh), r = paths.indexOf('mpa/' + conf.id + '/' + uid);
+  if (r < 1) return null;
+  var a = JSON.parse(jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]));
+  c.put('mpa:' + conf.id + ':' + uid, JSON.stringify(a), 21600);
+  return a;
+}
+/** The cache always; the sheet when something real changed (an order or a fill). */
+function mpAcctSave_(conf, a, durable) {
+  var json = JSON.stringify(a);
+  CacheService.getScriptCache().put('mpa:' + conf.id + ':' + a.uid, json, 21600);
+  if (!durable) return;
+  var sh = mpTab_(), paths = pathsOf_(sh), path = 'mpa/' + conf.id + '/' + a.uid, r = paths.indexOf(path);
+  if (r < 1) r = paths.length;
+  var parts = pieces_(json);
+  if (parts.length > MAX_COLS - 2) throw new Error('account too large');
+  var width = Math.max(3, 2 + parts.length, sh.getLastColumn()), vals = [path, String(now_())].concat(parts);
+  while (vals.length < width) vals.push('');
+  writeRow_(sh, r + 1, vals, width);
+}
+/** Plays an account up to G; saves and notes any fills. Call inside the lock. */
+function mpAdvance_(conf, a, who, mk, G) {
+  var fills = MAARG_MP.advance(a, mk, G);
+  mpAcctSave_(conf, a, fills.length > 0);
+  fills.reverse().forEach(function (t) { activity_(who, 'MULTI ' + (t.side > 0 ? 'bought ' : 'sold ') + t.qty / a.lot + (t.qty / a.lot === 1 ? ' lot ' : ' lots ') + t.name + ' at ' + t.px, t.why); });
+  return fills;
+}
+function mpAcctOut_(a) { return { state: a.state, ver: a.ver, lot: a.lot, cash0: a.cash0, dev: a.dev, n: a.n }; }
+/** This player's account now (played up to now when it has orders or positions), or null before their first order. */
+function mpMine_(conf, s, clock) {
+  var a = mpAcctLoad_(conf, s.uid);
+  if (!a) return null;
+  var st = a.state || {}, busy = (st.orders && st.orders.length) || Object.keys(st.pos || {}).some(function (k) { return st.pos[k].q; });
+  var G = mpG_(clock);
+  if (busy && G > a.upTo) {
+    mpEnsure_(conf, MAARG_MP.kOf(G));
+    a = withLock_(function () { var b = mpAcctLoad_(conf, s.uid), mk = mpMk_(conf); mpAdvance_(conf, b, s, mk, G); return b; });
+  }
+  return mpAcctOut_(a);
+}
+/** An order, a cancel or an exit, filled by this script at the price of the step now. */
+function mpTrade_(s, kind, req) {
+  var conf = mpConf_();
+  if (!conf || !conf.on) return { ok: false, code: 'mp_off' };
+  var clock = mpClockNow_(conf);
+  if (kind !== 'cancel' && (clock.status !== 'open' || clock.step < 1)) return { ok: false, code: 'mp_closed' };
+  mpEnsure_(conf, Math.max(0, clock.k));
+  return withLock_(function () {
+    var cl = mpClockNow_(conf), G = mpG_(cl), mk = mpMk_(conf), me = accountOf_(s);
+    var a = mpAcctLoad_(conf, s.uid) || MAARG_MP.newMpAccount(s.uid, me ? me.name || me.id : s.uid, conf.lot, conf.capital, G);
+    mpAdvance_(conf, a, s, mk, G);
+    if (G < 1) return { ok: false, code: 'mp_closed' };
+    mk.atG(G);
+    var A = MAARG_MP.accountOf(a), msg = null, what = '';
+    if (kind === 'cancel') { MAARG_MP.cancelOrder(A, Number(req.id)); what = 'cancelled an order'; }
+    else if (kind === 'exit') {
+      var key = String(req.key || ''), p = A.pos[key];
+      if (!p || !p.q) return { ok: false, code: 'order', message: 'That position is already closed.' };
+      what = 'closed ' + mk.iname(p.inst) + ' at market';
+      MAARG_MP.closePos(A, mk, key);
+    } else {
+      var o = req.o || {}, inst = o.inst || {}, type = String(o.type || ''), side = Number(o.side), lots = Math.floor(Number(o.lots));
+      if (['FUT', 'CE', 'PE'].indexOf(inst.type) < 0 || [1, -1].indexOf(side) < 0 || ['MKT', 'LMT', 'SL'].indexOf(type) < 0) return { ok: false, code: 'bad_request' };
+      var ins = inst.type === 'FUT' ? { type: 'FUT' } : { type: inst.type, K: Math.round(Number(inst.K)), exp: Math.floor(Number(inst.exp)) };
+      if (ins.type !== 'FUT') {
+        if (!(ins.K > 0) || ins.K % 50 !== 0) return { ok: false, code: 'order', message: 'Choose a strike from the chain.' };
+        if (!mk.expiries().some(function (e) { return e.d === ins.exp; })) return { ok: false, code: 'order', message: 'Choose an expiry from the list.' };
+      }
+      var num = function (v) { var n = Number(v); return v == null || v === '' || !isFinite(n) ? null : n; };
+      if (side > 0 && ins.type !== 'FUT' && lots >= 1) {               // option buys use the account's cash, as in the terminal
+        var q = mk.quote(ins), px = type === 'LMT' ? (num(o.px) || 0) : type === 'SL' ? (num(o.trig) || q.ask) : q.ask, need = px * lots * a.lot, have = MAARG_MP.available(A);
+        if (need > have) return { ok: false, code: 'order', message: 'Not enough balance: this order needs about ₹' + Math.round(need).toLocaleString('en-IN') + ', available ₹' + Math.round(have).toLocaleString('en-IN') + '.' };
+      }
+      msg = MAARG_MP.place(A, mk, { inst: ins, side: side, lots: lots, type: type, px: num(o.px), trig: num(o.trig), tgt: num(o.tgt), sl: num(o.sl), ulTP: num(o.ulTP), ulSL: num(o.ulSL), src: String(o.src || '').slice(0, 40) });
+      if (msg) return { ok: false, code: 'order', message: msg };
+      what = (side > 0 ? 'Buy ' : 'Sell ') + lots + (lots === 1 ? ' lot ' : ' lots ') + mk.iname(ins) + (type === 'MKT' ? ' at ' + (A.trades[0] ? A.trades[0].px : '') : ' (' + type + ')');
+      a.n = (a.n || 0) + 1;
+    }
+    a.state = MAARG_MP.stateOf(A); a.ver++; a.dev = String(req.device || '').slice(0, 40);
+    mpAcctSave_(conf, a, true);
+    CacheService.getScriptCache().remove('mp:stand:' + conf.id);
+    activity_(s, 'MULTI ' + what, '');
+    return { ok: true, acct: mpAcctOut_(a), clock: cl };
+  });
 }
 
 function mpStart_(s, req) {
@@ -602,6 +720,7 @@ function mpStart_(s, req) {
   var rnd = function () { return parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) >>> 0; };
   var conf = { id: 'c' + Utilities.getUuid().replace(/-/g, '').slice(0, 6), seed: rnd() || 1, hseed: (rnd() % 2000000000) + 1, start: start, price0: price,
     capital: 500000, lot: 65, on: true, name: name, created: now_() };
+  conf.tail = MAARG_MP.historyTail(conf.hseed, start, price);     // the history's last 120 minutes (option IV looks back 100)
   mpSetConf_(conf);
   activity_(s, 'Master Control: started the Multiplayer market', (name ? name + ' · ' : '') + 'from ' + start + ' at ' + price);
   return { ok: true, mp: mpPublic_(conf), clock: mpClockNow_(conf) };

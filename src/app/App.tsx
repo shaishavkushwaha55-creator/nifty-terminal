@@ -62,7 +62,7 @@ async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic): Pro
   const [y, m, d] = tradingBefore(mp.start).split('-').map(Number);
   const src = new SimSource(mp.hseed, undefined, { engine: eng, histEnd: new Date(y, m - 1, d), endPrice: mp.price0 });
   src.setCapital(mp.capital);
-  const feed = new MultiFeed(gate, eng, src, mp);
+  const feed = new MultiFeed(gate, eng, src, mp, deviceId());
   await feed.load();
   const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: mp.hseed, createdAt: 'mp-' + mp.created, steps: 0, actions: [] };
   return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed };
@@ -229,8 +229,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
   // Only the device that runs the market does this, and only after the drawings are loaded (so nothing is made twice).
   const patchVer = useRef(-1);
   const [paperKey, setPaperKey] = useState(0);
+  // Multiplayer: the device that placed the player's last order does it (any device may have placed it, 0.21.1)
+  const patchDriver = boot.multi ? boot.multi.acct?.dev === deviceId() : holding;
   useEffect(() => {
-    if (!holding || !dsReady) return;
+    if (!patchDriver || !dsReady) return;
     const ver = src.mk.A.ver as number; if (ver === patchVer.current) return; patchVer.current = ver;
     const opens: OpenOption[] = src.positionsDetailed().map(x => ({ key: x.key, type: x.type, K: x.K, exp: x.exp, qty: x.qty, g0: x.g0, spotIn: x.spotIn, niftyExits: x.niftyExits }));
     const items: PatchItem[] = ds.list().filter(d => d.patch).map(d => ({ id: d.id, kind: d.kind, patch: d.patch, pts: d.pts }));
@@ -242,7 +244,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
       else { const now = new Date().toISOString();
         ds.add({ id: newId(), kind: a.side, pts: a.pts, style: { ...DEFAULT_STYLE }, patch: a.patch, folder: null, hidden: false, locked: false, tfs: null, tf0: settings.chart.tf, created: now, updated: now }, false); }
     }
-  }, [tickKey, paperKey, holding, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tickKey, paperKey, patchDriver, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ticketReq, setTicketReq] = useState<TicketPreset | null>(null);
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
@@ -600,7 +602,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
-          canTrade={holding && !multi} multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0 } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
+          canTrade={multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
+          multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0, closedText: multi.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${multi.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).` } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
           risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }} />}
       </main>

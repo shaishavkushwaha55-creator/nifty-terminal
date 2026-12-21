@@ -112,7 +112,16 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     const b = !bracket ? undefined : bmode === 'premium'
       ? { target: Number.isNaN(t) ? undefined : t, stop: Number.isNaN(s) ? undefined : s }
       : { niftyTarget: Number.isNaN(t) ? undefined : t, niftyStop: Number.isNaN(s) ? undefined : s };
-    const r = src.placeOrder({ instrument: inst, side, lots: lotN, type: otype, price: otype === 'LMT' ? num(price) : undefined, trigger: otype === 'SL' ? num(price) : undefined, source: 'Ticket', bracket: b });
+    const req = { instrument: inst, side, lots: lotN, type: otype, price: otype === 'LMT' ? num(price) : undefined, trigger: otype === 'SL' ? num(price) : undefined, source: 'Ticket', bracket: b } as const;
+    if (src.multi) {                                            // Multiplayer (0.21.1): the gatekeeper fills it at its price
+      setMsg({ ok: true, text: 'Sending to the gatekeeper…' });
+      void src.placeRemote(req).then(r => {
+        const px = src.mk.A.trades[0]?.px as number | undefined;
+        setMsg(r.ok ? { ok: true, text: `${sideWord(side)} ${lotsWord(lotN)} ${instName}: ${otype === 'MKT' ? `filled${px != null ? ' at ' + px.toFixed(2) : ''}` : 'order placed'} (Multiplayer).` } : { ok: false, text: r.message || 'The order was not placed.' });
+      });
+      return;
+    }
+    const r = src.placeOrder(req);
     setMsg(r.ok ? { ok: true, text: `${sideWord(side)} ${lotsWord(lotN)} ${instName}: ${otype === 'MKT' ? 'filled' : 'order placed'}.` } : { ok: false, text: r.message || 'The order was not placed.' });
   };
 
@@ -185,7 +194,9 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           <div className="t-row" key={p.key}>
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
             <div className="t-right"><span className={'mono ' + pnlClass(p.pnl)}>{inr(p.pnl)}</span><br /><small className={'mono ' + pnlClass(p.pts)}>{sgn(p.pts)} pts</small></div>
-            <button className="btn small" disabled={!canTrade} onClick={() => { const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
+            <button className="btn small" disabled={!canTrade} onClick={() => {
+              if (src.multi) { setMsg({ ok: true, text: 'Sending to the gatekeeper…' }); void src.exitRemote(p.key).then(r => setMsg(r.ok ? { ok: true, text: `${p.name} closed at market.` } : { ok: false, text: r.message || 'Not closed.' })); return; }
+              const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
           </div>
         ))}
       </section>
@@ -196,7 +207,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           <div className="t-row" key={o.id}>
             <div><b>{o.exit ? 'Exit' : sideWord(o.side)} {lotsWord(o.qty / src.lotSize)}</b> <span className="muted">{o.name}</span><br />
               <small className="muted mono">{o.type === 'LMT' ? `${o.exit ? 'Target' : 'Limit'} ${f2(o.price!)}` : o.type === 'SL' ? `Stop ${f2(o.trigger!)}` : `At NIFTY ${f2(o.level!)}`}{o.exit ? ' · bracket' : ''}</small></div>
-            <button className="btn small" disabled={!canTrade} onClick={() => src.cancelOrder(o.id)}>Cancel</button>
+            <button className="btn small" disabled={!canTrade} onClick={() => { if (src.multi) void src.cancelRemote(o.id).then(r => { if (!r.ok) setMsg({ ok: false, text: r.message || 'Not cancelled.' }); }); else src.cancelOrder(o.id); }}>Cancel</button>
           </div>
         ))}
       </section>

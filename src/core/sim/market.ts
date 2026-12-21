@@ -6,7 +6,9 @@
 import { genRealisticIntraday, type DayInfo } from './history';
 import { NSE_HOLIDAYS } from './nseHolidays';
 import { makeSim, type Candle, type SimState } from './engine';
-import { roundTripCharges } from '../calc/charges';
+import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, mtm as paperMtm, stateOf, setState, type PaperMarket } from './paper';
+import { NIGHT_MIN, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
+export { NIGHT_MIN };
 
 export interface Bar {
   g: number; d: number; m: number; o: number; h: number; l: number; c: number; v: number;
@@ -18,8 +20,6 @@ export type Instrument = { type: 'FUT' } | { type: 'CE' | 'PE'; K: number; exp: 
 export interface Quote { mid: number; ltp: number; bid: number; ask: number; iv?: number; delta?: number; gamma?: number; theta?: number; vega?: number; T?: number; expired?: boolean }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** Trading minutes that one night (or weekend) before expiry counts as: 0.18 of a 375-minute day (0.19.1). */
-export const NIGHT_MIN = 67;
 export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: number; endPrice?: number; lot?: number; history?: 'v2' | 'realistic';
   /** Multiplayer (0.21.0): the live market comes from the gatekeeper's tape (a TapeEngine) instead of the bots. */
   engine?: SimState;
@@ -192,60 +192,37 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const dlabel = (d: number) => { const x = days[d]; return String(x.getDate()).padStart(2, '0') + ' ' + MON[x.getMonth()]; };
   function prevClose() { const n = now(); const d = n.d - 1; if (d < 0) return spot(); if (d < HD) return hDaily[d].c; const i = idxOfG(d * DAY + DAY - 1); return i >= 0 ? M[i].c : spot(); }
 
-  // ---------- options ----------
-  function N(x: number) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), dd = 0.3989423 * Math.exp(-x * x / 2); const p = dd * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; }
-  function bsFull(Sp: number, K: number, T: number, iv: number, type: 'CE' | 'PE') {
-    if (T <= 0) { const intr = type === 'CE' ? Math.max(0, Sp - K) : Math.max(0, K - Sp); return { p: intr, d: type === 'CE' ? (Sp > K ? 1 : 0) : (Sp < K ? -1 : 0), g: 0, th: 0, vega: 0 }; }
-    const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
-    const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
-    return { p: Math.max(0, type === 'CE' ? c : p), d: type === 'CE' ? N(d1) : N(d1) - 1, g: nd / (Sp * v), th: -Sp * nd * iv / (2 * Math.sqrt(T)) / 252, vega: Sp * nd * Math.sqrt(T) / 100 };
-  }
+  // ---------- options (the model itself is in pricing.ts, shared with the gatekeeper's Multiplayer fills, 0.21.1) ----------
   function expiries() {
-    const n = now(), out: { d: number; monthly: boolean; label?: string }[] = []; ensureDay(n.d + 80);
-    const tues: number[] = []; for (let d = n.d; d < n.d + 75; d++) { const x = days[d]; if (x.getDay() === 2 || (x.getDay() === 1 && !isTD(new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1)))) { if (d > n.d || n.m < DAY - 1) tues.push(d); } }
-    const lastTue = (d: number) => { const x = days[d]; return !tues.some(t => t > d && days[t].getMonth() === x.getMonth()); };
-    tues.slice(0, 4).forEach(d => out.push({ d, monthly: lastTue(d) }));
-    let months = 0; for (const d of tues) { if (lastTue(d) && !out.some(e => e.d === d)) { out.push({ d, monthly: true }); } if (lastTue(d) && ++months >= 2) break; }
-    out.sort((a, b) => a.d - b.d);
+    const n = now(); ensureDay(n.d + 80);
+    const out: { d: number; monthly: boolean; label?: string }[] = expiryDays(n.d, n.m, i => days[i], isTD);
     out.forEach(e => e.label = dlabel(e.d) + (e.monthly ? ' (M)' : ' (W)'));
     return out;
   }
-  function minsLeft(expD: number) { const n = now(); return (expD - n.d) * DAY + (DAY - 1 - n.m); }
-  // Time to expiry (0.19.1): trading minutes left plus, for every night or weekend still ahead, the share of a day's
-  // movement that the sim's own gaps carry (measured on 5 years + 12 sessions: 0.18 of a day a night, 0.19 a weekend).
-  // So an option loses some value overnight (it opens lower with NIFTY unchanged); within a session nothing changes.
-  function T(expD: number) { const left = minsLeft(expD); return left <= 0 ? 0 : (left + Math.max(0, expD - now().d) * NIGHT_MIN) / (DAY * 252); }
+  function minsLeft(expD: number) { const n = now(); return minsLeftAt(expD, n.d, n.m); }
+  function T(expD: number) { const n = now(); return timeToExpiry(expD, n.d, n.m); }
   // ATM implied volatility (0.15.1): a fixed average, 0.9 per minute over the last 60 minutes, of each minute's
   // 40-minute realised volatility. Before, every read moved the average, so prices depended on how often a screen
   // asked (an open option chain made IV move faster) and two devices could price the same option differently.
   const ivMin = new Map<number, number>();            // completed minutes never change: global minute → its value
-  function ivAt(k: number) {
-    let sd = 0.0085 / Math.sqrt(DAY);
-    if (k > 40) { const r: number[] = []; for (let j = k - 39; j <= k; j++) if (M[j].d === M[j - 1].d) r.push(Math.log(M[j].c / M[j - 1].c)); if (r.length > 10) { const mu = r.reduce((a, b) => a + b, 0) / r.length; sd = Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / r.length); } }
-    return Math.min(0.6, Math.max(0.09, sd * Math.sqrt(DAY * 252) * 0.72 + 0.02));
-  }
+  const ivAt = (k: number) => ivAtMinute(k, j => M[j].c, j => M[j].d);
   function ivAtm() {
     const i = curIdx();
     if (i < 0) return ivAt(-1);
     if (ivMin.size > 200000) ivMin.clear();
-    const live = isLive(); let num = 0, den = 0, w = 1;
-    for (let k = i; k >= 0 && k > i - 60; k--, w *= 0.9) {
+    const live = isLive();
+    return ivAtmAt(i, k => {
       const done = k < i || !live; let v = done ? ivMin.get(M[k].g) : undefined;
       if (v === undefined) { v = ivAt(k); if (done) ivMin.set(M[k].g, v); }
-      num += w * v; den += w;
-    }
-    return num / den;
+      return v;
+    });
   }
-  function iv(K: number, Sp: number, expD: number) { const k = Math.log(K / Sp), td = Math.max(0.3, minsLeft(expD) / DAY); return Math.max(0.05, ivAtm() * (1 + 0.1 * Math.exp(-td / 2)) - 0.6 * k + 4 * k * k); }
-  const r05 = (x: number) => Math.round(x * 20) / 20;
+  function iv(K: number, Sp: number, expD: number) { const n = now(); return skewIv(ivAtm(), K, Sp, expD, n.d, n.m); }
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') { const half = isLive() && atSpot == null ? 0.5 : 0.5; return { mid: Sp, bid: Sp - half, ask: Sp + half, ltp: Sp }; }
-    const t = T(inst.exp), vol = iv(inst.K, Sp, inst.exp), g = bsFull(Sp, inst.K, t, vol, inst.type);
-    const mid = Math.max(0.05, r05(g.p)), sp = Math.max(0.05, r05(mid * 0.004));
-    // theta per day = one session and the night after it (0.19.1), like the patch's Theta/day; on expiry day no night is left
-    const perDay = inst.exp > now().d ? (DAY + NIGHT_MIN) / DAY : 1;
-    return { mid, ltp: mid, bid: Math.max(0.05, r05(mid - sp / 2)), ask: r05(mid + sp / 2), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
+    const n = now();
+    return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
   }
   function chain(expD: number, width: number) {
     const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows: { K: number; ce: Quote; pe: Quote }[] = [];
@@ -253,85 +230,29 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     return { atm, rows, spot: Sp };
   }
 
-  // ---------- paper trading ----------
+  // ---------- paper trading (the account logic is in paper.ts, shared with the gatekeeper's Multiplayer fills, 0.21.1) ----------
   // A.closed: one record per closed (or partly closed) position, for the Paper journal (R4).
   // A.ver goes up on every fill, so the terminal knows when to save.
-  const A: any = { lot: opt.lot || 65, cash0: 500000, real: 0, pos: {}, orders: [], trades: [], closed: [], nid: 1, cid: 1, ver: 0, log: [] };
-  const ikey = (i: any) => i.type === 'FUT' ? 'FUT' : `${i.exp}|${i.K}|${i.type}`;
+  const A: any = newAccount(opt.lot || 65, 500000);
+  const ikey = paperIkey;
   const iname = (i: any) => i.type === 'FUT' ? 'NIFTY SIM FUT' : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
   const stamp = () => { const n = now(); return dlabel(n.d) + ' ' + hhmm(n.m); };
-  /** Zerodha option charges for one closed piece (buy + sell orders). Futures: not counted yet (null). */
-  function closeCharges(inst: any, dir: number, entry: number, exit: number, qty: number): number | null {
-    if (inst.type === 'FUT') return null;
-    const c = dir > 0 ? roundTripCharges(entry, exit, qty) : roundTripCharges(exit, entry, qty);
-    return Math.round(c.total * 100) / 100;
-  }
-  function fill(inst: any, side: number, qty: number, px: number, why?: string) {
-    const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q;
-    if (q === 0 || Math.sign(q) === side) { if (q === 0) { p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = S.cursor; p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
-    else {
-      const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir; p.real += r; A.real += r;
-      A.closed.unshift({ id: A.cid++, name: iname(inst), inst, dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px,
-        pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl),
-        openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot() });
-      if (A.closed.length > 5000) A.closed.pop();
-      if (qty > Math.abs(q)) { p.avg = px; p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = S.cursor; p.sAvg = spot(); }
-    }
-    p.q += side * qty; if (p.q === 0) p.avg = 0;
-    A.ver++;
-    A.trades.unshift({ t: stamp(), name: iname(inst), side, qty, px, why: why || '' }); if (A.trades.length > 200) A.trades.pop();
-    if (p.q === 0) A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k));
-  }
-  function place(o: any): string | null {
-    const lots = Math.floor(+o.lots);
-    if (!(lots >= 1 && lots <= 200)) return 'Enter 1 to 200 lots.';
-    if (o.inst.type !== 'FUT' && T(o.inst.exp) <= 0) return 'This expiry is over. Choose another one.';
-    const q = quote(o.inst), qty = lots * A.lot;
-    if (o.type === 'LMT' && !(o.px > 0)) return 'Enter a limit price.';
-    if (o.type === 'SL') { if (!(o.trig > 0)) return 'Enter a trigger price.'; if (o.side > 0 ? o.trig <= q.ltp : o.trig >= q.ltp) return o.side > 0 ? 'A buy stop order needs a trigger above the LTP.' : 'A sell stop order needs a trigger below the LTP.'; }
-    const ord = { id: A.nid++, inst: o.inst, side: o.side, qty, lots, type: o.type, px: o.px, trig: o.trig, tgt: o.tgt || null, sl: o.sl || null, ulTP: o.ulTP || null, ulSL: o.ulSL || null, t: stamp(), src: o.src || '' };
-    if (o.type === 'MKT') { exec(ord, o.side > 0 ? q.ask : q.bid); return null; }
-    A.orders.push(ord); A.ver++; return null;
-  }
-  function exec(ord: any, px: number) {
-    fill(ord.inst, ord.side, ord.qty, px, ord.exit ? ord.why : ord.src);
-    if (ord.exit) { A.orders = A.orders.filter((o: any) => o.grp !== ord.grp); return; }
-    const sp = spot(), grp = 'g' + ord.id, base = { inst: ord.inst, side: -ord.side, qty: ord.qty, exit: true, grp, t: stamp() };
-    if (ord.tgt) A.orders.push(Object.assign({ id: A.nid++, type: 'LMT', px: ord.tgt, why: 'Target hit' }, base));
-    if (ord.sl) A.orders.push(Object.assign({ id: A.nid++, type: 'SL', trig: ord.sl, why: 'Stop-loss hit' }, base));
-    if (ord.ulTP) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulTP, dir: Math.sign(ord.ulTP - sp) || 1, why: 'Nifty target level hit' }, base));
-    if (ord.ulSL) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulSL, dir: Math.sign(ord.ulSL - sp) || -1, why: 'Nifty stop level hit' }, base));
-  }
+  const view: PaperMarket = { spot, quote: (i: any) => quote(i), T, stamp, cursor: () => S.cursor, iname };
+  const place = (o: any): string | null => paperPlace(A, view, o);
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
   function check(inStep = false) {
     if (opt!.remoteFills) return;
     const sp = spot(), hi = inStep ? Math.max(sp, eng.hiStep) : sp, lo = inStep ? Math.min(sp, eng.loStep) : sp;
-    for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && T(p.inst.exp) <= 0) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
-    for (const o of A.orders.slice()) {
-      if (!A.orders.includes(o)) continue;
-      if (o.inst.type !== 'FUT' && T(o.inst.exp) <= 0) { A.orders = A.orders.filter((x: any) => x !== o); A.ver++; continue; }
-      if (o.type === 'ULX') {
-        if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) { const q = quote(o.inst); A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? q.ask : q.bid); }
-        continue;
-      }
-      const q = quote(o.inst);
-      if (o.type === 'LMT') { if (o.side > 0 ? q.ask <= o.px : q.bid >= o.px) { A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px)); } }
-      else if (o.type === 'SL') { if (o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? q.ask : q.bid); } }
-    }
+    paperCheck(A, view, hi, lo);
   }
-  function cancelOrder(id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o && !(o.grp && x.grp === o.grp && o.exit)); A.ver++; }
-  function closePos(k: string) { const p = A.pos[k]; if (!p || !p.q) return; const q = quote(p.inst); A.orders = A.orders.filter((o: any) => ikey(o.inst) !== k); fill(p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
-  function mtm() { let u = 0; for (const k in A.pos) { const p = A.pos[k]; if (p.q) { const q = quote(p.inst); u += (q.ltp - p.avg) * p.q; } } return { real: A.real, unreal: u, total: A.real + u }; }
+  const cancelOrder = (id: number) => paperCancel(A, id);
+  const closePos = (k: string) => paperClose(A, view, k);
+  const mtm = () => paperMtm(A, view);
   const busy = () => Object.values(A.pos).some((p: any) => p.q) || A.orders.length > 0;
   /** The paper account as plain data (saved with the market), and putting it back after a reload. */
-  function paperState() { return JSON.parse(JSON.stringify({ real: A.real, pos: A.pos, orders: A.orders, trades: A.trades, closed: A.closed, nid: A.nid, cid: A.cid })); }
-  function setPaperState(s: any) {
-    if (!s) return;
-    const c = JSON.parse(JSON.stringify(s));
-    A.real = +c.real || 0; A.pos = c.pos || {}; A.orders = c.orders || []; A.trades = c.trades || []; A.closed = c.closed || [];
-    A.nid = c.nid || 1; A.cid = c.cid || 1; A.ver++;
-  }
+  const paperState = () => stateOf(A);
+  const setPaperState = (st: any) => setState(A, st);
 
   S.gen = 0;
   return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
