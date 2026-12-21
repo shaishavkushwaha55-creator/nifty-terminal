@@ -11,17 +11,19 @@ interface Props {
   mode?: 'sim' | 'multi'; multiOn?: boolean; onMode?: (m: 'sim' | 'multi') => void;
   /** Opens the Markets window (0.26.1): what each market is, whether it is on, and how to switch it on. */
   onModes: () => void;
+  /** Bar Replay (0.27.0): the price and the balance are the replay's. */
+  replay?: boolean;
   workspace: 'trade' | 'journal'; onWorkspace: (w: 'trade' | 'journal') => void;
 }
 
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes }: Props) {
+export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay }: Props) {
   const multi = mode === 'multi';
   return (
     <header className="topbar">
-      <div className={'ribbon ' + (multi ? 'multi' : 'sim')} />
+      <div className={'ribbon ' + (replay ? 'rp' : multi ? 'multi' : 'sim')} />
       <div className="row">
         <div className="brand" title="MAARG: Khoji ko maarg mil jayega. (The seeker will find the path.)"><span className="logo" aria-hidden="true">M</span><span className="brand-name">MAARG</span><span className="brand-tag">Khoji ko maarg mil jayega.</span></div>
         <nav aria-label="Workspaces" className="tabs">
@@ -31,8 +33,8 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
           ))}
         </nav>
         <button type="button" className="tick mono" aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
-          <span className={'tick-mode' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'} ▾</span>
-          <span className="tick-line"><span className="muted tick-name">{multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
+          <span className={'tick-mode' + (replay ? ' rp' : multi ? ' multi' : '')}>{replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'} ▾</span>
+          <span className="tick-line"><span className="muted tick-name">{replay ? 'NIFTY REPLAY' : multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
         </button>
         <div className="mode" role="group" aria-label="Market mode">
           <button className="off" onClick={onModes} title="Not connected yet: opens with your Zerodha Kite Connect subscription. Click for details.">REAL</button>
@@ -40,7 +42,7 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
           <button className={multi ? 'on multi' : multiOn ? '' : 'off'} aria-pressed={multi} onClick={() => (multiOn || multi ? onMode?.('multi') : onModes())}
             title={multiOn || multi ? 'The shared Multiplayer market: the same simulated NIFTY for every player, on the real clock' : 'Multiplayer is not running yet. Click to see how to start it.'}>MULTI</button>
         </div>
-        <span className="chip paper" title="Paper trading balance (simulated money)"><span className="muted">Paper</span> <b className="mono">{inr(paperBalance)}</b></span>
+        <span className="chip paper" title={replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono">{inr(paperBalance)}</b></span>
         <span className={'chip small save ' + (saveOk ? '' : 'warn')} title={saveText}>
           <span className={'dot ' + (saveOk ? 'ok' : 'bad')} aria-hidden="true" /><span className="save-text">{saveText}</span>
         </span>

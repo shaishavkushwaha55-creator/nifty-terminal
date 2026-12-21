@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Chart, type ChartFeed } from '../chart/Chart';
 import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState, SimClock } from './SimClock';
+import { ReplayBar } from './ReplayBar';
+import type { ReplayCtl } from './useReplay';
 import { cloneDrawings, parseInterval, pasteShift } from '../chart/clipboard';
 
 /** Copied drawings (Ctrl+C), for Ctrl+V on either chart; kept while the terminal is open. */
@@ -29,7 +31,9 @@ interface Props {
   multi?: { state: 'live' | 'closed' | 'wait'; text: string } | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
   onPlay: () => void; onSpeed: (s: number) => void; onStep: () => void;
-  onContext: (info: { x: number; y: number; price: number | null }) => void;
+  onContext: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
+  /** Bar Replay (0.27.0): its controls, and the live market behind it. feed, src and ds are the replay's while it is on. */
+  replay: ReplayCtl; behind: { spot: number; open: number; pnl: number };
   chartRef: React.MutableRefObject<Chart | null>;
   cardRef: React.MutableRefObject<HTMLElement | null>;
   fullscreen: boolean; onFullscreen: () => void;
@@ -74,6 +78,17 @@ export function ChartPanel(p: Props) {
     upd(); el.addEventListener('scroll', upd, { passive: true });
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(upd) : null; ro?.observe(el);
     return () => { el.removeEventListener('scroll', upd); ro?.disconnect(); };
+  }, []);
+  p.replay.tf.current = viewOf(act).tf;                          // a "candle" step follows the active chart
+  // 0.27.0: the toolbar gets denser with its own width (not the window's: the side panel's width is the user's choice), so it
+  // stays on one row down to a chart of about 840 px. Steps: no "Replay" word, "+1m" and tighter buttons, Play as an icon.
+  // Below that it has two rows in every state, so the chart keeps its height when the market is paused or played.
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = toolsRef.current; if (!el) return;
+    const fit = () => { const w = el.clientWidth; el.dataset.dense = w >= 980 ? '0' : w >= 935 ? '1' : w >= 885 ? '2' : w >= 836 ? '3' : 'rows'; };
+    fit(); const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null; ro?.observe(el);
+    return () => ro?.disconnect();
   }, []);
   const textChart = useRef<0 | 1>(0);
   const allCharts = () => charts.current.filter((c): c is Chart => !!c);
@@ -170,17 +185,28 @@ export function ChartPanel(p: Props) {
     };
     return c;
   };
+  // The live chart comes back from a replay as it was left; a replay opens with the same zoom, its last candle at about 70%
+  // of the width, so there is room to plan a patch.
+  const kept = useRef<({ feed: ChartFeed; views: Chart['st']['views'] } | null)[]>([null, null]);
+  const placeView = (c: Chart, i: 0 | 1, inReplay: boolean) => {
+    const k = kept.current[i];
+    if (inReplay) { c.rightSpace = 0.3; if (k) c.st.views = Object.fromEntries(Object.entries(k.views).map(([n, v]) => [n, { ...v, end: null, follow: true, off: 0, autoY: true }])); else c.st.views = {}; }
+    else if (k && k.feed === p.feed) c.st.views = k.views;
+    c.requestDraw();
+  };
   useEffect(() => {
-    const c = makeChart(host.current!, 0); charts.current[0] = c;
-    return () => { c.destroy(); charts.current[0] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
+    const c = makeChart(host.current!, 0), feed = p.feed, inReplay = !!p.replay.src; charts.current[0] = c; placeView(c, 0, inReplay);
+    return () => { if (!inReplay) kept.current[0] = { feed, views: c.st.views }; c.destroy(); charts.current[0] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
   }, [p.feed, p.ds]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!two || !host2.current) return;
-    const c = makeChart(host2.current, 1); charts.current[1] = c;
-    return () => { c.destroy(); charts.current[1] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
+    const c = makeChart(host2.current, 1), feed = p.feed, inReplay = !!p.replay.src; charts.current[1] = c; placeView(c, 1, inReplay);
+    return () => { if (!inReplay) kept.current[1] = { feed, views: c.st.views }; c.destroy(); charts.current[1] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
   }, [p.feed, p.ds, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { p.chartRef.current = charts.current[act] ?? charts.current[0]; });   // the active chart, after every change
   useEffect(() => { for (const c of allCharts()) if (c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
+  const startRef = useRef(p.replay.startAt); startRef.current = p.replay.startAt;
+  useEffect(() => { for (const c of allCharts()) c.setPick(p.replay.state === 'pick' ? g => startRef.current(g) : null); if (p.replay.state === 'pick' && p.tool) p.onTool(null); }, [p.replay.state, p.feed, p.ds, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -221,6 +247,9 @@ export function ChartPanel(p: Props) {
         if (e.key === 'Backspace') { e.preventDefault(); setIvText(iv.length > 1 ? iv.slice(0, -1) : null); resetIv(); return; }
         if (/^[0-9hdwmHDWM]$/.test(e.key) && iv.length < 4) { e.preventDefault(); setIvText(iv + e.key.toUpperCase()); resetIv(); return; }
       }
+      const R = P.replay;
+      if (R.state === 'pick' && e.key === 'Escape') { e.preventDefault(); R.cancelPick(); return; }
+      if (R.state === 'on' && e.shiftKey && plain && /^Arrow(Right|Left|Down)$/.test(e.key)) { e.preventDefault(); if (e.key === 'ArrowRight') R.step(); else if (e.key === 'ArrowLeft') R.back(); else R.playPause(); return; }
       if (plain && !e.shiftKey && (/^[0-9]$/.test(e.key) || (/^[dwm]$/i.test(e.key) && !P.tool))) { e.preventDefault(); setIvText(e.key.toUpperCase()); resetIv(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'c' || e.key === 'C') && P.selected.length && !window.getSelection()?.toString()) {
         e.preventDefault(); clip = P.selected.map(id => P.ds.items[id]).filter(Boolean).map(d => JSON.parse(JSON.stringify(d))); return;
@@ -264,7 +293,7 @@ export function ChartPanel(p: Props) {
 
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
-      <div className="chart-tools">
+      <div className={'chart-tools' + (p.replay.src ? ' in-rp' : '')} ref={toolsRef}>
         <div className="ct-chart" ref={ctChartRef}>
         <div className="seg" role="group" aria-label="Timeframe">
           {TF_LIST.map(t => <button key={String(t.tf)} className={viewOf(act).tf === t.tf ? 'on' : ''} aria-pressed={viewOf(act).tf === t.tf} onClick={() => p.onChart(act === 1 ? { tf2: t.tf } : { tf: t.tf })}>{t.label}</button>)}
@@ -273,9 +302,13 @@ export function ChartPanel(p: Props) {
           <option value="candle">Candles</option><option value="flow">Footprint</option>
         </select>
         <OverlaysMenu chart={p.chart} onChart={p.onChart} />
+        <button className={'tb rp-btn' + (p.replay.state !== 'off' ? ' on' : '')} aria-pressed={p.replay.state !== 'off'} onClick={p.replay.toggle} aria-label="Bar Replay"
+          title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5v14L2.5 12zM20.5 5v14L12 12z" /></svg><span className="rp-lbl">Replay</span>
+        </button>
         </div>
         <div className="ct-sim">
-        {p.multi ? (
+        {p.replay.src ? null : p.multi ? (
           <div className="sim-ctl" role="group" aria-label="Multiplayer market">
             <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + ' multi'} role="status" aria-label={'Multiplayer ' + p.multi.text}>
               <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} /></> : p.multi.text}
@@ -318,7 +351,7 @@ export function ChartPanel(p: Props) {
           favorites={favorites} onFavorites={setFavs} stay={p.chart.stayDraw === true} onStay={on => p.onChart({ stayDraw: on })} />
         {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
-        {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
+        {favBar && p.replay.state !== 'pick' && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} pinned={narrow} />}
         <div className={'chart-hosts ' + shape} ref={hostsRef}
           style={!two ? undefined : narrow ? { gridTemplateRows: 'minmax(0, 1fr) 6px minmax(0, 1fr)' }
@@ -371,7 +404,7 @@ export function ChartPanel(p: Props) {
             Timeframe <b className="mono">{ivText}</b>
             <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : '1, 5, 15, 1h (60), 4h (240), D, W, M'}</span>
           </div>)}
-        {p.session.market === 'closed' && p.multi && (
+        {p.session.market === 'closed' && p.multi && !p.replay.src && (
           <div className="closed-chip" role="status"><b>Market closed</b><span className="muted">{p.multi.text.replace('CLOSED · ', '')}</span></div>
         )}
         {p.session.market === 'closed' && !p.multi && (
@@ -383,6 +416,7 @@ export function ChartPanel(p: Props) {
           </div>
         )}
       </div>
+      {p.replay.state !== 'off' && <ReplayBar r={p.replay} tf={viewOf(act).tf} live={p.behind} narrow={narrow} />}
     </section>
   );
 }

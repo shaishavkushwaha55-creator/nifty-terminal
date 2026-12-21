@@ -40,7 +40,7 @@ export interface ChartCallbacks {
   onCross?: (at: { g: number; p: number } | null) => void;
   /** Double-click on a drawing: open its settings (0.18.0). */
   onDrawingSettings?: (id: string, tab: 'style' | 'text') => void;
-  onContext?: (info: { x: number; y: number; price: number | null }) => void;
+  onContext?: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
   onBarSelect?: (bar: FeedBar | null) => void;
   onViewChange?: () => void;
   /** Drawing tools: selection changed, a tool finished, or a text drawing needs its words. */
@@ -86,6 +86,9 @@ export class Chart {
   oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'extendLeft' | 'extendRight' | 'text' | 'levels' | 'tlevels' | 'reverse' | 'textH' | 'textV'>>) | null = null;
   /** Stay in drawing mode (0.24.0, TradingView's pencil lock): after a drawing the tool stays on (not for text and patches). */
   stay = false;
+  /** Bar Replay (0.27.0): while set, a click chooses the candle to start from (its first minute); dragging still scrolls. */
+  private pick: ((g: number) => void) | null = null;
+  setPick(f: ((g: number) => void) | null) { if (!f === !this.pick) { this.pick = f; return; } this.pick = f; if (f) this.quick = null; this.cv.style.cursor = f ? 'crosshair' : ''; this.requestDraw(); }
   /** Quick measure (0.24.0): Shift + click, then click; the next click or Esc clears it. Never saved. */
   private quick: { a: Anchor; b: Anchor; done: boolean; x0: number; y0: number; dragged: boolean } | null = null;
   /** Each tool's saved default (0.18.0): used for a new drawing when no template was picked. */
@@ -146,7 +149,9 @@ export class Chart {
     if (!this.st.views[k]) this.st.views[k] = { bw: this.st.type === 'flow' ? (this.isMobile() ? 70 : 96) : (this.isMobile() ? 6 : 8), end: null, follow: true, off: 0, autoY: true, ymin: 0, ymax: 1 };
     return this.st.views[k];
   }
-  private margin = () => Math.max(3, (this.W - 70) / this.view.bw * 0.08);
+  /** Empty space right of the last candle, as a share of the chart; a replay leaves more, for planning a patch (0.27.0). */
+  rightSpace = 0.08;
+  private margin = () => Math.max(3, (this.W - 70) / this.view.bw * this.rightSpace);
   /** Most empty space allowed on the right: the last candle can go past the left edge (a blank chart). */
   private maxOff = (pw: number) => Math.ceil(pw / this.view.bw) + 1;
   /** Free scroll in both directions: from the first bar at the right edge to a blank screen after the last bar. */
@@ -302,6 +307,13 @@ export class Chart {
       const cd = this.countdown();                                   // time left in the forming candle, like TradingView
       if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
         ctx.fillStyle = '#fff'; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(cd, G.pw + 5, y); }
+    }
+    if (this.pick && st.cross && st.cross.x < pw && st.cross.y < ph && NB) {      // choosing where a replay starts: what comes after is dimmed
+      const bi = Math.max(0, Math.min(NB - 1, Math.round(this.iOfX(st.cross.x)))), x = Math.round(this.xOfI(bi) + view.bw / 2) + 0.5;
+      ctx.save(); ctx.fillStyle = C.bg; ctx.globalAlpha = 0.65; ctx.fillRect(x, 0, Math.max(0, pw - x), ph); ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke();
+      ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle'; const t = 'Replay from here', w = ctx.measureText(t).width + 14, lx = x + w + 6 < pw ? x + 6 : x - w - 6;
+      ctx.fillStyle = '#2962ff'; ctx.fillRect(lx, 34, w, 20); ctx.fillStyle = '#fff'; ctx.fillText(t, lx + 7, 44); ctx.restore();
     }
     const ext = st.cross ? null : this.extCross(), cr = st.cross ?? ext;
     if (cr && cr.x < pw && cr.y < ph) {
@@ -847,7 +859,8 @@ export class Chart {
     cv.addEventListener('contextmenu', e => {
       e.preventDefault(); const p = this.pos(e);
       if (this.suppressMenu || this.area) { this.suppressMenu = false; return; }       // the right button made an area selection
-      if (this.cb.onContext) this.cb.onContext({ x: e.clientX, y: e.clientY, price: this.G && p.x < this.G.pw && p.y < this.G.ph ? this.pOfY(p.y) : null });
+      if (this.cb.onContext) this.cb.onContext({ x: e.clientX, y: e.clientY, price: this.G && p.x < this.G.pw && p.y < this.G.ph ? this.pOfY(p.y) : null,
+        g: this.G && this.NB && p.x < this.G.pw && p.y < this.G.ph ? this.B[Math.max(0, Math.min(this.NB - 1, Math.round(this.iOfX(p.x))))].g : null });
     });
     cv.addEventListener('pointerdown', e => {
       this.setMods(e);
@@ -864,6 +877,7 @@ export class Chart {
       const G = this.G, view = this.view;
       if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; return; }
       if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
+      if (this.pick) { this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() }; return; }   // choosing a replay start: drag scrolls, a click chooses
       if (this.quick && !this.quick.done) { this.quick.b = this.anchorAt(p.x, p.y); this.quick.done = true; this.draw(); return; }   // quick measure: second click
       if (this.quick) { this.quick = null; this.requestDraw(); }                                                                     // any later click clears it
       if (this.mods.shift && !this.tool && e.pointerType !== 'touch') { const q = this.anchorAt(p.x, p.y); this.quick = { a: q, b: { ...q }, done: false, x0: p.x, y0: p.y, dragged: false }; this.draw(); return; }
@@ -981,6 +995,7 @@ export class Chart {
       }
       if (drag.k === 'pan' && !drag.moved && performance.now() - drag.t0 < 500) {
         const p = this.pos(e), i = Math.round(this.iOfX(p.x));
+        if (this.pick) { this.drag = null; if (this.NB) this.pick(this.B[Math.max(0, Math.min(this.NB - 1, i))].g); return; }
         if (i >= 0 && i < this.NB) { this.st.selBar = this.st.selBar === i ? null : i; if (this.cb.onBarSelect) this.cb.onBarSelect(this.st.selBar == null ? null : this.B[i]); }
         if (e.pointerType !== 'mouse') this.st.cross = p;
       }

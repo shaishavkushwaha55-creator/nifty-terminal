@@ -11,6 +11,7 @@ Time: about 10 minutes.
 2. Click the title "Untitled project" and rename it **NIFTY Terminal Gatekeeper**.
 3. In the editor, select everything in `Code.gs` and delete it.
 4. Paste the whole content of `server/Code.gs` from this repository. Press **Ctrl+S**.
+   Then **Project Settings** (gear) → tick **Show "appsscript.json" manifest file in editor** → open appsscript.json in the editor, paste `server/appsscript.json`, save. It limits the script to one permission, Google Sheets. Without it Google also asks for "Display and run third-party web content in prompts and sidebars", which the gatekeeper does not use (done on 22 Dec 2026 in the running project).
 5. At the top, next to **Run**, choose the function **setup**, then click **Run**.
 6. Google asks for permission: **Review permissions** → choose your account → "Google hasn't verified this app" → **Advanced** → **Go to NIFTY Terminal Gatekeeper (unsafe)** → **Allow**.
    This warning appears for every private script you write yourself. The script only opens your NIFTY_Terminal_Data spreadsheet.
@@ -33,11 +34,11 @@ On every other device: open the website and sign in with the same user ID and pa
 ## Later
 - Forgot the password: run **setup** again in the Apps Script editor and use the new code on the sign-in page ("Forgot password or first time here?"). This signs every device out.
 - If the gatekeeper code changes: paste the new `server/Code.gs`, save, then **Deploy** → **Manage deployments** → the deployment whose Web app URL is the website's link (`AKfycbzJ2-3swmQ…`; the project also has an older one called "Gatekeeper v1" that nothing uses) → pencil → Version: **New version** → **Deploy**. The link stays the same.
-- "An error occurred" in Manage deployments: the code was not saved (look for a red "ParseError" message), or the browser is signed in to several Google accounts and another one is active. Save first; use the account shaishavkushwaha55@gmail.com.
+- "An error occurred" in Manage deployments: the code was not saved (look for a red "ParseError" message), or the browser is signed in to several Google accounts and another one is active. Save first; use the Google account that owns the project.
 
 
 ## Update to Darbaan v2 (live sync, app 0.14.0)
-1. Open your Apps Script project "NIFTY Terminal Gatekeeper" (account shaishavkushwaha55@gmail.com).
+1. Open your Apps Script project "NIFTY Terminal Gatekeeper" (the Google account that owns it).
 2. In Code.gs select everything (Ctrl+A) and paste the new Code.gs (server/Code.gs, version 2). Save (Ctrl+S).
 3. Deploy → Manage deployments → the deployment whose URL starts with `AKfycbzJ2-3swmQ` (the website's link, not "Gatekeeper v1") → pencil → Version: New version → Deploy. The Web app link stays the same.
 4. Refresh the terminal on every device. The status bar shows "Live sync".

@@ -34,7 +34,7 @@ export class SimSource implements DataSource {
   readonly kind = 'sim' as const;
   readonly env = 'SIM' as const;
   readonly mk: Market;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  protected timer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(t: Tick) => void>();
   stepsPerTick = 20;     // 20 engine steps = one 1-minute candle
   tickMs = 100;          // timer interval while playing
@@ -45,9 +45,9 @@ export class SimSource implements DataSource {
   private last = 0;      // clock reading at the previous pump
   private closedUntil: number | null = null;
 
-  /** clock is injectable for tests; the browser uses performance.now(). */
-  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null) {
-    this.mk = multi
+  /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
+  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market) {
+    this.mk = market ? market : multi
       ? makeMarket(seed, { ...MP_HISTORY, engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
       : makeMarket(seed, SIM_HISTORY);
   }
@@ -144,7 +144,9 @@ export class SimSource implements DataSource {
     const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
     return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
   }
-  private emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }
+  protected emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }
+  /** The trading day as the account's stamps write it ("22 Dec"; a replay adds the year). */
+  dayStamp(): string { return this.mk.dlabel(this.mk.now().d); }
   // ----- Market Lab: controls and commands, recorded with their step for exact replay -----
   actions: WorldAction[] = [];
   onAction: ((a: WorldAction) => void) | null = null;
@@ -266,7 +268,7 @@ export class SimSource implements DataSource {
   /** Called after anything in the paper account changed (an order, a fill, a cancel), so the terminal saves. */
   onPaper: (() => void) | null = null;
   private paperVer = 0;
-  private paperChanged() { if (this.mk.A.ver !== this.paperVer) { this.paperVer = this.mk.A.ver; this.onPaper?.(); } }
+  protected paperChanged() { if (this.mk.A.ver !== this.paperVer) { this.paperVer = this.mk.A.ver; this.onPaper?.(); } }
   static inst(i: OrderRequest['instrument']) { return i.type === 'FUT' ? { type: 'FUT' as const } : { type: i.type, K: i.strike, exp: i.expiry }; }
 
   placeOrder(o: OrderRequest): OrderResult {

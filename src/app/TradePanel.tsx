@@ -25,6 +25,8 @@ interface Props {
   lockedText?: string;
   /** Daily guardrails (0.22.0). */
   dayLimits?: DayLimits;
+  /** Bar Replay (0.27.0): this is the replay's own practice account. */
+  replay?: boolean;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -32,7 +34,7 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay }: Props) {
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
@@ -146,12 +148,13 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const wins = closed.filter(c => net(c) > 0).length;
   const anyFut = closed.some(c => c.charges == null);
   const bal = src.getBalance().available;
-  const day = dayState(dayLimits, { day: src.mk.dlabel(src.mk.now().d) as string, closed, open: positions, chargesInPnl });
+  const day = dayState(dayLimits, { day: src.dayStamp(), closed, open: positions, chargesInPnl });
 
   return (
     <div className="trade">
       <section className="card ticket" aria-label="Paper order ticket">
-        <div className="head"><h2>Paper order</h2><span className="pill sim">SIM</span></div>
+        <div className="head"><h2>{replay ? 'Replay order' : 'Paper order'}</h2><span className={'pill sim' + (replay ? ' rp' : src.multi ? ' multi' : '')}>{replay ? 'REPLAY' : src.multi ? 'MULTI' : 'SIM'}</span></div>
+        {replay && <p className="note tight">This replay's own practice account. Your live paper account is not touched. Orders fill at the last candle shown; targets and stops are played minute by minute.</p>}
         {!canTrade && <p className="note warn-note">{lockedText ?? 'This market is running on another device. Take it over to trade here.'}</p>}
         <fieldset disabled={!canTrade}>
           <div className="seg full" role="group" aria-label="Instrument">
@@ -191,7 +194,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           </>)}
           {riskLots && (
             <p className={'note tight risk-lots' + (riskLots.inRange ? '' : ' warn-t')}>
-              By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}
+              <span>By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
@@ -253,7 +256,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           ))}
           {anyFut && chargesInPnl && <p className="note">Futures charges are not counted yet.</p>}
         </>)}
-        <p className="note">Paper trading in the simulated market. Charges follow Zerodha's option rates. Results here do not prove an edge in the real market.</p>
+        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} Charges follow Zerodha's option rates. Results here do not prove an edge in the real market.</p>
       </section>
     </div>
   );

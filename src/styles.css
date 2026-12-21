@@ -684,3 +684,61 @@ tr.atm { background: var(--iris-soft); }
 .save-note.ok { color: var(--profit); }
 .field.narrow:has(input[type='date']) { max-width: 150px; }     /* the year was cut off */
 .up-case { text-transform: uppercase; } .up-case::placeholder { text-transform: none; }
+
+/* Bar Replay (0.27.0): its own row under the chart, so it never covers candles; blue marks everything that belongs to it */
+:root { --rp: #2f7bff; --rp-soft: rgba(47,123,255,0.14); }
+.rp-btn { display: inline-flex; align-items: center; gap: 5px; }
+.rp-btn.on { color: #fff; background: var(--rp); border-color: var(--rp); }
+.pill.sim.rp { background: var(--rp-soft); color: var(--rp); }
+.ribbon.rp { background: var(--rp); }
+.tick-mode.rp { color: var(--rp) !important; }
+.replay-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-top: 2px solid var(--rp); background: var(--panel); font-size: 12.5px; }
+.replay-bar select { height: 30px; border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); color: var(--text); padding: 0 5px; font-size: 12.5px; max-width: 170px; }
+.replay-bar .btn { padding: 0 10px; }
+.rp-tag { padding: 3px 9px; border-radius: 999px; background: var(--rp); color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 0.02em; }
+.rp-when { font-weight: 700; white-space: nowrap; }
+.rp-hint { font-weight: 700; }
+.rp-ctl { display: inline-flex; gap: 4px; }
+.rp-ctl .rp-play, .rp-ctl .on { background: var(--rp); border-color: var(--rp); color: #fff; }
+/* messages float just above the strip: the chart keeps its size when one appears */
+.replay-bar { position: relative; }
+.rp-note, .rp-ask { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 10; width: max-content; max-width: calc(100% - 24px); box-shadow: var(--shadow); font-weight: 600; }
+.rp-note { padding: 6px 12px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line2); }
+.rp-note.good { border-color: var(--profit); }
+.rp-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-radius: 9px; background: var(--raised); border: 1px solid var(--real); }
+.rp-live { margin-left: auto; white-space: nowrap; font-size: 12px; }
+.rp-live b { color: var(--text); } .rp-live b.up { color: var(--profit); } .rp-live b.down { color: var(--loss); }
+.replay-bar.pick .rp-exit { margin-left: auto; }
+.rp-goto { position: fixed; z-index: 45; width: 260px; display: grid; gap: 6px; padding: 10px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line2); box-shadow: var(--shadow); }
+.rp-goto form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
+.rp-goto form label { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); min-width: 0; }
+.rp-goto form label:first-child { grid-column: 1 / -1; }
+.rp-goto input { height: 32px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); color: var(--text); padding: 0 8px; min-width: 0; width: 100%; font: inherit; font-size: 13px; }
+.rp-goto p { margin: 2px 0 0; }
+.rp-item { text-align: left; padding: 7px 8px; border-radius: 8px; border: 0; background: transparent; color: var(--text); font-size: 13px; font-weight: 700; }
+.rp-item:hover { background: var(--panel); }
+.rp-item small { display: block; font-weight: 400; color: var(--muted); }
+/* the toolbar by its own width (data-dense, ChartPanel): one row down to a chart of about 840 px */
+.chart-tools:not([data-dense='0']) .rp-lbl { display: none; }
+.chart-tools:is([data-dense='2'], [data-dense='3']) .seg button { padding: 0 4px; }
+.chart-tools:is([data-dense='2'], [data-dense='3']) .tb { padding: 0 6px; }
+.chart-tools:is([data-dense='2'], [data-dense='3']) .u-long { display: none; }
+.chart-tools:is([data-dense='2'], [data-dense='3']) .u-short { display: inline; }
+.chart-tools[data-dense='3'] .sim-ctl .lbl { display: none; }
+.chart-tools[data-dense='3'] .sim-ctl .btn { padding: 0 9px; min-width: 0; }
+@media (min-width: 641px) { .chart-tools[data-dense='rows'] .ct-sim { flex: 1 0 100%; justify-content: flex-end; } }
+/* phones: two rows, always the same place for each button: time and Exit, then the controls */
+@media (max-width: 640px) {
+  .replay-bar { gap: 5px; padding: 6px; }
+  .rp-tag { display: none; }                                              /* the top bar and the blue line already say it */
+  .replay-bar:not(.pick)::after { content: ''; order: 2; flex: 0 0 100%; height: 0; margin-top: -5px; }
+  .rp-when { padding-left: 3px; } .rp-live { margin-left: 4px; }
+  .replay-bar .rp-exit { order: 1; margin-left: auto; }
+  .replay-bar:not(.pick) :is(.rp-ctl, select, .rp-go) { order: 3; }
+  .replay-bar select { flex: 1 1 62px; min-width: 0; max-width: none; }
+  .rp-ctl .icon-btn { width: 34px; height: 32px; }
+  .replay-bar.pick .rp-hint { flex: 1; }
+  .replay-bar.pick :is(.rp-go, .rp-resume) { order: 3; }
+  .chart-tools.in-rp { flex-wrap: nowrap; } .chart-tools.in-rp .ct-chart { flex: 1 1 0; }     /* no market controls in a replay: one row */
+}
+@media (max-width: 400px) { .replay-bar select { font-size: 12px; padding: 0 1px; } }

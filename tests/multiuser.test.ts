@@ -7,7 +7,7 @@ import { SyncStore } from '../src/core/storage/SyncStore';
 import { LiveSync } from '../src/core/storage/LiveSync';
 
 // Darbaan 3 (app 0.20.0): several users on one gatekeeper. The owner is the admin; players sign up with an invite code.
-const OWNER = 'SHAI0412', OPW = 'owner-pass-123';
+const OWNER = 'OWNER01', OPW = 'owner-pass-123';
 const envOf = (data: unknown, at = '2026-12-21T10:00:00.000Z') => JSON.stringify({ schema: 'x', version: 1, savedAt: at, app: 'test', data });
 
 function world() {
@@ -45,7 +45,7 @@ describe('sign-up with an invite code (0.20.0)', () => {
     const w = world();
     const code = w.invite(10);
     expect(w.signup('x', 'Name', code).code).toBe('bad_id');
-    expect(w.signup('shai0412', 'Someone', code).code).toBe('id_taken');                   // the owner's ID, any case
+    expect(w.signup('owner01', 'Someone', code).code).toBe('id_taken');                   // the owner's ID, any case
     expect(w.signup('amit', '', code).code).toBe('bad_name');                              // a name is required
     expect(w.signup('amit', 'A', code).code).toBe('bad_name');
     expect(w.signup('amit', '=HYPERLINK("x")', code).code).toBe('bad_name');               // never a formula

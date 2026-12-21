@@ -15,7 +15,8 @@ const BELL = (off = false) => (
 );
 export const BellIcon = BELL;
 
-export function AlertToasts({ items, onDismiss, onPick }: { items: AlertItem[]; onDismiss: (key: string) => void; onPick: (a: AlertItem) => void }) {
+/** live: a Bar Replay is open, so say that these belong to the live market (0.27.0). */
+export function AlertToasts({ items, onDismiss, onPick, live }: { items: AlertItem[]; onDismiss: (key: string) => void; onPick: (a: AlertItem) => void; live?: boolean }) {
   useEffect(() => {
     const t = items.filter(a => !sticky(a)).map(a => setTimeout(() => onDismiss(a.key), Math.max(0, 10_000 - (Date.now() - a.born))));
     return () => t.forEach(clearTimeout);
@@ -25,8 +26,8 @@ export function AlertToasts({ items, onDismiss, onPick }: { items: AlertItem[]; 
     <div className="alert-toasts" aria-live="polite" aria-label="Alerts">
       {items.map(a => (
         <div key={a.key} className={'alert-toast ' + a.tone} role="status">
-          <button className="at-body" onClick={() => onPick(a)} title="Open this patch">
-            <b>{a.title}</b><span>{a.text}</span><small className="mono">{a.when}</small>
+          <button className="at-body" onClick={() => onPick(a)} title={live ? 'Leave the replay and open this patch' : 'Open this patch'}>
+            <b>{live ? 'Live market · ' : ''}{a.title}</b><span>{a.text}</span><small className="mono">{a.when}</small>
           </button>
           <button className="pp-x" aria-label={`Dismiss the alert ${a.title}`} onClick={() => onDismiss(a.key)}>×</button>
         </div>

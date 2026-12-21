@@ -45,12 +45,14 @@ export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
           <section className={'mode-card' + (mode === 'sim' ? ' on' : '')} aria-label="Sim market">
             <div className="mode-head"><b>SIM</b><span className="pill open">{mode === 'sim' ? 'You are here' : 'Ready'}</span></div>
             <p>Your own simulated NIFTY. You control the clock: play, pause, speed.</p>
+            <p className="muted small"><b>Replay:</b> any candle of its five years, with a practice account of its own.</p>
             {mode !== 'sim' && <button className="btn primary" onClick={() => go('sim')}>Open SIM</button>}
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
               <span className={'pill ' + (multi.k === 'on' ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : multi.k === 'on' ? 'Running' : multi.k === 'none' ? 'No competition now' : multi.k === 'old' ? 'One setup step left' : 'On the website'}</span></div>
             <p>One simulated NIFTY for you and your friends on the real Indian clock (Mon–Fri 09:15–15:30), ₹5,00,000 each, ranked by equity.</p>
+            {(multi.k === 'on' || multi.k === 'none') && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
             {multi.k === 'on' && mode !== 'multi' && <button className="btn primary" onClick={() => go('multi')}>Open {multi.name || 'Multiplayer'}</button>}
             {multi.k === 'none' && (multi.organizer
               ? <><p className="muted small">Start one in Master Control → Multiplayer. Friends join with an invite code (Master Control → Invite codes).</p><button className="btn primary" onClick={onMaster}>Open Master Control</button></>
@@ -71,6 +73,7 @@ export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
           <section className="mode-card" aria-label="Real market">
             <div className="mode-head"><b>REAL</b><span className="pill closed">Not connected</span></div>
             <p>Live NIFTY and your real orders. It opens here once your Zerodha Kite Connect subscription is linked.</p>
+            <p className="muted small"><b>Replay:</b> real NIFTY candles from Kite. Option prices in a replay will come from the pricing model, because Zerodha gives no price history for expired options.</p>
           </section>
         </div>
       </div>

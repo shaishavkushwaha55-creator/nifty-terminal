@@ -6,7 +6,7 @@ import { loadGatekeeper } from './gasMock';
 import { DAY, DAY_STEPS, SPC, barsOf, decodeSteps } from '../src/core/mp/tape';
 import { TapeEngine } from '../src/core/mp/TapeEngine';
 
-const OWNER = 'SHAI0412', OPW = 'owner-pass-123';
+const OWNER = 'OWNER01', OPW = 'owner-pass-123';
 const ist = (key: string, hh: number, mm: number, ss = 0) => Date.UTC(+key.slice(0, 4), +key.slice(5, 7) - 1, +key.slice(8, 10), hh, mm, ss) - 330 * 60_000;
 
 function world(at = ist('2026-12-21', 23, 0)) {
@@ -181,7 +181,7 @@ describe('Multiplayer trading on the gatekeeper (0.21.1)', () => {
     const st = decodeSteps(tape.open, tape.steps), hit = st.lo.findIndex((lo, i) => i >= 900 && lo <= sl);
     w.clock.t = ist('2026-12-22', 15, 31, 0);
     const stand = w.post({ op: 'adminMp', token: w.admin }).standings;
-    expect(stand.map((x: { name: string }) => x.name).sort()).toEqual(['Neha', 'Rahul', 'SHAI0412']);
+    expect(stand.map((x: { name: string }) => x.name).sort()).toEqual(['Neha', 'OWNER01', 'Rahul']);
     const acct = w.post({ op: 'mpTick', token: w.player, k: 0, step: DAY_STEPS, ver: -1 }).acct;
     expect(hit).toBeGreaterThan(900);
     {

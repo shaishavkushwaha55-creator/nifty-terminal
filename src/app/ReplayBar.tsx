@@ -1,0 +1,85 @@
+// The Bar Replay strip under the chart (0.27.0): where to start, then play, step, speed and exit. It has its own row, so it
+// never covers candles. Keys on the chart, as in TradingView: Shift+↓ play or pause, Shift+→ next candle; Shift+← back.
+import { useEffect, useRef, useState } from 'react';
+import type { TF } from '../chart/Chart';
+import { REPLAY_RATES } from '../core/data/ReplaySource';
+import type { ReplayCtl } from './useReplay';
+import { TF_LIST, f2, inr } from './format';
+
+const iso = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const dayText = (s: string) => new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+const rateText = (r: number) => (r < 1 ? `1 per ${Math.round(1 / r)} s` : `${r} per s`);
+
+/** "Go to": a date and time, a random candle, the first day, or a click on the chart. Opens upwards. */
+function GoTo({ r, label, primary }: { r: ReplayCtl; label: string; primary?: boolean }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const [date, setDate] = useState(''), [time, setTime] = useState('09:15');
+  const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setAt(null); };
+    window.addEventListener('pointerdown', h); window.addEventListener('keydown', k);
+    return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k); };
+  }, [at]);
+  const run = (f: () => void) => { setAt(null); f(); };
+  const ok = date >= r.range.first && date <= r.range.last && /^\d\d:\d\d$/.test(time);     // the box keeps a half-typed date; Go waits for a whole one
+  return (<>
+    <button ref={btn} className={'btn rp-go' + (primary ? ' primary' : '')} aria-haspopup="dialog" aria-expanded={!!at} onClick={() => {
+      const b = btn.current!.getBoundingClientRect(); setDate(r.src ? iso(r.src.rm.now().date) : r.range.last); setAt(at ? null : { x: Math.max(8, Math.min(window.innerWidth - 268, b.left)), y: window.innerHeight - b.top + 6 }); }}>{label} <span aria-hidden="true">▾</span></button>
+    {at && (
+      <div ref={box} className="rp-goto" role="dialog" aria-label="Go to" style={{ left: at.x, bottom: at.y }}>
+        <form onSubmit={e => { e.preventDefault(); if (ok) run(() => r.goTo(date, time)); }}>
+          <label>Date<input type="date" min={r.range.first} max={r.range.last} value={date} onChange={e => setDate(e.target.value)} /></label>
+          <label>Time<input type="time" min="09:15" max="15:30" value={time} onChange={e => setTime(e.target.value)} /></label>
+          <button className="btn primary" type="submit" disabled={!ok}>Go</button>
+        </form>
+        <button className="rp-item" onClick={() => run(r.random)}>Random candle <small>a surprise day, for an honest test</small></button>
+        <button className="rp-item" onClick={() => run(r.firstDay)}>First day <small>{dayText(r.range.first)}</small></button>
+        {r.state === 'on' && <button className="rp-item" onClick={() => run(r.pickAgain)}>Choose an earlier candle on the chart</button>}
+        <p className="muted small">A holiday or weekend opens the next trading day. A later moment plays your open orders on the way.</p>
+      </div>)}
+  </>);
+}
+
+const I = (d: string) => <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={d} /></svg>;
+
+/** narrow: a phone; two rows, shorter words, and the live market only when it holds a position. */
+export function ReplayBar({ r, tf, live, narrow }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number }; narrow?: boolean }) {
+  const s = r.src, tfName = TF_LIST.find(t => t.tf === tf)?.label ?? '';
+  const done = (e: { currentTarget: HTMLElement }) => e.currentTarget.blur();     // the replay keys work again right after a choice
+  if (r.state === 'pick') return (
+    <div className="replay-bar pick" role="region" aria-label="Bar Replay">
+      <span className="rp-tag">REPLAY</span>
+      <span className="rp-hint">{s ? 'Choose an earlier candle.' : 'Choose the candle to start from.'}</span>
+      <GoTo r={r} label="Date or random" />
+      {!s && r.saved && <button className="btn rp-resume" onClick={r.resume} title={`${r.saved.trades} closed trade${r.saved.trades === 1 ? '' : 's'}, ${r.saved.drawings.length} drawing${r.saved.drawings.length === 1 ? '' : 's'}`}>Resume {r.saved.label}</button>}
+      {r.note && <span className="rp-note" role="status">{r.note.text}</span>}
+      <button className="btn rp-exit" onClick={r.cancelPick}>Cancel</button>
+    </div>
+  );
+  if (!s) return null;
+  return (
+    <div className="replay-bar" role="region" aria-label="Bar Replay">
+      <span className="rp-tag">REPLAY</span>
+      <span className="mono rp-when" role="status" aria-label="Replay time">{s.label()}{s.atClose ? ' · day over' : ''}</span>
+      <span className="rp-ctl" role="group" aria-label="Replay controls">
+        <button className="icon-btn" onClick={r.back} aria-label={`Back one ${s.unit === 'minute' ? 'minute' : 'candle'}`} title="Back (Shift+←); not past your last trade">{I('M7 5h2v14H7zM19 5v14L10 12z')}</button>
+        <button className={'icon-btn' + (s.playing ? ' on' : ' rp-play')} onClick={r.playPause} aria-label={s.playing ? 'Pause the replay' : 'Play the replay'} title={(s.playing ? 'Pause' : 'Play') + ' (Shift+↓)'}>{s.playing ? I('M7 5h4v14H7zM13 5h4v14h-4z') : I('M7 4.5v15l12-7.5z')}</button>
+        <button className="icon-btn" onClick={r.step} aria-label={`Next ${s.unit === 'minute' ? 'minute' : 'candle'}`} title="Next (Shift+→)">{I('M15 5h2v14h-2zM5 5v14l9-7z')}</button>
+      </span>
+      <select aria-label="Replay step" title="One step shows a whole candle of the active chart, or one minute of it" value={s.unit} onChange={e => { r.setUnit(e.target.value as 'candle' | 'minute'); done(e); }}>
+        <option value="candle">{narrow ? '1 candle' : `Step: 1 candle (${tfName})`}</option><option value="minute">{narrow ? '1 minute' : 'Step: 1 minute'}</option>
+      </select>
+      <select aria-label="Replay speed" title="Steps while playing" value={s.currentSpeed} onChange={e => { r.setRate(Number(e.target.value)); done(e); }}>
+        {REPLAY_RATES.map(x => <option key={x} value={x}>{rateText(x)}</option>)}
+      </select>
+      <GoTo r={r} label="Go to" />
+      {r.ask
+        ? <span className="rp-ask" role="alertdialog" aria-label="Start a new replay?">{r.ask.text} <button className="btn small primary" onClick={() => { const f = r.ask!.run; r.clearAsk(); f(); }}>{r.ask.yes}</button> <button className="btn small" onClick={r.clearAsk}>Stay</button></span>
+        : r.note && <span className={'rp-note' + (r.note.good ? ' good' : '')} role="status">{r.note.text}</span>}
+      {(!narrow || live.open > 0) && <span className="rp-live muted" title="The live market goes on behind the replay">{narrow ? 'Live' : <>Live <b className="mono">{f2(live.spot)}</b></>}{live.open > 0 && <>{narrow ? ' ' : ` · ${live.open} open `}<b className={'mono ' + (live.pnl >= 0 ? 'up' : 'down')}>{inr(live.pnl)}</b></>}</span>}
+      <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title="Back to the live market. This replay is saved.">{narrow ? 'Exit' : 'Exit replay'}</button>
+    </div>
+  );
+}

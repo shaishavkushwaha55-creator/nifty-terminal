@@ -30,10 +30,13 @@ import { Splitter } from './Splitter';
 import { JournalView } from './JournalView';
 import { worldKey } from '../core/journal';
 import { useDrawings } from './useDrawings';
+import { usePatchSync } from './usePatchSync';
+import { useReplay } from './useReplay';
+import { openPnl } from '../core/calc/pnl';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
-import { DEFAULT_STYLE, drawingsPrefix, newId, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
-import { contractOf, contractText, geoOf, syncTradePatches, tpForRupeeRR, whenText, type OpenOption, type PatchContract, type PatchItem } from '../core/patch';
+import { DEFAULT_STYLE, drawingsPrefix, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
+import { contractOf, contractText, geoOf, whenText } from '../core/patch';
 import { AlertEngine, alertPrefsOf, type AlertPatch } from '../core/alerts';
 import { AlertBell, AlertToasts, sticky, type AlertItem } from './Alerts';
 import { notifyDesktop, playTone, strongest, unlockAudioOnFirstGesture } from './sound';
@@ -230,32 +233,17 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
   const { ds, version: dsVersion, ready: dsReady, applyRemote: applyRemoteDrawing, applyFolders } = useDrawings(store, wk);
-  // Trades and patches share one truth, the paper position (0.13.0): a fill makes or links its patch, a close marks it.
-  // Only the device that runs the market does this, and only after the drawings are loaded (so nothing is made twice).
-  const patchVer = useRef(-1);
   const [paperKey, setPaperKey] = useState(0);
-  // Multiplayer: the device that placed the player's last order does it (any device may have placed it, 0.21.1)
-  const patchDriver = boot.multi ? boot.multi.acct?.dev === deviceId() : holding;
-  useEffect(() => {
-    if (!patchDriver || !dsReady) return;
-    const ver = src.mk.A.ver as number; if (ver === patchVer.current) return; patchVer.current = ver;
-    const opens: OpenOption[] = src.positionsDetailed().map(x => ({ key: x.key, type: x.type, K: x.K, exp: x.exp, qty: x.qty, g0: x.g0, spotIn: x.spotIn, niftyExits: x.niftyExits }));
-    const items: PatchItem[] = ds.list().filter(d => d.patch).map(d => ({ id: d.id, kind: d.kind, patch: d.patch, pts: d.pts }));
-    const m = src.patchMarket(), risk = { minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl };
-    const solve = (side: 'long' | 'short', p: { g: number; p: number }[], c: PatchContract) =>
-      tpForRupeeRR({ side, g0: p[0].g, g1: p[1].g, en: p[0].p, tp: p[1].p, sl: p[2].p }, { pid: '', contract: c, lots: null, inTrade: true }, m, risk);
-    for (const a of syncTradePatches(items, opens, settings.risk.rr, m.day, solve)) {
-      if (a.op === 'update') ds.update(a.id, a.pts ? { patch: a.patch, pts: a.pts } : { patch: a.patch }, false);
-      else { const now = new Date().toISOString();
-        ds.add({ id: newId(), kind: a.side, pts: a.pts, style: { ...DEFAULT_STYLE }, patch: a.patch, folder: null, hidden: false, locked: false, tfs: null, tf0: settings.chart.tf, created: now, updated: now }, false); }
-    }
-  }, [tickKey, paperKey, patchDriver, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  const riskPrefs = useMemo(() => ({ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }), [settings.risk]);
+  // Trades and patches share one truth, the paper position (usePatchSync). Live: only the device that runs the market makes
+  // patches; in Multiplayer the device that placed the player's last order does (any device may have placed it, 0.21.1).
+  usePatchSync(src, ds, dsReady && (boot.multi ? boot.multi.acct?.dev === deviceId() : holding), tickKey + ':' + paperKey, riskPrefs, settings.chart.tf);
   const [ticketReq, setTicketReq] = useState<TicketPreset | null>(null);
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
   const { presets, save: savePresets, applyRemote: applyRemotePresets } = usePresets(store);
-  const [menu, setMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; price: number | null; g: number | null } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
   const chartRef = useRef<Chart | null>(null);
@@ -269,7 +257,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => { const h = () => setWinW(window.innerWidth); window.addEventListener('resize', h); return () => window.removeEventListener('resize', h); }, []);
   useEffect(() => { const h = () => setFs(!!document.fullscreenElement && document.fullscreenElement === cardRef.current); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h); }, []);
 
-  const feed = useMemo(() => src.chartFeed(), [src]);
+  // Bar Replay (0.27.0): while one is open, the chart, option chain, patches, ticket and positions show it (view, vds); saving,
+  // live sync, alerts and the paper account below stay with the live market (src, ds), which goes on behind it.
+  const rp = useReplay({ src, store, wk, capital: settings.paper.capital, charges: settings.risk.chargesInPnl,
+    onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } });
+  const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
+  usePatchSync(view, vds, !!rp.src, rp.key, riskPrefs, settings.chart.tf);
+  const feed = useMemo(() => view.chartFeed(), [view]);
   const pal = useMemo(() => palette(settings.theme, settings.customColors), [settings.theme, settings.customColors]);
 
   // theme for the whole app
@@ -460,7 +454,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       setNotice(`Market paused by the alert "${got[got.length - 1].title}" (Settings → Alerts). Press Play to go on.`);
     }
   }, [tickKey, dsVersion, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pickAlert = (a: AlertItem) => { setWs('trade'); if (ds.items[a.id]) setSelDrawing([a.id]); };
+  const pickAlert = (a: AlertItem) => { if (rp.src) rp.close(); setWs('trade'); if (ds.items[a.id]) setSelDrawing([a.id]); };   // alerts are the live market's: a replay is left first
   const dismissToast = useCallback((key: string) => setToasts(t => t.filter(a => a.key !== key)), []);
 
   useEffect(() => {                                             // every minute: check who runs the market, save to Drive
@@ -556,10 +550,11 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const dockOpen = layout.dockOpen || narrow;
 
   const menuItems: MenuItem[] = menu ? [
-    ...(selDrawing.length ? [{ label: selDrawing.length > 1 ? `Clone ${selDrawing.length} drawings` : 'Clone drawing', hint: 'Ctrl+C, Ctrl+V', onClick: () => cloneRef.current?.(selDrawing.map(id => ds.items[id]).filter(Boolean)) }] : []),
+    ...(selDrawing.length ? [{ label: selDrawing.length > 1 ? `Clone ${selDrawing.length} drawings` : 'Clone drawing', hint: 'Ctrl+C, Ctrl+V', onClick: () => cloneRef.current?.(selDrawing.map(id => vds.items[id]).filter(Boolean)) }] : []),
+    ...(!rp.src && menu.g != null ? [{ label: 'Bar Replay from this candle', onClick: () => rp.startAt(menu.g as number) }] : []),
     { label: 'Reset chart view', hint: 'Alt+R', onClick: () => chartRef.current?.reset() },
     { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },
-    { label: 'Go to live', onClick: () => chartRef.current?.goLive() },
+    { label: rp.src ? 'Go to the latest candle' : 'Go to live', onClick: () => chartRef.current?.goLive() },
     { label: `Magnet: ${({ off: 'Off', weak: 'Weak', strong: 'Strong' })[magnetModeOf(settings.chart)]} (click for ${({ off: 'Weak', weak: 'Strong', strong: 'Off' })[magnetModeOf(settings.chart)]})`,
       onClick: () => { const m = ({ off: 'weak', weak: 'strong', strong: 'off' } as const)[magnetModeOf(settings.chart)]; update({ ...settings, chart: { ...settings.chart, magnetMode: m, magnet: m !== 'off' } }); } },
     { label: fs ? 'Exit full screen' : 'Full screen chart', hint: 'Shift+F', onClick: toggleFs },
@@ -571,8 +566,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const mpLabel = multi ? multi.label() : null;            // Multiplayer: the gatekeeper's clock says open or closed
   void mpKey;
   const session = multi ? { market: (multi.clock?.status === 'open' ? 'open' : 'closed') as 'open' | 'closed', nextOpen: null, reopensInMs: null } : src.session();
-  const prev = src.mk.prevClose(), change = (tick.spot - prev) / prev * 100;
-  const balance = src.getBalance().available;
+  const vTick = rp.src ? rp.src.tick() : tick;
+  const prev = view.mk.prevClose(), change = (vTick.spot - prev) / prev * 100;
+  const balance = view.getBalance().available;
+  const livePos = rp.src ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
   const saveText = sync
     ? syncState.kind === 'saving' ? 'Saving to Google Drive…'
       : syncState.kind === 'error' ? 'Drive: ' + syncState.message
@@ -582,15 +579,15 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   return (
     <div className="app">
-      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
+      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
         mode={mode} multiOn={!!multiInfo} onMode={onMode} onModes={() => setShowModes(true)} />
       {multi && <MpBoardStrip feed={multi} />}
-      <AlertToasts items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
-      {other && !holding && (
+      <AlertToasts live={!!rp.src} items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
+      {other && !holding && !rp.src && (
         <div className="banner warn" role="status">
           <span>{liveStatus === 'on'
             ? `Following the market on ${other.label} live${followSpeed === 0 ? ' (paused there)' : followSpeed ? ` (${speedLabel(followSpeed)})` : ''}. Drawings, patches and settings you change here go there too. To play, pause or trade here, take the market over.`
@@ -604,34 +601,37 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
-        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={tickKey} playing={playing} speed={speed} live={tick.live} session={session} onOpenNow={openNow} src={src} multi={mpLabel}
+        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
+          replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
-          ds={ds} dsVersion={dsVersion} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
+          ds={vds} dsVersion={vds.version} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
           presets={presets} onPresets={savePresets} picked={picked}
           onTradePatch={(d, r) => {
-            if (d.patch) ds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
+            if (d.patch) vds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
             setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
             if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true });
           }}
-          risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }}
+          risk={riskPrefs}
           onRisk={r => update({ ...settings, risk: { ...settings.risk, ...(r.minLoss != null ? { minLoss: r.minLoss } : {}), ...(r.maxLoss != null ? { maxLoss: r.maxLoss } : {}), ...(r.rr != null ? { rr: r.rr } : {}), ...(r.charges != null ? { chargesInPnl: r.charges } : {}) } })} />
         {narrow
           ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
-        {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
+        {dockOpen && <Dock key={rp.src ? rp.id : 'live'} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
-          canTrade={multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
+          replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
+          canTrade={rp.src ? true : multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
           multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0, closedText: multi.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${multi.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).` } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
-          ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
-          risk={{ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }} />}
+          ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
+          risk={riskPrefs} />}
       </main>
       <footer className="statusbar">
         <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
+        {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
         <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
         <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : 'Real time (IST)') : playing ? speedLabel(speed) : !holding && followSpeed ? `Following · ${speedLabel(followSpeed)}` : 'Paused'}</span>

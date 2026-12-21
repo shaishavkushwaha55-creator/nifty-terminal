@@ -93,4 +93,17 @@ export const DRAWING_PRESETS: DocDef<{ presets: Preset[]; seeded: boolean }> = {
 export interface SimLive { steps: number; playing: boolean; speed: number; at: string }
 export const SIM_LIVE: DocDef<SimLive> = { schema: 'sim-live', version: 1, defaults: () => ({ steps: 0, playing: false, speed: 1, at: '' }), migrations: {} };
 
+/** Bar Replay (0.27.0): one document per replay, with where it stands, its practice account and its own drawings. */
+export interface ReplayDoc {
+  id: string; created: string; updated: string;
+  /** Minutes in the market's numbering: where it started, where it is, and the last one its account changed. */
+  startG: number; g: number; lockG: number | null;
+  capital: number; paper: unknown; drawings: Drawing[]; folders: Folder[];
+  /** For the list: closed trades, and "Thu 14 Mar '24 · 10:35". */
+  trades: number; label: string;
+}
+export const REPLAY: DocDef<ReplayDoc> = { schema: 'replay', version: 1,
+  defaults: () => ({ id: '', created: '', updated: '', startG: 0, g: 0, lockG: null, capital: 500000, paper: null, drawings: [], folders: [], trades: 0, label: '' }), migrations: {} };
+export const replayPrefix = (wk: string) => `replay/${wk}/`;
+
 export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default', live: 'sim/live' };

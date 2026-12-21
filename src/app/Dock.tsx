@@ -34,15 +34,17 @@ interface Props {
   multi?: { name: string; players: number; closedText: string } | null;
   /** Daily guardrails (0.22.0). */
   dayLimits?: DayLimits;
+  /** Bar Replay (0.27.0): where the replay stands; the panel shows its prices, account and drawings. No Market Lab there. */
+  replay?: { when: string; started: string; drawings: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay }: Props) {
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
   type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
   const [tab, setTabState] = useState<DockTab>(() => { try { const t = sessionStorage.getItem('maarg-dock-tab'); return t === 'trade' || t === 'objects' || t === 'lab' || t === 'sim' ? t : 'chain'; } catch { return 'chain'; } });
   const setTab = (t: DockTab) => { setTabState(t); try { sessionStorage.setItem('maarg-dock-tab', t); } catch { /* storage off: the tab is not remembered */ } };
-  useEffect(() => { if (multi && tab === 'lab') setTabState('chain'); }, [multi, tab]);   // Multiplayer has no Lab
+  useEffect(() => { if ((multi || replay) && tab === 'lab') setTabState('chain'); }, [multi, replay, tab]);   // Multiplayer and a replay have no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   const [expIdx, setExpIdx] = useState(0);
   const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');
@@ -59,7 +61,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         <button role="tab" aria-selected={tab === 'trade'} className={tab === 'trade' ? 'on' : ''} onClick={() => setTab('trade')}>Trade</button>
         <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')} aria-label="Option Chain" title="Option Chain">Chain</button>
         <button role="tab" aria-selected={tab === 'objects'} className={tab === 'objects' ? 'on' : ''} onClick={() => setTab('objects')}>Objects</button>
-        {!multi && <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>}
+        {!multi && !replay && <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>}
         <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>
       </div>
       {tab === 'chain' && (
@@ -92,10 +94,23 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi ? multi.closedText : undefined} dayLimits={dayLimits} />}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
-      {tab === 'lab' && !multi && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
-      {tab === 'sim' && multi && (
+      {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
+      {tab === 'sim' && replay && (
+        <section className="card" aria-label="Replay status">
+          <div className="head"><h2>Bar Replay</h2><span className="pill sim rp">REPLAY</span></div>
+          <dl className="kv">
+            <dt>Replay time</dt><dd className="mono">{replay.when}</dd>
+            <dt>Started at</dt><dd className="mono">{replay.started}</dd>
+            <dt>NIFTY then</dt><dd className="mono">{f2(tick.spot)}</dd>
+            <dt>Closed trades</dt><dd className="mono">{src.closedTrades().length}</dd>
+            <dt>Drawings</dt><dd className="mono">{replay.drawings}</dd>
+          </dl>
+          <p className="note">Candles, option prices and IV are those of the replay's moment; nothing after it is used. Inside a minute the path is not recorded: price is taken to go from the open to the nearer extreme, then to the other one, then to the close, so that decides whether a target or a stop came first. {multi ? 'A replay never touches your competition account.' : ''}</p>
+        </section>
+      )}
+      {tab === 'sim' && multi && !replay && (
         <section className="card" aria-label="Multiplayer status">
           <div className="head"><h2>Multiplayer</h2><span className="pill sim">SIMULATED</span></div>
           <dl className="kv">
@@ -108,7 +123,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Your orders are filled by the gatekeeper at the price of that moment, with the same option model as this chain; stops and targets are checked there too, even while you are away. Not real NIFTY data.</p>
         </section>
       )}
-      {tab === 'sim' && !multi && (
+      {tab === 'sim' && !multi && !replay && (
         <section className="card" aria-label="Simulation status">
           <div className="head"><h2>Simulation</h2><span className="pill sim">SIMULATED</span></div>
           <dl className="kv">
