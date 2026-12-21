@@ -41,9 +41,18 @@ const DEFAULT_FAVS = [favTool('trend'), favTool('hline'), favTool('rect'), favPr
 export const magnetModeOf = (c: SettingsV2['chart']): MagnetMode => c.magnetMode ?? (c.magnet ? 'strong' : 'off');
 
 export function ChartPanel(p: Props) {
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null), host2 = useRef<HTMLDivElement>(null);
   const cbs = useRef(p);
   cbs.current = p;
+  // Two charts (0.17.0): the same market, drawings, selection and tools; each its own timeframe and type. The toolbar,
+  // Go live and Alt+R act on the active chart (the one last clicked); p.chartRef always points at it.
+  const charts = useRef<(Chart | null)[]>([null, null]);
+  const layout = p.chart.layout ?? 'one', two = layout !== 'one';
+  const [activeIdx, setActive] = useState<0 | 1>(0);
+  const act: 0 | 1 = two ? activeIdx : 0;
+  const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
+  const textChart = useRef<0 | 1>(0);
+  const allCharts = () => charts.current.filter((c): c is Chart => !!c);
   // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
   const mkt = useMemo<PatchMarket>(() => p.src.patchMarket(), [p.src, p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const mktRef = useRef(mkt); mktRef.current = mkt;
@@ -76,20 +85,20 @@ export function ChartPanel(p: Props) {
   const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.5, y: 0 };
   // starring a tool or template shows the floating favourites bar again (even after it was closed with ×)
   const setFavs = (f: string[]) => p.onChart({ favorites: f, ...(f.length > favorites.length ? { favBar: true } : {}) });
-  const pickTool = (k: ToolKind) => { const c = p.chartRef.current; if (c) c.oneShot = null; setActivePreset(null); p.onTool(k); };
+  const pickTool = (k: ToolKind) => { for (const c of allCharts()) c.oneShot = null; setActivePreset(null); p.onTool(k); };
   const pickPreset = (pr: Preset) => {
-    const c = p.chartRef.current; if (!c) return;
-    if (c.tool !== pr.kind) c.setTool(pr.kind);
-    const { style, ...rest } = presetPatch(pr); c.oneShot = { style: style ?? { ...pr.style }, ...rest };
+    const cs = allCharts(); if (!cs.length) return;
+    const { style, ...rest } = presetPatch(pr);
+    for (const c of cs) { if (c.tool !== pr.kind) c.setTool(pr.kind); c.oneShot = { style: style ?? { ...pr.style }, ...rest }; }
     setActivePreset(pr.id); p.onTool(pr.kind);
   };
   useEffect(() => { if (!p.tool) setActivePreset(null); }, [p.tool]);
-  useEffect(() => {
-    const c = new Chart(host.current!, p.feed, p.pal, {
+  const makeChart = (el: HTMLElement, i: 0 | 1) => {
+    const c = new Chart(el, p.feed, p.pal, {
       onContext: info => cbs.current.onContext(info),
       onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
-      onTextRequest: r => setTextReq(r),
+      onTextRequest: r => { textChart.current = i; setTextReq(r); },
       sessionSeconds: () => cbs.current.src.sessionSeconds(),
       snapLevels: () => cbs.current.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
       // open paper positions: a thin line at the NIFTY level of the entry, with NIFTY points and live ₹ (one truth: the position)
@@ -107,8 +116,9 @@ export function ChartPanel(p: Props) {
         });
       }
     });
-    c.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
-    c.style = p.drawStyle; c.showDrawings = p.chart.drawings !== false; c.setDrawings(p.ds);
+    const P = cbs.current;
+    c.set({ ...viewOf(i, P.chart), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
+    c.style = P.drawStyle; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
@@ -132,14 +142,23 @@ export function ChartPanel(p: Props) {
         ruler: `${w(geo.g0)} → ${w(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
       };
     };
-    p.chartRef.current = c;
-    return () => { c.destroy(); p.chartRef.current = null; };
+    return c;
+  };
+  useEffect(() => {
+    const c = makeChart(host.current!, 0); charts.current[0] = c;
+    return () => { c.destroy(); charts.current[0] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
   }, [p.feed, p.ds]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const c = p.chartRef.current; if (c && c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { p.chartRef.current?.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const c = p.chartRef.current; if (c) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const c = p.chartRef.current; if (c) { c.showDrawings = p.chart.drawings !== false; if (!c.showDrawings) p.onSelect([]); c.requestDraw(); } }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!two || !host2.current) return;
+    const c = makeChart(host2.current, 1); charts.current[1] = c;
+    return () => { c.destroy(); charts.current[1] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
+  }, [p.feed, p.ds, two]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { p.chartRef.current = charts.current[act] ?? charts.current[0]; });   // the active chart, after every change
+  useEffect(() => { for (const c of allCharts()) if (c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const cs = allCharts(); for (const c of cs) { c.showDrawings = p.chart.drawings !== false; c.requestDraw(); } if (cs.length && p.chart.drawings === false) p.onSelect([]); }, [p.chart.drawings]); // eslint-disable-line react-hooks/exhaustive-deps
   const deleteSelected = () => {
     const ids = p.selected.filter(id => p.ds.items[id] && !isLocked(p.ds.items[id], p.ds.folders));
     if (ids.length) { p.ds.remove(ids); p.onSelect(p.selected.filter(id => !ids.includes(id))); }
@@ -149,8 +168,8 @@ export function ChartPanel(p: Props) {
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      const P = cbs.current, c = P.chartRef.current;
-      if (e.key === 'Escape') { if (c?.cancelDrawing()) return; if (P.tool) P.onTool(null); else if (P.selected.length) { c?.select(null); P.onSelect([]); } return; }
+      const P = cbs.current;
+      if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
@@ -172,25 +191,27 @@ export function ChartPanel(p: Props) {
     else if ('template' in r) { const d = p.ds.items[r.template]; if (d && text) p.onPresets([...p.presets, presetFrom(text, d)]); }
     else {
       const now = new Date().toISOString(), id = newId();
-      p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: p.chart.tf, created: now, updated: now });
+      p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: viewOf(two ? textChart.current : 0).tf, created: now, updated: now });
       p.onSelect([id]);
     }
   };
 
-  useEffect(() => { p.chartRef.current?.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    p.chartRef.current?.set({ tf: p.chart.tf, type: p.chart.type, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) });
-  }, [p.chart]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { p.chartRef.current?.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    const common = { vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
+    charts.current[0]?.set({ ...viewOf(0), ...common });
+    charts.current[1]?.set({ ...viewOf(1), ...common });
+  }, [p.chart, two]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
       <div className="chart-tools">
         <div className="ct-chart">
         <div className="seg" role="group" aria-label="Timeframe">
-          {TF_LIST.map(t => <button key={String(t.tf)} className={p.chart.tf === t.tf ? 'on' : ''} aria-pressed={p.chart.tf === t.tf} onClick={() => p.onChart({ tf: t.tf })}>{t.label}</button>)}
+          {TF_LIST.map(t => <button key={String(t.tf)} className={viewOf(act).tf === t.tf ? 'on' : ''} aria-pressed={viewOf(act).tf === t.tf} onClick={() => p.onChart(act === 1 ? { tf2: t.tf } : { tf: t.tf })}>{t.label}</button>)}
         </div>
-        <select className="ct-type" aria-label="Chart type" title="Chart type. Footprint: bought and sold volume at each price" value={p.chart.type} onChange={e => p.onChart({ type: e.target.value as typeof p.chart.type })}>
+        <select className="ct-type" aria-label="Chart type" title="Chart type. Footprint: bought and sold volume at each price" value={viewOf(act).type} onChange={e => p.onChart(act === 1 ? { type2: e.target.value as typeof p.chart.type } : { type: e.target.value as typeof p.chart.type })}>
           <option value="candle">Candles</option><option value="flow">Footprint</option>
         </select>
         <OverlaysMenu chart={p.chart} onChart={p.onChart} />
@@ -208,6 +229,7 @@ export function ChartPanel(p: Props) {
           {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
         </div>
         <div className="view-ctl" role="group" aria-label="Layout">
+          <LayoutMenu layout={layout} onLayout={l => { p.onChart({ layout: l }); if (l === 'one') setActive(0); }} />
           {p.dockOpen !== null && !p.fullscreen && (
             <button className={'icon-btn' + (p.dockOpen ? '' : ' on')} onClick={p.onDock} aria-pressed={!p.dockOpen}
               aria-label={p.dockOpen ? 'Hide side panel' : 'Show side panel'} title={p.dockOpen ? 'Hide side panel (wider chart)' : 'Show side panel'}>
@@ -232,7 +254,10 @@ export function ChartPanel(p: Props) {
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
-        <div className="chart-host" ref={host} />
+        <div className={'chart-hosts ' + layout}>
+          <div className={'chart-host' + (two && act === 0 ? ' active' : '')} ref={host} onPointerDownCapture={() => { if (two) setActive(0); }} />
+          {two && <div className={'chart-host' + (act === 1 ? ' active' : '')} ref={host2} onPointerDownCapture={() => setActive(1)} />}
+        </div>
         <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
           side={p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })() ? 'left' : 'right'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
@@ -302,6 +327,40 @@ function OverlaysMenu({ chart, onChart }: { chart: Props['chart']; onChart: Prop
             <span aria-hidden="true">{chart[o.k] ? '✓' : '\u00a0\u00a0'}</span> {o.name}
           </button>
         ))}
+      </span>
+    )}
+  </>);
+}
+
+/** One chart, two side by side or two stacked (0.17.0). */
+const LAYOUTS: { v: 'one' | 'side' | 'stack'; name: string; icon: React.ReactNode }[] = [
+  { v: 'one', name: '1 chart', icon: <rect x="4" y="5" width="16" height="14" rx="2" /> },
+  { v: 'side', name: '2 charts side by side', icon: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M12 5v14" /></> },
+  { v: 'stack', name: '2 charts stacked', icon: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 12h18" /></> }
+];
+function LayoutMenu({ layout, onLayout }: { layout: 'one' | 'side' | 'stack'; onLayout: (l: 'one' | 'side' | 'stack') => void }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setAt(null); };
+    window.addEventListener('pointerdown', h); window.addEventListener('keydown', k);
+    return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k); };
+  }, [at]);
+  const cur = LAYOUTS.find(l => l.v === layout) ?? LAYOUTS[0];
+  const svg = (icon: React.ReactNode) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">{icon}</svg>;
+  return (<>
+    <button ref={btn} className={'icon-btn' + (layout !== 'one' ? ' on' : '')} aria-haspopup="menu" aria-expanded={!!at} aria-label={`Chart layout: ${cur.name}`} title={`Chart layout: ${cur.name}`}
+      onClick={() => { const r = btn.current!.getBoundingClientRect(); setAt(at ? null : { x: Math.max(8, r.right - 210), y: r.bottom + 4 }); }}>{svg(cur.icon)}</button>
+    {at && (
+      <span ref={box} className="db-menu" role="menu" aria-label="Chart layout" style={{ left: at.x, top: at.y, minWidth: 210 }}>
+        {LAYOUTS.map(l => (
+          <button key={l.v} role="menuitemradio" aria-checked={layout === l.v} className={'lay-item' + (layout === l.v ? ' on' : '')} onClick={() => { onLayout(l.v); setAt(null); }}>
+            {svg(l.icon)} {l.name}
+          </button>
+        ))}
+        <small>Two charts share the market, drawings and tools. Click a chart to make it active: the timeframe, chart type, Go live and Alt+R act on it.</small>
       </span>
     )}
   </>);

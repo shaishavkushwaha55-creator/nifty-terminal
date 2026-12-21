@@ -88,3 +88,4 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.15.1: 3.1 fixed (stops/targets see every trade, checked every step). Also found and fixed: option IV depended on how often prices were read.
 - 0.15.2: found and fixed: live sync reloaded everything in its first seconds and restarted the market device (Darbaan 2.1).
 - 0.16.0: roadmap #2 (layout and density) done: one-row chart toolbar down to ~1210 px, top bar never wraps, side tabs fit, placeholders removed, phone chart at 190 px instead of 458 px.
+- 0.17.0: roadmap #3 done: two charts, side by side or stacked, each with its own timeframe; same market, drawings and tools.

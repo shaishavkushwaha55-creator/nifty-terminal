@@ -22,6 +22,8 @@ export interface SettingsV2 {
     patchPanel?: { w?: number; min?: boolean };
     /** Mini live monitor open (0.14.0). */
     monitor?: boolean;
+    /** Two charts (0.17.0): one chart, two side by side, or two stacked; the second chart's timeframe and type. */
+    layout?: 'one' | 'side' | 'stack'; tf2?: Timeframe; type2?: 'candle' | 'flow';
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
