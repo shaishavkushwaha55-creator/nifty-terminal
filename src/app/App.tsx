@@ -411,7 +411,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const update = (s: SettingsV2) => { setSettings(s); src.setCapital(s.paper.capital); src.breakMs = s.sim.breakSec * 1000; setTickKey(k => k + 1); };
   const togglePlay = () => {
     if (!holding) { void takeOver(); return; }                 // Play on a device that does not run the market takes it over
-    if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(speed); setPlaying(true); }
+    if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(src.currentSpeed); setPlaying(true); }   // the speed just chosen, even before the screen has re-drawn
   };
   const setSpeed = (sp: number) => { setSpeedState(sp); src.setSpeed(sp); };
   const step = () => { if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };

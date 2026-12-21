@@ -62,13 +62,16 @@ function legacyAccount(A: any) {
   for (const k of Object.keys(A.pos)) { const { t0: _t, why0: _w, s0: _s, g0: _g, sAvg: _a, ...p } = A.pos[k]; pos[k] = p; }
   return { ...rest, pos };
 }
-function snapMarket(mk: any) {
+function snapMarket(mk: any, legacy = true) {
   const ex = mk.expiries();
   const ch = mk.chain(ex[0].d, 6);
   return JSON.stringify({
     cursor: mk.S.cursor, n: mk.M.length, last10: mk.M.slice(-10), spot: mk.spot(), now: { d: mk.now().d, m: mk.now().m }, prev: mk.prevClose(),
     b5: mk.bars(5).bars.slice(-20), b15: mk.bars(15).bars.slice(-12), bD: mk.bars('D').bars.slice(-30), bW: mk.bars('W').bars.slice(-10), bM: mk.bars('M').bars.slice(-6),
-    vwap: mk.curIdx() >= 0 ? mk.vwapAt(mk.curIdx()) : null, ex, ch, ivAtm: mk.ivAtm(), A: legacyAccount(mk.A), mtm: mk.mtm()
+    vwap: mk.curIdx() >= 0 ? mk.vwapAt(mk.curIdx()) : null, ex,
+    // Since 0.15.1 v3 prices options with an IV that does not depend on how often it is read, and checks paper orders
+    // after every step: option prices, the chain and paper fills are v3's own (tests/paper.test.ts), the rest still matches v2.
+    ...(legacy ? {} : { ch, ivAtm: mk.ivAtm(), A: legacyAccount(mk.A), mtm: mk.mtm() })
   });
 }
 function runMarket(make: any, seed: number) {

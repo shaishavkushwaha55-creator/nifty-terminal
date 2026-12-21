@@ -87,7 +87,16 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const curIdx = () => S.cursor < FIRST_INTRA_G ? -1 : idxOfG(S.cursor);
 
   // ---------- time movement ----------
-  function liveSteps(n: number) { for (let i = 0; i < n; i++) eng.fn.step(); sync(); S.cursor = frontierG(); }
+  /** Runs the live market n steps. With paper orders waiting, they are checked after every step against every price
+   *  traded in it (0.15.1): before, they saw only the last price of a whole batch, so at high speed a stop could be
+   *  crossed and missed. */
+  function liveSteps(n: number) {
+    for (let i = 0; i < n; i++) {
+      eng.fn.step();
+      if (A.orders.length) { sync(); S.cursor = frontierG(); check(true); }
+    }
+    sync(); S.cursor = frontierG();
+  }
   function fwdMinute() {
     if (S.cursor < FIRST_INTRA_G) { const d = Math.floor(S.cursor / DAY) + 1; S.cursor = d * DAY + DAY - 1; if (S.cursor >= FIRST_INTRA_G) S.cursor = FIRST_INTRA_G; return; }
     if (S.cursor < frontierG()) { const i = idxOfG(S.cursor); S.cursor = M[i + 1].g; return; }
@@ -195,13 +204,26 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   }
   function minsLeft(expD: number) { const n = now(); return (expD - n.d) * DAY + (DAY - 1 - n.m); }
   function T(expD: number) { return Math.max(0, minsLeft(expD)) / (DAY * 252); }
-  let ivCache: { c: number | null; v: number } = { c: null, v: 0.12 };
+  // ATM implied volatility (0.15.1): a fixed average, 0.9 per minute over the last 60 minutes, of each minute's
+  // 40-minute realised volatility. Before, every read moved the average, so prices depended on how often a screen
+  // asked (an open option chain made IV move faster) and two devices could price the same option differently.
+  const ivMin = new Map<number, number>();            // completed minutes never change: global minute → its value
+  function ivAt(k: number) {
+    let sd = 0.0085 / Math.sqrt(DAY);
+    if (k > 40) { const r: number[] = []; for (let j = k - 39; j <= k; j++) if (M[j].d === M[j - 1].d) r.push(Math.log(M[j].c / M[j - 1].c)); if (r.length > 10) { const mu = r.reduce((a, b) => a + b, 0) / r.length; sd = Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / r.length); } }
+    return Math.min(0.6, Math.max(0.09, sd * Math.sqrt(DAY * 252) * 0.72 + 0.02));
+  }
   function ivAtm() {
-    if (ivCache.c === S.cursor && !isLive()) return ivCache.v;
-    const i = curIdx(); let sd = 0.0085 / Math.sqrt(DAY);
-    if (i > 40) { const r: number[] = []; for (let k = i - 39; k <= i; k++) if (M[k].d === M[k - 1].d) r.push(Math.log(M[k].c / M[k - 1].c)); if (r.length > 10) { const mu = r.reduce((a, b) => a + b, 0) / r.length; sd = Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / r.length); } }
-    const v = Math.min(0.6, Math.max(0.09, sd * Math.sqrt(DAY * 252) * 0.72 + 0.02));
-    ivCache = { c: S.cursor, v: ivCache.c == null ? v : ivCache.v * 0.9 + v * 0.1 }; return ivCache.v;
+    const i = curIdx();
+    if (i < 0) return ivAt(-1);
+    if (ivMin.size > 200000) ivMin.clear();
+    const live = isLive(); let num = 0, den = 0, w = 1;
+    for (let k = i; k >= 0 && k > i - 60; k--, w *= 0.9) {
+      const done = k < i || !live; let v = done ? ivMin.get(M[k].g) : undefined;
+      if (v === undefined) { v = ivAt(k); if (done) ivMin.set(M[k].g, v); }
+      num += w * v; den += w;
+    }
+    return num / den;
   }
   function iv(K: number, Sp: number, expD: number) { const k = Math.log(K / Sp), td = Math.max(0.3, minsLeft(expD) / DAY); return Math.max(0.05, ivAtm() * (1 + 0.1 * Math.exp(-td / 2)) - 0.6 * k + 4 * k * k); }
   const r05 = (x: number) => Math.round(x * 20) / 20;
@@ -267,16 +289,21 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     if (ord.ulTP) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulTP, dir: Math.sign(ord.ulTP - sp) || 1, why: 'Nifty target level hit' }, base));
     if (ord.ulSL) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulSL, dir: Math.sign(ord.ulSL - sp) || -1, why: 'Nifty stop level hit' }, base));
   }
-  function check() {
-    const sp = spot();
+  /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
+   *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
+  function check(inStep = false) {
+    const sp = spot(), hi = inStep ? Math.max(sp, eng.hiStep) : sp, lo = inStep ? Math.min(sp, eng.loStep) : sp;
     for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && T(p.inst.exp) <= 0) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
     for (const o of A.orders.slice()) {
       if (!A.orders.includes(o)) continue;
       if (o.inst.type !== 'FUT' && T(o.inst.exp) <= 0) { A.orders = A.orders.filter((x: any) => x !== o); A.ver++; continue; }
+      if (o.type === 'ULX') {
+        if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) { const q = quote(o.inst); A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? q.ask : q.bid); }
+        continue;
+      }
       const q = quote(o.inst);
       if (o.type === 'LMT') { if (o.side > 0 ? q.ask <= o.px : q.bid >= o.px) { A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px)); } }
       else if (o.type === 'SL') { if (o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? q.ask : q.bid); } }
-      else if (o.type === 'ULX') { if ((sp - o.lvl) * o.dir >= 0) { A.orders = A.orders.filter((x: any) => x !== o); exec(o, o.side > 0 ? q.ask : q.bid); } }
     }
   }
   function cancelOrder(id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o && !(o.grp && x.grp === o.grp && o.exit)); A.ver++; }

@@ -1,0 +1,85 @@
+# MAARG: full evaluation (21 Dec 2026, app 0.15.0)
+
+How this was checked: the live site (signed in, read only), a test copy driven by a browser on a PC-size and a phone-size screen, a speed test at 1x / 3,600x / 18,000x, the code (154 unit tests, about 7,000 lines in the main files), and your Trading System notes (01_Trading_System.md).
+Labels: **Fact** = measured or seen; **Inference** = follows from facts; **Opinion** = my judgement.
+
+## 1. Ratings
+
+| Area | Score | Why (short) |
+|---|---|---|
+| UI/UX and visual design | 6 / 10 | Clean and consistent, but space is wasted on toolbars, the side tabs are cut, the top bar wraps on smaller screens and the phone shows the chart only in the lower half. Identity is pleasant but not yet distinctive. |
+| Charting | 6.5 / 10 | Strong drawing set (patches, Fib, Gann Box, templates, magnet, favourites, folders, undo/redo, Ctrl snap). Missing: two charts side by side (HTF + execution TF), a drawing settings window, visibility per timeframe. |
+| Trading functionality | 6 / 10 | Paper orders, brackets by NIFTY level, chain, risk lots, auto patches, alerts. NIFTY-level stops fire late in fast moves (see 3.1). Kite not connected yet (planned). |
+| Risk management | 6.5 / 10 | Lots by ₹ risk and balance, ₹ RR after theta and charges, break-even win rate, open risk, alerts. No daily guardrails (max loss / max trades in a day). |
+| Options analytics | 5 / 10 | Chain shows LTP and delta only. Premium projections exist inside patches. No theta / gamma / vega / IV view, no premium-over-time curve. Time to expiry ignores nights and weekends (see 3.2). |
+| Simulator and replay | 7 / 10 | Order-book engine with bots, Market Lab, 5+ years of 1-minute history, NSE holidays, 1x to 18,000x, resume. Clearly labelled "Simulated market. Not real NIFTY data." No Bar Replay from a chosen date yet. |
+| Performance | 8 / 10 | Fact: 60 frames/s and 16–19% main-thread load at 3,600x and 18,000x, no long tasks while running; 0.5 MB single file. Memory 130–170 MB (5 years of 1-minute candles). |
+| Customization | 6 / 10 | Templates, favourites, magnet modes, panel resize/minimize/hide, alert settings. No saved layouts, no own shortcuts, no per-tool style defaults. |
+| Data persistence and multi-device sync | 6.5 / 10 | Own login, Google Sheet storage, autosave, one device runs the market, live sync, backups. Fact: the live site still runs Darbaan v1, so live sync is off ("Live sync: update needed"). Polling gives 2–4 s delay. |
+| Technical architecture and scalability | 7 / 10 | Typed core (engine, patch, alerts, storage) with 154 unit tests and a data-source plug for Kite. App.tsx carries too many jobs; browser tests live outside the repo; no automatic tests on GitHub. |
+
+**Overall: 6.5 / 10.** Opinion: the core (simulator, patch model, risk maths, storage) is stronger than the shell around it (layout, phone, multi-chart, analytics views). The next gains come from making existing parts work better together, not from more buttons.
+
+## 2. What is missing, weak, redundant or too complicated
+
+### UI and layout (Fact unless marked)
+- Desktop chart toolbar takes two rows; the second row is half empty (1440 px screen).
+- Side panel tabs are cut ("Sta…") at 1440 px.
+- On your own screen (about 1210 px wide, with an 8-digit paper balance) the top bar wraps: the bell and settings go to a second row.
+- Phone (412 px): the chart starts 458 px down a 915 px screen, below a 3-row top bar, the banner and a 4-row chart toolbar; the chart is 355 × 319 px.
+- Redundant: "Sim Lab" and "Data" tabs in the top bar are disabled placeholders; the tagline takes top-bar width on every screen.
+
+### Charting
+- One chart at a time. Your system reads Weekly/H4 for bias and context and a lower timeframe for execution (01_Trading_System.md, sections 3 and 5). Switching the timeframe back and forth loses the picture (Inference).
+- No drawing settings window (colour, width, text, exact coordinates, visibility per timeframe).
+- Indicators beyond Volume / VWAP / X-ray: **not needed** for your system (it uses PDA, market structure and candle science, no indicators). Adding RSI/MACD would be clutter (Opinion).
+
+### Trading and risk
+- 3.1 (below): stops/targets at a NIFTY level can fire late.
+- No daily guardrails. Your journal already has "Revenge", "FOMO", "Risk Error" and "Rule Violation"; a daily max loss / max trades check would stop those before they happen (Inference). Your limits are not written in your notes, so they must be your numbers.
+
+### Options analytics
+- Chain: no theta, gamma, vega or IV columns.
+- No view of how the premium of your patch's contract decays from now to the patch end.
+
+### Sync and architecture
+- Darbaan v2 not deployed (Fact), so live sync is off on the real site.
+- Google Apps Script limits (Fact, Google quotas page): 30 simultaneous executions per user, 6 minutes per execution. With 2–3 devices polling every 2.5 s this is far from the limit (Inference).
+- Browser tests and the speed test are not in the repo, so they cannot be re-run from your PC.
+
+## 3. Calculation and projection errors
+
+### 3.1 NIFTY-level stops and targets fire late (Fact)
+The candle's high and low are built from every trade inside a 3-second step, but paper orders are checked only against the step's last price. So NIFTY can touch your stop on the chart (and the patch says "SL hit") while the paper stop fills only later, at a worse or better price. Seen in today's tests: "P2 · SL hit" alert, paper stop filled minutes later.
+**Fix:** check NIFTY-level stops and targets against every price traded inside the step, like a real SL-M order that triggers on any trade.
+
+### 3.2 No time decay over nights and weekends (Fact)
+Time to expiry counts trading minutes only (375 per day, 252 days a year). An option held from Friday 15:29 to Monday 09:15 loses no time value in the sim; in the real market weekly options lose a noticeable part of their time value over a weekend (Inference from how weekly premiums behave). Intraday patches are almost unaffected; overnight patches and multi-day projections show too little decay.
+**Fix:** count part of the non-trading time in the time to expiry (a weight for nights and weekends), keeping the same yearly volatility.
+
+### Checked and fine
+- Lots = the smaller of the risk limit and the balance limit, without charges and slippage (your rule).
+- ₹ RR = TP ₹ ÷ SL ₹ after theta (your rule); risk lots use the premium at the SL level at the patch end.
+- Win rate on TP/SL-closed trades and R in NIFTY points in the journal (matches your notes).
+
+## 4. Roadmap (each item through your 5 questions)
+
+| # | Change | Real problem? | Better decisions / workflow? | Already elsewhere? | Complexity | Decision |
+|---|---|---|---|---|---|---|
+| 1 | Stops/targets trigger on every trade in the step (0.15.1) | Yes (3.1) | Yes: execution matches the chart and alerts | No | Small | **Now** |
+| 2 | Layout and density pass: one-row chart toolbar, top bar that never wraps, side tabs that fit, placeholders removed, phone layout with the chart first (0.16.0) | Yes (section 2) | Yes: more chart, less hunting | No | Medium | **Now** |
+| 3 | Two charts side by side: HTF context + execution TF, same drawings and market (0.17.0) | Yes (your W/H4 → LTF process) | Yes | No | Large | **Next** |
+| 4 | Options view: theta / gamma / vega / IV in the chain, premium-decay curve for a patch | Yes | Yes for an option buyer | Partly (patch ₹) | Medium | Next |
+| 5 | Night and weekend decay in the option model | Yes (3.2) | Yes for overnight trades | No | Medium (touches prices everywhere) | Next, with your OK |
+| 6 | Daily guardrails: max loss and max trades per day, warning + confirm (off until you set your numbers) | Yes | Yes | No | Small | Needs your numbers |
+| 7 | Browser tests in the repo + automatic unit tests on GitHub; split App.tsx into smaller parts | Yes (safety of future changes) | Indirect | No | Medium | Later |
+| 8 | Drawing settings window (style, text, coordinates, visibility per timeframe) | Yes | Yes | No | Medium–large | Later |
+| 9 | Saved layouts and your own shortcuts | Partly | Some | Partly | Medium | Later |
+| 10 | Bar Replay from a chosen date; real history | Yes | Yes | No | Large; real data needs Kite | After Kite |
+| — | More indicators (RSI, MACD…) | No for your system | No | — | — | **Drop** |
+| — | Floating/dockable panels everywhere | Small | Small | Resize/minimize/hide exist | Large | **Drop** |
+| — | Decorative effects | No | No | — | — | **Drop** |
+
+## 5. What you need to do
+- Deploy Darbaan v2 (server/Code.gs, steps in docs/SETUP.md) so live sync works on the real site.
+- Tell me your daily limits (max loss ₹ and max trades) if you want item 6.

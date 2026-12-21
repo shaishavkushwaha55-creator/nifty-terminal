@@ -146,3 +146,60 @@ describe('paper trading', () => {
     expect(s.closedTrades()).toEqual([]);
   });
 });
+
+describe('paper fills follow the market path (0.15.1)', () => {
+  /** Every step of the same seed, run alone: the last price and the lowest and highest price traded inside the step. */
+  function path(steps: number) {
+    const s = live(), out: { step: number; last: number; lo: number; hi: number }[] = [];
+    const mk = (s as any).mk;
+    for (let i = 0; i < steps; i++) { mk.liveSteps(1); out.push({ step: mk.eng.step, last: mk.eng.last, lo: mk.eng.loStep, hi: mk.eng.hiStep }); }
+    return out;
+  }
+
+  it('a NIFTY stop fires on a price traded inside a step, even when the step ends above it', () => {
+    const p = path(1500);
+    // a step whose low dips at least 1 point below both its own last price and the one before, the first time ever
+    // the market goes that low
+    const lvl = (i: number) => Math.round((p[i].lo + Math.min(p[i].last, p[i - 1].last)) / 2 * 100) / 100;
+    const k = p.findIndex((x, i) => i > 0 && x.lo < Math.min(x.last, p[i - 1].last) - 1 && p.findIndex(y => y.lo <= lvl(i)) === i);
+    expect(k).toBeGreaterThan(0);
+    const level = lvl(k);
+    const s = live(), mk = (s as any).mk;
+    mk.liveSteps(k);                                            // to just before that step
+    expect(mk.eng.last).toBeGreaterThan(level);
+    s.placeOrder({ instrument: atmCE(s), side: 1, lots: 1, type: 'MKT', bracket: { niftyStop: level } });
+    s.advance(1);
+    expect(mk.eng.last).toBeGreaterThan(level);                 // the step ended above the stop…
+    expect(s.positionsDetailed().length).toBe(0);               // …but a trade inside it reached the stop: closed
+    expect(mk.A.trades[0].why).toBe('Nifty stop level hit');
+    expect(mk.A.closed[0].spotOut).toBe(p[k].last);              // filled at the end of that very step
+  });
+
+  it('a NIFTY stop crossed and recrossed inside one fast batch still fires, at the step it was first reached', () => {
+    const p = path(3000);
+    const s0 = live(), start = (s0 as any).mk.eng.last;
+    // the lowest point of the path, and a level just above it that the market came back above afterwards
+    let iMin = 0; p.forEach((x, i) => { if (x.lo < p[iMin].lo) iMin = i; });
+    const level = p[iMin].lo + 0.5;
+    expect(level).toBeLessThan(start);
+    expect(p[p.length - 1].last).toBeGreaterThan(level);        // the batch ends back above the stop
+    const s = live(), mk = (s as any).mk;
+    s.placeOrder({ instrument: atmCE(s), side: 1, lots: 1, type: 'MKT', bracket: { niftyStop: level } });
+    s.advance(3000);                                             // one batch, like 3,600x
+    const exit = mk.A.closed[0];
+    expect(exit?.exitWhy).toBe('Nifty stop level hit');
+    const first = p.findIndex(x => x.lo <= level);
+    expect(exit.spotOut).toBe(p[first].last);                    // at the first step that reached it, not at the end
+    expect(mk.A.closed.length).toBe(1);
+  });
+
+  it('option prices do not depend on how often they are read', () => {
+    const a = live(), b = live(), inst = atmCE(a);
+    for (let i = 0; i < 40; i++) {
+      a.advance(10);
+      for (let r = 0; r < 25; r++) a.quote(inst);               // a screen that asks often (an open chain)
+      b.advance(10);                                             // one that asks rarely
+    }
+    expect(a.quote(inst)).toEqual(b.quote(inst));
+  });
+});

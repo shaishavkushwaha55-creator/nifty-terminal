@@ -58,6 +58,8 @@ export interface SimFns {
 
 export interface SimState {
   SPC: number; dayLen: number; step: number; last: number; prevClose: number; fair: number;
+  /** Highest and lowest traded price in the current step (0.15.1: paper NIFTY-level stops see every trade, not only the step's last). */
+  hiStep: number; loStep: number;
   bids: Map<number, BookOrder[]>; asks: Map<number, BookOrder[]>; bidPx: number[]; askPx: number[]; byId: Map<number, BookOrder>;
   stops: StopOrder[]; nid: number; prints: Print[]; candles: Candle[]; cur: Candle | null; log: LogEntry[];
   P: Record<Owner, { q: number; c: number }>; volEW: number; liq: number; liqLow: boolean; liqT?: number; iv: number; hf: HFState;
@@ -78,7 +80,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   const zero = (): OwnerMap => (S.ctl.smart ? { mm: 0, hf: 0, rt: 0, nz: 0, you: 0, bp: 0 } : { mm: 0, hf: 0, rt: 0, nz: 0, you: 0 });
   const start = opts.start || 24000;
   const S = {
-    SPC: 20, dayLen: 375, step: 0, last: start, prevClose: start, fair: start,
+    SPC: 20, dayLen: 375, step: 0, last: start, prevClose: start, fair: start, hiStep: start, loStep: start,
     bids: new Map(), asks: new Map(), bidPx: [], askPx: [], byId: new Map(),
     stops: [], nid: 1, prints: [], candles: [], cur: null, log: [],
     P: {}, volEW: 0.8, liq: 1, liqLow: false, iv: 0.12, hf: { st: 'idle', until: 160 },
@@ -109,6 +111,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
 
   function trade(px: number, f: number, s: number, taker: Owner, maker: Owner, fromStop: boolean) {
     S.last = px; const c = S.cur!;
+    if (px > S.hiStep) S.hiStep = px; if (px < S.loStep) S.loStep = px;
     c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += f;
     const b = c.fp[px] || (c.fp[px] = [0, 0]); b[s > 0 ? 0 : 1] += f;
     c.agg[taker] = (c.agg[taker] || 0) + f; c.pas[maker] = (c.pas[maker] || 0) + f; if (fromStop) c.stopV += f;
@@ -473,6 +476,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
       newCandle(); rtCandleStart();
     }
     const prev = S.last;
+    S.hiStep = S.loStep = prev;
     S.fair += randn() * 2.4 * tod(S.cur!.m) * S.ctl.vol + (S.ctl.drift || 0);
     if (S.ctl.smart) eventsStep();
     else if (!S.pending && rnd() < 0.0009) S.pending = { at: S.step + ri(70, 130), j: (rnd() < 0.5 ? -1 : 1) * ri(18, 40) };
