@@ -312,7 +312,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     try { const w = { ...world, steps: src.steps, actions: src.actions, paper: src.paperSnapshot() }; await saveDoc(store, SIM_WORLD, PATHS.world, w); setSaved({ ok: true, at: new Date() }); }
     catch { setSaved({ ok: false, at: null }); }
   }, [store, src, world]);
-  const remoteSettings = useRef('');                          // settings just taken from another device: not saved back (no echo)
+  // the settings as last read from Drive (at opening, or taken from another device): not saved back. Before 0.17.1 a
+  // device that had just opened wrote its copy back at once and could undo a newer change made on another device.
+  const remoteSettings = useRef(JSON.stringify(boot.settings));
   useEffect(() => {
     if (JSON.stringify(settings) === remoteSettings.current) return;
     const t = setTimeout(async () => {

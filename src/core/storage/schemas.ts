@@ -24,6 +24,8 @@ export interface SettingsV2 {
     monitor?: boolean;
     /** Two charts (0.17.0): one chart, two side by side, or two stacked; the second chart's timeframe and type. */
     layout?: 'one' | 'side' | 'stack'; tf2?: Timeframe; type2?: 'candle' | 'flow';
+    /** Share of the first chart in a two-chart layout, 0.2–0.8 (0.17.1). */
+    split?: number;
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)

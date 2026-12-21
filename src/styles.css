@@ -508,12 +508,13 @@ tr.atm { background: var(--iris-soft); }
 }
 
 /* Two charts (0.17.0): side by side or stacked; the active chart (toolbar, Go live, Alt+R act on it) has a thin accent frame */
-.chart-hosts { flex: 1; min-width: 0; min-height: 0; display: grid; gap: 4px; }
+.chart-hosts { flex: 1; min-width: 0; min-height: 0; display: grid; gap: 0; }
 .chart-hosts.one { grid-template-columns: minmax(0, 1fr); }
-.chart-hosts.side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.chart-hosts.stack { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.chart-hosts.side { grid-template-columns: minmax(0, 1fr) 8px minmax(0, 1fr); }
+.chart-hosts.stack { grid-template-rows: minmax(0, 1fr) 8px minmax(0, 1fr); }
+.chart-hosts > .splitter.horizontal { height: auto; }
+.chart-hosts > .splitter.vertical span { height: 36px; } .chart-hosts > .splitter.horizontal span { width: 36px; }
 .chart-hosts > .chart-host { min-height: 0; min-width: 0; }
 .chart-hosts.side > .chart-host::after, .chart-hosts.stack > .chart-host::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--line); border-radius: 6px; pointer-events: none; z-index: 4; }
 .chart-hosts > .chart-host.active::after { border-color: var(--iris); }
 .lay-item { display: flex; align-items: center; gap: 8px; }
-@media (max-width: 640px) { .chart-hosts.side { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); } }

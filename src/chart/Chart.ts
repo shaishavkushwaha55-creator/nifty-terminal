@@ -36,6 +36,8 @@ export const TP_COL = '#089981', SL_COL = '#f23645';
 function lowerG(bars: { g: number }[], n: number, g: number) { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].g < g) lo = m + 1; else hi = m; } return lo; }
 export interface ChartCallbacks {
   overlays?: () => Overlay[];
+  /** The crosshair moved (time as a global minute, price), or left the chart: for a second chart (0.17.1). */
+  onCross?: (at: { g: number; p: number } | null) => void;
   onContext?: (info: { x: number; y: number; price: number | null }) => void;
   onBarSelect?: (bar: FeedBar | null) => void;
   onViewChange?: () => void;
@@ -56,8 +58,8 @@ interface View { bw: number; end: number | null; follow: boolean; off: number; a
 export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode }
 
 export class Chart {
-  readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; selBar: number | null } = {
-    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, magnetMode: 'off', views: {}, cross: null, selBar: null
+  readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; selBar: number | null; ext: { g: number; p: number } | null } = {
+    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, magnetMode: 'off', views: {}, cross: null, selBar: null, ext: null
   };
   private cv: HTMLCanvasElement; private ctx: CanvasRenderingContext2D;
   private G: any = null; private B: FeedBar[] = []; private NB = 0; private W = 0; private H = 0;
@@ -99,6 +101,14 @@ export class Chart {
   setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.st.selBar = null; this.draw(); }
   setDrawings(ds: DrawingSet | null) { this.ds = ds; this.draw(); }
+  /** Show the crosshair of another chart (same time and price), or remove it (0.17.1). */
+  setExternalCross(at: { g: number; p: number } | null) { const a = this.st.ext, b = at; if (a === b || (a && b && a.g === b.g && a.p === b.p)) return; this.st.ext = at; this.requestDraw(); }
+  /** The other chart's crosshair, in this chart's pixels; null when there is none or it is outside this chart's plot. */
+  private extCross(): { x: number; y: number } | null {
+    const e = this.st.ext, G = this.G; if (!e || !G || !this.NB) return null;
+    const x = this.xOfI(Math.round(indexOfG(this.B, this.NB, e.g, this.span()))), y = this.yOfP(e.p);
+    return x >= 0 && x < G.pw && y >= G.top && y <= G.bot ? { x, y } : null;
+  }
   setTool(t: ToolKind | null) { this.tool = t; this.creating = null; if (!t) this.oneShot = null; if (t) this.select(null); this.cv.style.cursor = t ? 'crosshair' : ''; this.draw(); }
   select(ids: string[] | string | null) {
     const next = ids == null ? [] : typeof ids === 'string' ? [ids] : ids;
@@ -280,10 +290,11 @@ export class Chart {
       if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
         ctx.fillStyle = '#fff'; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(cd, G.pw + 5, y); }
     }
-    if (st.cross && st.cross.x < pw && st.cross.y < ph) {
-      const x = st.cross.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
-      let y = st.cross.y;
-      if (bi >= 0 && bi < NB) { const s = magnetPrice(B[bi], this.pOfY(y), this.magnetNow(), this.ppp()); if (s != null) y = this.yOfP(s); }
+    const ext = st.cross ? null : this.extCross(), cr = st.cross ?? ext;
+    if (cr && cr.x < pw && cr.y < ph) {
+      const x = cr.x, bi = Math.round(this.iOfX(x)), cx = this.xOfI(bi);
+      let y = cr.y;
+      if (!ext && bi >= 0 && bi < NB) { const s = magnetPrice(B[bi], this.pOfY(y), this.magnetNow(), this.ppp()); if (s != null) y = this.yOfP(s); }
       ctx.strokeStyle = C.cross; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, 0); ctx.lineTo(Math.round(cx) + 0.5, ph); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(pw, Math.round(y) + 0.5); ctx.stroke(); ctx.setLineDash([]);
       this.axisTag(this.pOfY(y), C.lbl, this.fmtP(this.pOfY(y)), true);
       if (bi >= 0 && bi < NB) {
@@ -334,7 +345,8 @@ export class Chart {
   }
   private legend() {
     const { ctx, st, B, NB, C } = this;
-    const ci = st.cross && st.cross.x < this.G.pw ? Math.round(this.iOfX(st.cross.x)) : NB - 1;
+    const cr = st.cross ?? this.extCross();
+    const ci = cr && cr.x < this.G.pw ? Math.round(this.iOfX(cr.x)) : NB - 1;
     const b = B[Math.max(0, Math.min(NB - 1, ci))]; if (!b) return;
     const prev = B[Math.max(0, Math.min(NB - 1, ci) - 1)], ch = prev ? b.c - prev.c : 0, col = b.c >= b.o ? C.up : C.dn;
     const tfName = ({ 1: '1m', 5: '5m', 15: '15m', 60: '1h', 240: '4h', D: '1D', W: '1W', M: '1M' } as any)[st.tf];
@@ -843,6 +855,7 @@ export class Chart {
         this.setEnd(this.pinch.ci - 0.5 + (G.pw - this.pinch.cx) / view.bw); this.draw(); return;
       }
       if (e.pointerType === 'mouse' || this.drag) this.st.cross = p;
+      if (this.cb.onCross && G && e.pointerType === 'mouse') this.cb.onCross(p.x < G.pw && p.y > G.top && p.y < G.bot && this.NB ? { g: gOfIndex(this.B, this.NB, this.iOfX(p.x), this.span()), p: this.pOfY(p.y) } : null);
       const drag = this.drag;
       if (this.creating && G && (drag?.k === 'create' || !drag)) {          // the second point follows the pointer
         this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y);
@@ -919,7 +932,7 @@ export class Chart {
       this.drag = null; this.draw(); if (this.cb.onViewChange) this.cb.onViewChange();
     };
     cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-    cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.drag) { this.st.cross = null; this.requestDraw(); } });
+    cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.drag) { this.st.cross = null; this.requestDraw(); if (this.cb.onCross) this.cb.onCross(null); } });
     cv.addEventListener('wheel', e => {
       e.preventDefault(); if (!this.G) return; const p = this.pos(e), G = this.G, view = this.view;
       if (p.x > G.pw && !e.ctrlKey) { const f = Math.exp(e.deltaY * 0.0015), mid = (G.ymin + G.ymax) / 2, half = (G.ymax - G.ymin) / 2 * f; view.autoY = false; view.ymin = mid - half; view.ymax = mid + half; this.requestDraw(); return; }

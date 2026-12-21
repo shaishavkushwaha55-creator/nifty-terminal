@@ -5,6 +5,7 @@ import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
+import { Splitter } from './Splitter';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
@@ -47,7 +48,11 @@ export function ChartPanel(p: Props) {
   // Two charts (0.17.0): the same market, drawings, selection and tools; each its own timeframe and type. The toolbar,
   // Go live and Alt+R act on the active chart (the one last clicked); p.chartRef always points at it.
   const charts = useRef<(Chart | null)[]>([null, null]);
-  const layout = p.chart.layout ?? 'one', two = layout !== 'one';
+  const narrow = useNarrow();
+  const layout = p.chart.layout ?? 'one', two = layout !== 'one', shape = layout === 'side' && narrow ? 'stack' : layout;   // a phone stacks them
+  const hostsRef = useRef<HTMLDivElement>(null);
+  const [liveSplit, setLiveSplit] = useState<number | null>(null);         // while the border is dragged
+  const split = Math.max(0.2, Math.min(0.8, liveSplit ?? p.chart.split ?? 0.5));
   const [activeIdx, setActive] = useState<0 | 1>(0);
   const act: 0 | 1 = two ? activeIdx : 0;
   const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
@@ -96,6 +101,7 @@ export function ChartPanel(p: Props) {
   const makeChart = (el: HTMLElement, i: 0 | 1) => {
     const c = new Chart(el, p.feed, p.pal, {
       onContext: info => cbs.current.onContext(info),
+      onCross: at => { const other = charts.current[i === 0 ? 1 : 0]; if (other) other.setExternalCross(at); },
       onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
       onTextRequest: r => { textChart.current = i; setTextReq(r); },
@@ -254,8 +260,18 @@ export function ChartPanel(p: Props) {
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
-        <div className={'chart-hosts ' + layout}>
+        <div className={'chart-hosts ' + shape} ref={hostsRef}
+          style={!two ? undefined : narrow ? { gridTemplateRows: 'minmax(0, 1fr) 6px minmax(0, 1fr)' }
+            : shape === 'side' ? { gridTemplateColumns: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` } : { gridTemplateRows: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` }}>
           <div className={'chart-host' + (two && act === 0 ? ' active' : '')} ref={host} onPointerDownCapture={() => { if (two) setActive(0); }} />
+          {two && narrow && <div aria-hidden="true" />}
+          {two && !narrow && (() => {
+            const total = (shape === 'side' ? hostsRef.current?.clientWidth : hostsRef.current?.clientHeight) || 1000, px = Math.round(split * (total - 8));
+            const toRatio = (v: number) => Math.round(Math.max(0.2, Math.min(0.8, v / Math.max(1, total - 8))) * 1000) / 1000;
+            return <Splitter orientation={shape === 'side' ? 'vertical' : 'horizontal'} value={px} min={Math.round(0.2 * (total - 8))} max={Math.round(0.8 * (total - 8))} dir={1}
+              label="Size of the two charts" onChange={v => setLiveSplit(toRatio(v))} onCommit={v => { setLiveSplit(null); p.onChart({ split: toRatio(v) }); }}
+              onReset={() => { setLiveSplit(null); p.onChart({ split: 0.5 }); }} />;
+          })()}
           {two && <div className={'chart-host' + (act === 1 ? ' active' : '')} ref={host2} onPointerDownCapture={() => setActive(1)} />}
         </div>
         <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
@@ -364,4 +380,16 @@ function LayoutMenu({ layout, onLayout }: { layout: 'one' | 'side' | 'stack'; on
       </span>
     )}
   </>);
+}
+
+/** A phone-size screen (side-by-side charts are stacked there). */
+function useNarrow() {
+  const q = '(max-width: 640px)';
+  const [n, setN] = useState(() => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(q).matches);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const m = window.matchMedia(q), h = () => setN(m.matches);
+    m.addEventListener('change', h); return () => m.removeEventListener('change', h);
+  }, []);
+  return n;
 }
