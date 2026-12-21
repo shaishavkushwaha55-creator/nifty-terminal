@@ -332,17 +332,25 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         const w = env.data as SimWorldV2;
         if (w.seed !== world.seed || w.createdAt !== world.createdAt) { restart(); return; }     // a new market was started there
         if (src.follow(w.steps, w.actions || []) === 'rebuild') { restart(); return; }
-        src.restorePaper(w.paper); paper = true;
+        src.restorePaper(w.paper); paper = true; heard.current = Date.now();
       } else if (!holdingRef.current && path === PATHS.live && env) {
         const l = env.data as SimLive;
         if (src.follow(l.steps, src.actions) === 'rebuild') { restart(); return; }
-        setPlaying(false); setFollowSpeed(l.playing ? l.speed : 0);
+        setPlaying(false); setFollowSpeed(l.playing ? l.speed : 0); heard.current = Date.now();
       }
     }
     if (paper) setPaperKey(k => k + 1);
     setTickKey(k => k + 1);
   };
   const [followSpeed, setFollowSpeed] = useState<number | null>(null);    // a following device: the other device's speed (0 = paused)
+  const heard = useRef(Date.now());                              // when that device was last heard
+  useEffect(() => {                                              // what it was doing when this screen opened
+    if (!live || multi) return;
+    void loadDoc(store, SIM_LIVE, PATHS.live).then(({ data: l }) => {
+      const age = Date.now() - Date.parse(l.at); if (!l.at || !Number.isFinite(age)) return;
+      setFollowSpeed(s => s ?? (!l.playing ? 0 : age < 30_000 ? l.speed : null));       // "playing" that is old: that device closed without a pause
+    }).catch(() => undefined);
+  }, [live, multi, store]);
   useEffect(() => {
     if (!live) return;
     live.onChanges = c => applyRef.current(c);
@@ -491,9 +499,11 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     if (!holding) { void takeOver(); return; }                 // Play on a device that does not run the market takes it over
     if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(src.currentSpeed); setPlaying(true); }   // the speed just chosen, even before the screen has re-drawn
   };
-  const setSpeed = (sp: number) => { setSpeedState(sp); src.setSpeed(sp); };
-  const step = () => { if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };
-  const openNow = () => { src.openNextSession(); persistWorld(); };
+  // only the device that runs the market moves it: here these would move this screen's copy alone (0.27.1)
+  const following = !!other && !holding && !multi;
+  const setSpeed = (sp: number) => { if (following) return; setSpeedState(sp); src.setSpeed(sp); };
+  const step = () => { if (following) return; if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };
+  const openNow = () => { if (following) return; src.openNextSession(); persistWorld(); };
 
   const newWorld = async (seed: number) => {
     src.pause(); setPlaying(false);
@@ -603,6 +613,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
         <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
+          follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
@@ -624,6 +635,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {dockOpen && <Dock key={rp.src ? rp.id : 'live'} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
+          following={following}
           canTrade={rp.src ? true : multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
           multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0, closedText: multi.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${multi.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).` } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
@@ -634,7 +646,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
         <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
-        <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : 'Real time (IST)') : playing ? speedLabel(speed) : !holding && followSpeed ? `Following · ${speedLabel(followSpeed)}` : 'Paused'}</span>
+        <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : 'Real time (IST)') : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         <span className="muted">{multi ? 'Shared simulated market. Not real NIFTY data.' : 'Simulated market. Not real NIFTY data.'}</span>
         <span className="spacer" />
@@ -643,7 +655,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} />}
       {showModes && <ModeDialog mode={mode} multi={multiStatus} onMode={m => onMode?.(m)} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
-      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)}
+      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)} following={following}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
   );

@@ -742,3 +742,8 @@ tr.atm { background: var(--iris-soft); }
   .chart-tools.in-rp { flex-wrap: nowrap; } .chart-tools.in-rp .ct-chart { flex: 1 1 0; }     /* no market controls in a replay: one row */
 }
 @media (max-width: 400px) { .replay-bar select { font-size: 12px; padding: 0 1px; } }
+
+/* A following device (0.27.1) */
+.lab-set { border: 0; padding: 0; margin: 0; min-width: 0; display: contents; }
+.lab-set:disabled button, .lab-set:disabled input, .lab-set:disabled select { opacity: 0.5; cursor: not-allowed; }
+.file-btn.off { opacity: 0.5; pointer-events: none; }

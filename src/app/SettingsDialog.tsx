@@ -17,10 +17,12 @@ type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 
 interface Props {
   settings: SettingsV2; seed: number; storageKind: string; account: Account | null;
   onChange: (s: SettingsV2) => void; onClose: () => void;
+  /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
+  following?: boolean;
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, following, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>('general');
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -144,9 +146,10 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               <h3>Current simulated market</h3>
               <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>
               <h3>Start a new simulated market</h3>
+              {following && <p className="note warn-note">This market runs on another device. Take it over first ("Use the market here").</p>}
               <label className="field">Seed<input inputMode="numeric" value={newSeed} onChange={e => setNewSeed(e.target.value.replace(/\D/g, ''))} /></label>
               {!sure
-                ? <button className="btn danger" disabled={!newSeed} onClick={() => setSure(true)}>Start new market</button>
+                ? <button className="btn danger" disabled={!newSeed || following} onClick={() => setSure(true)}>Start new market</button>
                 : <div className="confirm" role="alert">
                     <p>Start a new simulated market with seed {newSeed}? The current market and its 5-year chart are replaced. Settings are kept.</p>
                     <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button><button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
@@ -164,7 +167,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               <div className="row-gap">
                 <button className="btn" onClick={onExport}>Download backup</button>
                 <button className="btn" onClick={() => { void onCopy().then(ok => setCopied(ok ? 'Backup copied. Paste it into a text file to keep it.' : 'Could not copy here.')); }}>Copy backup</button>
-                <label className="btn file-btn">Restore from backup<input type="file" accept="application/json,.json" onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); }} /></label>
+                <label className={'btn file-btn' + (following ? ' off' : '')} title={following ? 'This market runs on another device. Take it over first.' : undefined}>Restore from backup<input type="file" accept="application/json,.json" disabled={following} onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); }} /></label>
               </div>
               {copied && <p className="note" role="status">{copied}</p>}
             </>)}

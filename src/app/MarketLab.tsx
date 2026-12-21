@@ -18,15 +18,18 @@ const SLIDERS: { key: SliderKey; label: string; hint: string; min: number }[] = 
   { key: 'vol', label: 'Background volatility', hint: 'Small random moves of fair value', min: 30 }
 ];
 
-interface Props { src: SimSource; xray: boolean; tickKey: number }
+/** locked: this device only follows the market (0.27.1): events and strengths are shown, but made on the device that runs it. */
+interface Props { src: SimSource; xray: boolean; tickKey: number; locked?: boolean }
 
-export function MarketLab({ src, xray, tickKey }: Props) {
+export function MarketLab({ src, xray, tickKey, locked }: Props) {
   const [ctl, setCtl] = useState<LabControls>(() => src.controls());
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<Partial<LabControls>>({});
   const flush = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; const d = pending.current; pending.current = {}; if (Object.keys(d).length) src.setControls(d); };
   useEffect(() => { setCtl(src.controls()); return flush; }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changes = src.actions.length;
+  useEffect(() => { if (locked) setCtl(src.controls()); }, [locked, changes, src]);          // changed on the other device
 
   // slider moves are gathered for 250 ms and applied together (one recorded change, nothing lost)
   const commit = (data: Partial<LabControls>) => {
@@ -54,6 +57,8 @@ export function MarketLab({ src, xray, tickKey }: Props) {
     <section className="card lab" aria-label="Market Lab">
       <div className="head"><h2>Market Lab</h2><span className="pill sim">SIMULATED</span></div>
 
+      {locked && <p className="note warn-note">This market runs on another device. Take it over ("Use the market here") to change it from this screen.</p>}
+      <fieldset className="lab-set" disabled={locked}>
       <h3>Players</h3>
       {SLIDERS.map(s => (
         <div className="lab-row" key={s.key}>
@@ -84,6 +89,7 @@ export function MarketLab({ src, xray, tickKey }: Props) {
         <button className="btn" onClick={() => run('hunt', -1, 'Stop hunt down')}>Stop hunt ↓</button>
       </div>
       {msg && <p className="note" role="status">{msg}</p>}
+      </fieldset>
 
       <h3>Market events</h3>
       {!xray && <p className="note">Hidden moves (stop hunts, icebergs, Big Player programs) appear here only when X-ray is on.</p>}

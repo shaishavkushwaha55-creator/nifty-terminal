@@ -34,11 +34,13 @@ interface Props {
   multi?: { name: string; players: number; closedText: string } | null;
   /** Daily guardrails (0.22.0). */
   dayLimits?: DayLimits;
+  /** This device only follows the market (0.27.1): the Market Lab is read only. */
+  following?: boolean;
   /** Bar Replay (0.27.0): where the replay stands; the panel shows its prices, account and drawings. No Market Lab there. */
   replay?: { when: string; started: string; drawings: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following }: Props) {
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
   type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
@@ -96,7 +98,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
-      {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
+      {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}
       {tab === 'sim' && replay && (
         <section className="card" aria-label="Replay status">
           <div className="head"><h2>Bar Replay</h2><span className="pill sim rp">REPLAY</span></div>

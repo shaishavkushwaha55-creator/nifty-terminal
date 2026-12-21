@@ -4,7 +4,7 @@ import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
 import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
-import { RunState, SimClock } from './SimClock';
+import { FollowState, RunState, SimClock, type Following } from './SimClock';
 import { ReplayBar } from './ReplayBar';
 import type { ReplayCtl } from './useReplay';
 import { cloneDrawings, parseInterval, pasteShift } from '../chart/clipboard';
@@ -29,6 +29,8 @@ interface Props {
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
   multi?: { state: 'live' | 'closed' | 'wait'; text: string } | null;
+  /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
+  follow?: Following | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
   onPlay: () => void; onSpeed: (s: number) => void; onStep: () => void;
   onContext: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
@@ -315,6 +317,11 @@ export function ChartPanel(p: Props) {
             </span>
             {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
           </div>
+        ) : p.follow ? (
+          <div className="sim-ctl" role="group" aria-label="Market on another device">
+            <FollowState src={p.src} follow={p.follow} closed={p.session.market === 'closed'} />
+            {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
+          </div>
         ) : (
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
@@ -411,8 +418,8 @@ export function ChartPanel(p: Props) {
           <div className="closed-chip" role="status">
             <b>Market closed</b>
             <span className="muted">{p.session.nextOpen ? 'Next session ' + p.session.nextOpen : 'Next session 09:15'}
-              {p.playing && p.session.reopensInMs != null ? ` · opens in ${Math.ceil(p.session.reopensInMs / 1000)} s` : p.playing ? '' : ' · paused'}</span>
-            <button className="btn primary" onClick={p.onOpenNow}>Open now</button>
+              {p.playing && p.session.reopensInMs != null ? ` · opens in ${Math.ceil(p.session.reopensInMs / 1000)} s` : p.playing || p.follow ? '' : ' · paused'}</span>
+            {!p.follow && <button className="btn primary" onClick={p.onOpenNow}>Open now</button>}
           </div>
         )}
       </div>
