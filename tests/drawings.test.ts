@@ -204,3 +204,15 @@ describe('0.11.0: Fib retracement and Gann Box', () => {
     expect(presetPatch(presetFrom('Zone', mk({ kind: 'rect', pts: up, extend: true })))).toEqual({ style: expect.any(Object), extend: true });
   });
 });
+
+describe('drawing styles (0.18.0)', () => {
+  it('older drawings keep their look: dash on = dashed, off = solid; the new line style wins when set', async () => {
+    const { lineOf, dashOf } = await import('../src/chart/drawings');
+    expect(lineOf({ color: '#fff', width: 1, dash: true, fill: false })).toBe('dashed');
+    expect(lineOf({ color: '#fff', width: 1, dash: false, fill: false })).toBe('solid');
+    expect(lineOf({ color: '#fff', width: 2, dash: true, fill: false, line: 'dotted' })).toBe('dotted');
+    expect(dashOf({ color: '#fff', width: 1, dash: false, fill: false })).toEqual([]);
+    expect(dashOf({ color: '#fff', width: 2, dash: true, fill: false })).toEqual([8, 6]);              // dashes grow with the width
+    expect(dashOf({ color: '#fff', width: 4, dash: true, fill: false, line: 'dotted' })).toEqual([4, 7]);
+  });
+});

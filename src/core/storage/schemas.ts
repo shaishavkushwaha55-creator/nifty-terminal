@@ -4,7 +4,7 @@ import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
 import type { PaperSnapshot } from '../data/SimSource';
-import type { Drawing, Folder, MagnetMode, Preset } from '../../chart/drawings';
+import type { Drawing, Folder, MagnetMode, Preset, ToolDefault, ToolKind } from '../../chart/drawings';
 import type { AlertPrefs } from '../alerts';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
@@ -26,6 +26,8 @@ export interface SettingsV2 {
     layout?: 'one' | 'side' | 'stack'; tf2?: Timeframe; type2?: 'candle' | 'flow';
     /** Share of the first chart in a two-chart layout, 0.2–0.8 (0.17.1). */
     split?: number;
+    /** Each drawing tool's own default look (0.18.0, "Save as default" in a drawing's settings). */
+    toolDefaults?: Partial<Record<ToolKind, ToolDefault>>;
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)

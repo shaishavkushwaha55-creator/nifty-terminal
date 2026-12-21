@@ -3,7 +3,7 @@
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
 import { geoOf, movePatchHandle, patchProgress, pts as ptsText } from '../core/patch';
-import { boxesOverlap, isPatch, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolKind } from './drawings';
+import { boxesOverlap, dashOf, isPatch, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -38,6 +38,8 @@ export interface ChartCallbacks {
   overlays?: () => Overlay[];
   /** The crosshair moved (time as a global minute, price), or left the chart: for a second chart (0.17.1). */
   onCross?: (at: { g: number; p: number } | null) => void;
+  /** Double-click on a drawing: open its settings (0.18.0). */
+  onDrawingSettings?: (id: string, tab: 'style' | 'text') => void;
   onContext?: (info: { x: number; y: number; price: number | null }) => void;
   onBarSelect?: (bar: FeedBar | null) => void;
   onViewChange?: () => void;
@@ -81,7 +83,13 @@ export class Chart {
   /** Long/Short patch: where a new patch goes (points and data) and what to write on it. Set by the app. */
   patchFactory: ((kind: 'long' | 'short', at: Anchor) => Pick<Drawing, 'pts' | 'patch'>) | null = null;
   patchView: ((d: Drawing) => PatchView | null) | null = null;
-  oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'text' | 'levels' | 'tlevels' | 'reverse'>>) | null = null;
+  oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'extendLeft' | 'extendRight' | 'text' | 'levels' | 'tlevels' | 'reverse'>>) | null = null;
+  /** Each tool's saved default (0.18.0): used for a new drawing when no template was picked. */
+  toolDefaults: Partial<Record<ToolKind, ToolDefault>> = {};
+  private defaultFor(k: ToolKind): Chart['oneShot'] {
+    const t = this.toolDefaults[k]; if (!t) return null;
+    return { ...t, style: { ...this.style, ...(t.style ?? {}) } as DrawStyle };
+  }
   /** Keys held during the last pointer event (Ctrl flips the magnet, Shift keeps lines at 0/45/90°). */
   private mods = { ctrl: false, shift: false };
   private setMods(e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) { this.mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }; }
@@ -411,7 +419,8 @@ export class Chart {
     const list = this.visibleDrawings();
     if (this.creating) {
       const c = this.creating;
-      list.push({ ...(this.oneShot ?? {}), id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: this.oneShot?.style ?? this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
+      const os0 = this.oneShot ?? this.defaultFor(c.kind);
+      list.push({ ...(os0 ?? {}), id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: os0?.style ?? this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
     }
     for (const d of list) this.drawOne(d, this.sel.includes(d.id) || d.id === '_new');
     if (this.area) {                                                  // selection by area (Ctrl + drag)
@@ -422,11 +431,12 @@ export class Chart {
   private drawOne(d: Drawing, sel: boolean) {
     const { ctx, G } = this, s = d.style, P = d.pts.map(a => this.px(a));
     ctx.save();
-    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(s.dash ? [6, 4] : []);
+    const alpha = Math.max(0.05, Math.min(1, s.opacity ?? 1));
+    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(dashOf(s)); ctx.globalAlpha = alpha;
     const line = (a: Pt, b: Pt) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
     const [a, b] = P;
     switch (d.kind) {
-      case 'trend': line(a, b); break;
+      case 'trend': line(d.extendLeft && b ? extendRay(b, a, G.pw, G.ph) : a, d.extendRight && b ? extendRay(a, b, G.pw, G.ph) : b); break;
       case 'ray': line(a, extendRay(a, b, G.pw, G.ph)); break;
       case 'arrow': {
         line(a, b); const ang = Math.atan2(b.y - a.y, b.x - a.x), L = 8 + s.width * 2;
@@ -439,13 +449,15 @@ export class Chart {
       case 'vline': line({ x: a.x, y: 0 }, { x: a.x, y: G.ph }); break;
       case 'rect': {
         const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = d.extend ? Math.max(0, G.pw - x) : Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
-        if (s.fill) { ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; }
+        if (s.fill) { ctx.fillStyle = s.fillColor ?? s.color; ctx.globalAlpha = Math.max(0, Math.min(1, s.fillOpacity ?? 0.16)); ctx.fillRect(x, y, w, h); ctx.globalAlpha = alpha; ctx.fillStyle = s.color; }
         ctx.strokeRect(x, y, w, h); break;
       }
       case 'text': {
-        ctx.font = `600 ${12 + s.width}px Manrope, Inter, sans-serif`; ctx.textBaseline = 'bottom';
+        const fs = s.textSize ?? 12 + s.width;
+        ctx.font = `${s.italic ? 'italic ' : ''}${s.bold === false ? 400 : s.bold ? 800 : 600} ${fs}px Manrope, Inter, sans-serif`; ctx.textBaseline = 'bottom';
+        ctx.fillStyle = s.textColor ?? s.color;
         ctx.fillText(d.text || 'Text', a.x, a.y);
-        if (sel) { const w = ctx.measureText(d.text || 'Text').width; ctx.globalAlpha = 0.5; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(a.x - 3, a.y - 17 - s.width, w + 6, 20 + s.width); ctx.globalAlpha = 1; }
+        if (sel) { const w = ctx.measureText(d.text || 'Text').width; ctx.globalAlpha = 0.5; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(a.x - 3, a.y - fs - 5, w + 6, fs + 8); ctx.globalAlpha = alpha; }
         break;
       }
       case 'range': {
@@ -753,10 +765,12 @@ export class Chart {
     return P;
   }
   /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */
+  /** The font of a drawing's label (0.18.0: size, bold, italic from its settings; 12 px semi-bold before). */
+  private labelFont(d: Drawing) { const s = d.style; return `${s.italic ? 'italic ' : ''}${s.bold === false ? 400 : s.bold ? 800 : 600} ${s.textSize ?? 12}px Manrope, Inter, sans-serif`; }
   private labelBox(d: Drawing, P: Pt[]): { x: number; y: number; w: number; h: number } | null {
     const G = this.G, [a, b] = P, t = d.text || '';
-    this.ctx.font = '600 12px Manrope, Inter, sans-serif';
-    const w = this.ctx.measureText(t).width, h = 16;
+    this.ctx.font = this.labelFont(d);
+    const w = this.ctx.measureText(t).width, h = (d.style.textSize ?? 12) + 4;
     switch (d.kind) {
       case 'rect': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
       case 'long': case 'short': return null;
@@ -771,7 +785,7 @@ export class Chart {
   private drawLabel(d: Drawing, P: Pt[]) {
     const r = this.labelBox(d, P); if (!r) return;
     const { ctx } = this;
-    ctx.save(); ctx.setLineDash([]); ctx.font = '600 12px Manrope, Inter, sans-serif'; ctx.textBaseline = 'top'; ctx.fillStyle = d.style.color;
+    ctx.save(); ctx.setLineDash([]); ctx.font = this.labelFont(d); ctx.textBaseline = 'top'; ctx.fillStyle = d.style.textColor ?? d.style.color;
     ctx.fillText(d.text || '', r.x, r.y + 1); ctx.restore();
   }
   private finishCreate() {
@@ -779,10 +793,12 @@ export class Chart {
     this.creating = null;
     if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.oneShot = null; this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
     const now = new Date().toISOString();
-    const os = this.oneShot; this.oneShot = null;
+    const os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); this.oneShot = null;
     const d: Drawing = { id: newId(), kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: { ...(os?.style ?? this.style) }, folder: null,
       hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
     if (os?.extend) d.extend = true;
+    if (os?.extendLeft) d.extendLeft = true;
+    if (os?.extendRight) d.extendRight = true;
     if (os?.text) d.text = os.text;
     if (os?.levels) d.levels = os.levels.map(l => ({ ...l }));
     if (os?.tlevels) d.tlevels = os.tlevels.map(l => ({ ...l }));
@@ -945,7 +961,11 @@ export class Chart {
     cv.addEventListener('dblclick', e => {
       const p = this.pos(e); if (!this.G) return;
       if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset();
-      else if (this.ds && !this.tool) { const hit = this.hitDrawing(p); if (hit && hit.d.kind === 'text' && !isLocked(hit.d, this.ds.folders)) this.cb.onTextRequest?.({ id: hit.d.id }); }
+      else if (this.ds && !this.tool) {
+        const hit = this.hitDrawing(p); if (!hit || isPatch(hit.d.kind)) return;
+        if (this.cb.onDrawingSettings) this.cb.onDrawingSettings(hit.d.id, hit.d.kind === 'text' ? 'text' : 'style');
+        else if (hit.d.kind === 'text' && !isLocked(hit.d, this.ds.folders)) this.cb.onTextRequest?.({ id: hit.d.id });
+      }
     });
   }
 }

@@ -6,13 +6,25 @@ import type { PatchData } from '../core/patch';
 
 export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann' | 'long' | 'short';
 export interface Anchor { g: number; p: number }
-export interface DrawStyle { color: string; width: 1 | 2 | 3; dash: boolean; fill: boolean }
+export interface DrawStyle {
+  color: string; width: 1 | 2 | 3 | 4; dash: boolean; fill: boolean;
+  /** 0.18.0 (TradingView-like settings; all optional, older drawings look the same): line style, line opacity 0–1,
+   *  background colour and opacity, text size, bold, italic and colour. */
+  line?: 'solid' | 'dashed' | 'dotted'; opacity?: number; fillColor?: string; fillOpacity?: number;
+  textSize?: number; bold?: boolean; italic?: boolean; textColor?: string;
+}
+/** The line style, also for drawings saved before 0.18.0 (dash on/off). */
+export const lineOf = (s: DrawStyle): 'solid' | 'dashed' | 'dotted' => s.line ?? (s.dash ? 'dashed' : 'solid');
+export const dashOf = (s: DrawStyle) => { const l = lineOf(s), w = s.width; return l === 'dashed' ? [6 + w, 4 + w] : l === 'dotted' ? [Math.max(1.5, w), 3 + w] : []; };
+/** A tool's own default (Save as default in the drawing's settings). */
+export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean }
 /** A Fib or Gann Box level: value (0.618 = 61.8%), shown or not, its colour. */
 export interface Level { v: number; on: boolean; color: string }
 export interface Drawing {
   id: string; kind: ToolKind; pts: Anchor[]; style: DrawStyle;
   text?: string;               // the text tool's words, or a label on any other drawing
   extend?: boolean;            // rectangle: continue to the right edge (zones); Fib: level lines to the right edge
+  extendLeft?: boolean; extendRight?: boolean;   // trend line: continue past its points (0.18.0)
   levels?: Level[];            // Fib, Gann Box price levels (0.11.0); missing = the defaults
   tlevels?: Level[];           // Gann Box time levels
   reverse?: boolean;           // Fib, Gann Box: levels counted from the other end

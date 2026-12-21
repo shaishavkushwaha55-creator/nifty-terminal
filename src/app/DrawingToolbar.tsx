@@ -78,9 +78,11 @@ export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, sele
 interface StyleProps {
   ds: DrawingSet; ids: string[]; version: number; onStyle: (s: DrawStyle) => void; onEditText: () => void; onDelete: () => void; onClose: () => void;
   presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void; onLevels: () => void;
+  /** Open the drawing's settings window (0.18.0). */
+  onSettings?: () => void;
 }
 /** Floating bar above the chart for the selected drawing(s). */
-export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup, onLevels }: StyleProps) {
+export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings }: StyleProps) {
   void version;
   const [menu, setMenu] = useState(false);
   if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClose={onClose} onGroup={onGroup} />;
@@ -91,8 +93,9 @@ export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, 
   return (<>
     <div className="sel-bar" role="toolbar" aria-label="Selected drawing">
       {COLORS.map(c => <button key={c} className={'sw' + (d.style.color === c ? ' on' : '')} style={{ background: c }} aria-label={`Colour ${c}`} aria-pressed={d.style.color === c} disabled={locked} onClick={() => set({ color: c })} />)}
+      <label className="sw sw-any" title="Any colour" style={{ background: COLORS.includes(d.style.color) ? undefined : d.style.color }}><input type="color" aria-label="Any colour" value={d.style.color} disabled={locked} onChange={e => set({ color: e.target.value })} /></label>
       <span className="sb-sep" />
-      {([1, 2, 3] as const).map(w => <button key={w} className={'sbw' + (d.style.width === w ? ' on' : '')} aria-pressed={d.style.width === w} disabled={locked} title={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
+      {([1, 2, 3, 4] as const).map(w => <button key={w} className={'sbw' + (d.style.width === w ? ' on' : '')} aria-pressed={d.style.width === w} disabled={locked} title={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
       <button className={'sbt' + (d.style.dash ? ' on' : '')} aria-pressed={d.style.dash} disabled={locked} onClick={() => set({ dash: !d.style.dash })}>Dashed</button>
       {(d.kind === 'rect' || hasLevels(d.kind)) && <button className={'sbt' + (d.style.fill ? ' on' : '')} aria-pressed={d.style.fill} disabled={locked} title={d.kind === 'rect' ? 'Fill the zone' : 'Colour between the levels'} onClick={() => set({ fill: !d.style.fill })}>{d.kind === 'rect' ? 'Fill' : 'Background'}</button>}
       {(d.kind === 'rect' || d.kind === 'fib') && <button className={'sbt' + (d.extend ? ' on' : '')} aria-pressed={!!d.extend} disabled={locked} title={d.kind === 'rect' ? 'Continue the zone to the right edge' : 'Continue the level lines to the right edge'} onClick={() => ds.update(id, { extend: !d.extend })}>Extend right</button>}
@@ -105,6 +108,7 @@ export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, 
       </span>
       <span className="sb-sep" />
       <button className={'sbt' + (d.locked ? ' on' : '')} aria-pressed={d.locked} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
+      {onSettings && <button className="sbt" onClick={onSettings} title="All settings of this drawing (double-click it, too)" aria-label="Drawing settings">⚙ Settings</button>}
       <button className="sbt danger" disabled={locked} onClick={onDelete}>Delete</button>
       <button className="sbt" aria-label="Close" onClick={onClose}>×</button>
     </div>

@@ -6,6 +6,7 @@ import { SPEEDS, TF_LIST, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { RunState } from './SimClock';
 import { Splitter } from './Splitter';
+import { DrawingSettings, type SettingsTab } from './DrawingSettings';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
@@ -85,6 +86,7 @@ export function ChartPanel(p: Props) {
   type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
   const [levelsFor, setLevelsFor] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<{ id: string; tab: SettingsTab } | null>(null);
   const [tplOpen, setTplOpen] = useState(false);
   const [activePreset, setActivePreset] = useState<string | null>(null);
   const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.5, y: 0 };
@@ -102,6 +104,7 @@ export function ChartPanel(p: Props) {
     const c = new Chart(el, p.feed, p.pal, {
       onContext: info => cbs.current.onContext(info),
       onCross: at => { const other = charts.current[i === 0 ? 1 : 0]; if (other) other.setExternalCross(at); },
+      onDrawingSettings: (id, tab) => { cbs.current.onSelect([id]); setSettingsFor({ id, tab }); },
       onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
       onTextRequest: r => { textChart.current = i; setTextReq(r); },
@@ -124,7 +127,7 @@ export function ChartPanel(p: Props) {
     });
     const P = cbs.current;
     c.set({ ...viewOf(i, P.chart), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
-    c.style = P.drawStyle; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
+    c.style = P.drawStyle; c.toolDefaults = P.chart.toolDefaults ?? {}; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
@@ -174,6 +177,7 @@ export function ChartPanel(p: Props) {
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (document.querySelector('[aria-modal="true"]')) return;          // a dialog is open: its keys are its own
       const P = cbs.current;
       if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
@@ -207,6 +211,7 @@ export function ChartPanel(p: Props) {
     const common = { vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });
     charts.current[1]?.set({ ...viewOf(1), ...common });
+    for (const c of allCharts()) c.toolDefaults = p.chart.toolDefaults ?? {};
   }, [p.chart, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -290,7 +295,13 @@ export function ChartPanel(p: Props) {
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
           <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClose={() => p.onSelect([])}
             onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
-            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
+            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })}
+            onSettings={() => setSettingsFor({ id: p.selected[p.selected.length - 1], tab: 'style' })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
+        )}
+        {settingsFor && p.ds.items[settingsFor.id] && !p.ds.items[settingsFor.id].patch && (
+          <DrawingSettings ds={p.ds} id={settingsFor.id} version={p.dsVersion} tab={settingsFor.tab} days={p.src.mk.days as Date[]}
+            defaults={p.chart.toolDefaults ?? {}} base={p.drawStyle} onDefaults={t => p.onChart({ toolDefaults: t })}
+            onLevels={() => setLevelsFor(settingsFor.id)} onClose={() => setSettingsFor(null)} />
         )}
         {levelsFor && p.ds.items[levelsFor] && <LevelsDialog d={p.ds.items[levelsFor]} onCancel={() => setLevelsFor(null)} onSave={patch => { p.ds.update(levelsFor, patch); setLevelsFor(null); }} />}
         {textReq && ('group' in textReq
