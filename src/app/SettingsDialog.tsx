@@ -6,9 +6,11 @@ import { selfCheck } from '../selfcheck';
 import { inr } from './format';
 import { DRIVE } from '../core/storage/driveConfig';
 import { AccountTab } from './AccountTab';
+import { AlertsTab } from './Alerts';
+import { alertPrefsOf } from '../core/alerts';
 import type { Account } from './App';
 
-type Tab = 'general' | 'chart' | 'simulation' | 'data' | 'account' | 'diagnostics';
+type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'diagnostics';
 
 interface Props {
   settings: SettingsV2; seed: number; storageKind: string; account: Account | null;
@@ -39,7 +41,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
   const setColor = (k: keyof ChartColors, v: string) => onChange({ ...settings, customColors: { ...(settings.customColors || {}), [k]: v } });
   const checks = tab === 'diagnostics' ? selfCheck() : [];
 
-  const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
+  const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['alerts', 'Alerts'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
     ...(account ? [['account', 'Account'] as [Tab, string]] : []), ['diagnostics', 'Diagnostics']];
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -91,6 +93,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               </div>
               <button className="btn" onClick={() => onChange({ ...settings, customColors: null })} disabled={!settings.customColors}>Reset to theme colours</button>
             </>)}
+            {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} />}
             {tab === 'simulation' && (<>
               <h3>Market hours</h3>
               <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>

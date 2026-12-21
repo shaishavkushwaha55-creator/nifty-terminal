@@ -17,6 +17,8 @@ export interface PatchData {
   pending?: boolean;
   /** The linked position was closed. */
   closed?: boolean;
+  /** 0.15.0: false = the bell is off (no alerts for this patch). */
+  alerts?: boolean;
 }
 /** Where the patch sits: start g0, end g1 (global minutes), entry, TP and SL (NIFTY points). */
 export interface PatchGeo { side: 'long' | 'short'; g0: number; g1: number; en: number; tp: number; sl: number }

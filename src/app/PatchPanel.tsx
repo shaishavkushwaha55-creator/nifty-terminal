@@ -1,5 +1,6 @@
 // Long/Short patch panel (R5, app 0.12.0): everything about one patch, as in the approved design
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
+import { BellIcon } from './Alerts';
 import { useMemo, useRef } from 'react';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
@@ -26,6 +27,10 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const setContract = (c: Partial<PatchContract>) => setData({ contract: { ...r.c, ...c } });
   const when = (g: number) => whenText(m, g, geo.g0), L = (v: number) => Math.round(v).toLocaleString('en-IN');
   const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked;
+  const muted = data.alerts === false;
+  const bell = <button className={'pp-bell' + (muted ? ' off' : '')} aria-pressed={!muted} aria-label={muted ? `Alerts off for ${data.pid}` : `Alerts on for ${data.pid}`}
+    title={muted ? 'Alerts are off for this patch. Click to turn them on.' : 'Alerts on: entry, Gann 0.5, halfway to SL, TP, SL, time up (Settings → Alerts). Click to turn them off for this patch.'}
+    onClick={() => setData({ alerts: muted ? undefined : false })}>{BellIcon(muted)}</button>;
   const box = useRef<HTMLElement>(null);
   // drag the inner edge to resize; the width is saved
   const startResize = (e: React.PointerEvent) => {
@@ -52,6 +57,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <span className="mono small dn">SL {signedRupees(r.slNet)}</span>
         <span className={'mono small' + (r.rrOk ? '' : ' warn-t')}>RR {Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}{r.rrOk ? '' : ' ⚠'}</span>
         {inTrade && <span className="pp-mode position">IN</span>}
+        {bell}
         <button className="pp-x pp-right" aria-label="Expand the patch details" title="Expand" onClick={() => onPrefs({ ...prefs, min: false })}>▢</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
@@ -67,6 +73,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <span className="mono pp-contract">{contractText(r.c)}</span>
         <button className={'pp-in' + (inTrade ? ' on' : '')} aria-pressed={inTrade} disabled={locked || linked} onClick={() => setData({ inTrade: !data.inTrade })}
           title={linked ? 'IN while your paper position in this contract is open' : 'IN trade: you have taken this trade (here or in the Zerodha app). Idea: only a plan.'}>IN trade<span className="pp-knob"><i /></span></button>
+        {bell}
         <button className="sbt" aria-pressed={d.hidden} onClick={() => ds.update(d.id, { hidden: !d.hidden })} title="Hide only the drawing; the trade, its numbers and monitoring stay">{d.hidden ? 'Show' : 'Hide'}</button>
         <button className="sbt" aria-pressed={d.locked} onClick={() => ds.update(d.id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
         <button className="sbt danger" disabled={locked || linked} title={linked ? 'Close the position first; the patch is its plan' : undefined} onClick={onDelete}>Delete</button>

@@ -450,3 +450,27 @@ tr.atm { background: var(--iris-soft); }
 .mm-pct { font-size: 11px; white-space: nowrap; } .mm-pnl { text-align: right; font-weight: 600; white-space: nowrap; }
 .mm-pill { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line2); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; font-weight: 700; box-shadow: var(--shadow); }
 @media (max-width: 640px) { .mm-row { grid-template-columns: 26px minmax(0, 1fr) 60px 74px 12px; } .mm-row .mm-pct { display: none; } }
+
+/* Alerts (0.15.0): pop-ups, the bell and its log, the bell on a patch, Settings → Alerts */
+.alert-toasts { position: fixed; top: 62px; right: 14px; z-index: 50; width: min(340px, calc(100vw - 28px)); display: grid; gap: 8px; }
+.alert-toast { display: flex; align-items: flex-start; gap: 4px; padding: 4px 4px 4px 0; border-radius: 11px; background: var(--raised); border: 1px solid var(--line2); border-left: 4px solid var(--iris); box-shadow: var(--shadow); animation: at-in .18s ease-out; }
+.alert-toast.tp { border-left-color: var(--profit); } .alert-toast.sl { border-left-color: var(--loss); } .alert-toast.warn { border-left-color: var(--real); }
+.at-body { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left; padding: 6px 4px 6px 11px; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.at-body b { font-size: 13px; } .alert-toast.tp .at-body b { color: var(--profit); } .alert-toast.sl .at-body b { color: var(--loss); } .alert-toast.warn .at-body b { color: var(--real); }
+.at-body span { font-size: 12px; color: var(--text); opacity: .9; } .at-body small { font-size: 11px; color: var(--muted); }
+.at-clear { justify-self: end; border: 1px solid var(--line2); background: var(--panel); color: var(--muted); border-radius: 8px; padding: 3px 9px; font-size: 11.5px; }
+@keyframes at-in { from { transform: translateY(-6px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .alert-toast { animation: none; } }
+.icon-btn.bell { position: relative; } .icon-btn.bell.has { color: var(--real); border-color: color-mix(in srgb, var(--real) 50%, var(--line)); }
+.bell-n { position: absolute; top: -5px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--loss); color: #fff; font-size: 10px; line-height: 17px; text-align: center; }
+.alert-log { position: fixed; z-index: 45; width: min(380px, calc(100vw - 16px)); max-height: min(70vh, 560px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; box-shadow: var(--shadow); padding: 8px; }
+.al-head { display: flex; align-items: center; gap: 8px; padding: 2px 4px 8px; } .al-head .sbt { margin-left: auto; }
+.al-empty { margin: 4px; line-height: 1.45; }
+.alert-log ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.alert-log li button { width: 100%; display: grid; grid-template-columns: auto 1fr; column-gap: 8px; text-align: left; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); border-left: 3px solid var(--iris); background: var(--raised); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.alert-log li.tp button { border-left-color: var(--profit); } .alert-log li.sl button { border-left-color: var(--loss); } .alert-log li.warn button { border-left-color: var(--real); }
+.alert-log li small { grid-row: span 2; color: var(--muted); font-size: 11px; padding-top: 1px; } .alert-log li span { color: var(--muted); font-size: 11.5px; }
+.pp-bell { width: 30px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); color: var(--real); cursor: pointer; }
+.pp-bell.off { color: var(--muted); opacity: .75; }
+.al-kinds { display: grid; gap: 6px; margin-bottom: 8px; } .al-kinds .check { align-items: flex-start; } .al-kinds .check b { color: var(--text); font-weight: 600; }
+.row-fields { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; } .row-btns { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }

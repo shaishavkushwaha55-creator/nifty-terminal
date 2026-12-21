@@ -26,7 +26,10 @@ import { useDrawings } from './useDrawings';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
 import { DEFAULT_STYLE, drawingsPrefix, newId, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
-import { syncTradePatches, tpForRupeeRR, type OpenOption, type PatchContract, type PatchItem } from '../core/patch';
+import { contractOf, contractText, geoOf, syncTradePatches, tpForRupeeRR, whenText, type OpenOption, type PatchContract, type PatchItem } from '../core/patch';
+import { AlertEngine, alertPrefsOf, type AlertPatch } from '../core/alerts';
+import { AlertBell, AlertToasts, sticky, type AlertItem } from './Alerts';
+import { notifyDesktop, playTone, strongest, unlockAudioOnFirstGesture } from './sound';
 import type { TicketPreset } from './TradePanel';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
@@ -330,6 +333,52 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     };
     return () => { src.onPaper = null; };
   }, [src, persistWorld, sync]);
+  // Patch alerts (0.15.0): every device reads the same 1-minute bars, so a device that follows rings too.
+  const alertPrefs = useMemo(() => alertPrefsOf(settings.alerts), [settings.alerts]);
+  // another market (or a rebuilt one) starts fresh; it watches from the minute it opened, not from when the drawings arrived
+  const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now), [src]);
+  const alertNow = useRef<number | null>(null), alertSeq = useRef(0), lastSound = useRef(0);
+  const [alertLog, setAlertLog] = useState<AlertItem[]>([]);
+  const [toasts, setToasts] = useState<AlertItem[]>([]);
+  const [unread, setUnread] = useState(0);
+  useEffect(() => { unlockAudioOnFirstGesture(); }, []);
+  useEffect(() => { alertNow.current = null; setToasts([]); }, [src]);
+  useEffect(() => {
+    if (!dsReady) return;
+    const m = src.patchMarket(), now = m.now, from = alertNow.current ?? now;
+    const items: AlertPatch[] = [];
+    for (const d of ds.list()) {
+      if (!d.patch || (d.kind !== 'long' && d.kind !== 'short') || d.pts.length < 3) continue;
+      const geo = geoOf(d.kind, d.pts);
+      if (geo.g1 <= from) continue;                             // its time was over before the last check
+      const { c } = contractOf(geo, d.patch, m), held = m.positionLots(c);
+      items.push({ id: d.id, pid: d.patch.pid, geo, linked: held > 0 || !!d.patch.pos, inTrade: d.patch.inTrade, muted: d.patch.alerts === false, closed: !!d.patch.closed, from: d.patch.pos?.g0,
+        label: contractText(c).replace(' · Buy', '').replace(' · Sell', ' sell') + (held > 0 ? ` ×${held}` : '') });
+    }
+    alertNow.current = now;
+    const m1 = src.mk.bars(1) as { bars: { g: number; h: number; l: number; c: number }[]; n: number };
+    const evs = alertEng.check(items, m1.bars, m1.n, now, m.spot, alertPrefs);
+    if (!evs.length) return;
+    const born = Date.now();
+    const got: AlertItem[] = evs.map(e => ({ ...e, when: whenText(m, e.g, now), seq: ++alertSeq.current, born }));
+    setAlertLog(l => [...got.slice().reverse(), ...l].slice(0, 200));
+    setUnread(u => u + got.length);
+    setToasts(t => {                                            // at most 5 on screen; the oldest that would go anyway leave first
+      let all = [...t, ...got];
+      while (all.length > 5) { const i = all.findIndex(a => !sticky(a)); all.splice(i >= 0 ? i : 0, 1); }
+      return all;
+    });
+    if (alertPrefs.sound && born - lastSound.current > 1500 && playTone(strongest(got.map(a => a.tone)), alertPrefs.volume)) lastSound.current = born;
+    if (alertPrefs.desktop) got.slice(-3).forEach(a => notifyDesktop(a.title, `${a.text} · ${a.when}`, a.key, () => { setWs('trade'); setSelDrawing([a.id]); }));
+    const stop = alertPrefs.pause === 'all' || (alertPrefs.pause === 'tpsl' && got.some(a => a.kind === 'tp' || a.kind === 'sl'));
+    if (stop && holdingRef.current && src.playing) {
+      src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush());
+      setNotice(`Market paused by the alert "${got[got.length - 1].title}" (Settings → Alerts). Press Play to go on.`);
+    }
+  }, [tickKey, dsVersion, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickAlert = (a: AlertItem) => { setWs('trade'); if (ds.items[a.id]) setSelDrawing([a.id]); };
+  const dismissToast = useCallback((key: string) => setToasts(t => t.filter(a => a.key !== key)), []);
+
   useEffect(() => {                                             // every minute: check who runs the market, save to Drive
     if (!sync || !holding) return;
     const t = setInterval(async () => {
@@ -446,7 +495,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
 
   return (
     <div className="app">
-      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs} />
+      <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
+        bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />} />
+      <AlertToasts items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && (
         <div className="banner warn" role="status">
           <span>{liveStatus === 'on'
