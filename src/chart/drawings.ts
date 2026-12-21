@@ -17,12 +17,28 @@ export interface DrawStyle {
 export const lineOf = (s: DrawStyle): 'solid' | 'dashed' | 'dotted' => s.line ?? (s.dash ? 'dashed' : 'solid');
 export const dashOf = (s: DrawStyle) => { const l = lineOf(s), w = s.width; return l === 'dashed' ? [6 + w, 4 + w] : l === 'dotted' ? [Math.max(1.5, w), 3 + w] : []; };
 /** A tool's own default (Save as default in the drawing's settings). */
-export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean }
+export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean; textH?: TextH; textV?: TextV }
+/** Where a drawing's label sits (0.24.0, like TradingView's text alignment): along the line, and above / on / below it
+ *  (inside a rectangle: top / middle / bottom). Missing = where labels always were. */
+export type TextH = 'left' | 'center' | 'right';
+export type TextV = 'top' | 'middle' | 'bottom';
+/** A time span in market minutes, as the measure shows it: 45m, 2h 15m, 3d 2h (d = trading sessions of 375 minutes). */
+export function spanText(min: number, day = 375): string {
+  const m = Math.round(Math.abs(min)); if (m < 60) return `${m}m`;
+  if (m < day) { const h = Math.floor(m / 60), r = m % 60; return r ? `${h}h ${r}m` : `${h}h`; }
+  const d = Math.floor(m / day), h = Math.round((m % day) / 60); return h ? `${d}d ${h}h` : `${d}d`;
+}
+export const hasTextPos = (k: ToolKind) => k === 'hline' || k === 'hray' || k === 'trend' || k === 'ray' || k === 'arrow' || k === 'vline' || k === 'rect';
+export function textPosOf(d: Pick<Drawing, 'kind' | 'textH' | 'textV'>): { h: TextH; v: TextV } {
+  const h0: TextH = d.kind === 'vline' ? 'right' : d.kind === 'trend' || d.kind === 'ray' || d.kind === 'arrow' ? 'center' : 'left';
+  return { h: d.textH ?? h0, v: d.textV ?? 'top' };
+}
 /** A Fib or Gann Box level: value (0.618 = 61.8%), shown or not, its colour. */
 export interface Level { v: number; on: boolean; color: string }
 export interface Drawing {
   id: string; kind: ToolKind; pts: Anchor[]; style: DrawStyle;
   text?: string;               // the text tool's words, or a label on any other drawing
+  textH?: TextH; textV?: TextV; // where that label sits (0.24.0)
   extend?: boolean;            // rectangle: continue to the right edge (zones); Fib: level lines to the right edge
   extendLeft?: boolean; extendRight?: boolean;   // trend line: continue past its points (0.18.0)
   levels?: Level[];            // Fib, Gann Box price levels (0.11.0); missing = the defaults
@@ -64,13 +80,14 @@ export const drawingPath = (wk: string, id: string) => `${drawingsPrefix(wk)}${i
 export const foldersPath = (wk: string) => `${drawingsPrefix(wk)}folders`;
 export type MagnetMode = 'off' | 'weak' | 'strong';
 /** A saved style for one tool ("template" in TradingView). */
-export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean }
+export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean; textH?: TextH; textV?: TextV }
 const copyLevels = (l?: Level[]) => (l ? l.map(x => ({ ...x })) : undefined);
 /** What a template puts on a drawing (style, extend, levels, reverse), as fresh copies. */
 export function presetPatch(p: Preset): Partial<Drawing> {
   const o: Partial<Drawing> = { style: { ...p.style } };
   if (p.kind === 'rect' || p.kind === 'fib') o.extend = !!p.extend;
   if (hasLevels(p.kind)) { o.levels = copyLevels(p.levels); o.reverse = !!p.reverse; if (p.kind === 'gann') o.tlevels = copyLevels(p.tlevels); }
+  if (hasTextPos(p.kind) && (p.textH || p.textV)) { o.textH = p.textH; o.textV = p.textV; }
   return o;
 }
 /** A new template from a drawing's look. */
@@ -78,6 +95,7 @@ export function presetFrom(name: string, d: Drawing): Preset {
   const p: Preset = { id: newId('p'), name, kind: d.kind, style: { ...d.style } };
   if (d.kind === 'rect' || d.kind === 'fib') p.extend = !!d.extend;
   if (hasLevels(d.kind)) { p.levels = copyLevels(levelsOf(d)); p.reverse = !!d.reverse; if (d.kind === 'gann') p.tlevels = copyLevels(tlevelsOf(d)); }
+  if (hasTextPos(d.kind) && (d.textH || d.textV)) { if (d.textH) p.textH = d.textH; if (d.textV) p.textV = d.textV; }
   return p;
 }
 

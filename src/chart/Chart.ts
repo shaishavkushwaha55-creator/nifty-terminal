@@ -3,7 +3,7 @@
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
 import { geoOf, movePatchHandle, patchProgress, pts as ptsText } from '../core/patch';
-import { boxesOverlap, dashOf, isPatch, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
+import { boxesOverlap, dashOf, hasTextPos, isPatch, spanText, textPosOf, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -83,7 +83,11 @@ export class Chart {
   /** Long/Short patch: where a new patch goes (points and data) and what to write on it. Set by the app. */
   patchFactory: ((kind: 'long' | 'short', at: Anchor) => Pick<Drawing, 'pts' | 'patch'>) | null = null;
   patchView: ((d: Drawing) => PatchView | null) | null = null;
-  oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'extendLeft' | 'extendRight' | 'text' | 'levels' | 'tlevels' | 'reverse'>>) | null = null;
+  oneShot: ({ style: DrawStyle } & Partial<Pick<Drawing, 'extend' | 'extendLeft' | 'extendRight' | 'text' | 'levels' | 'tlevels' | 'reverse' | 'textH' | 'textV'>>) | null = null;
+  /** Stay in drawing mode (0.24.0, TradingView's pencil lock): after a drawing the tool stays on (not for text and patches). */
+  stay = false;
+  /** Quick measure (0.24.0): Shift + click, then click; the next click or Esc clears it. Never saved. */
+  private quick: { a: Anchor; b: Anchor; done: boolean; x0: number; y0: number; dragged: boolean } | null = null;
   /** Each tool's saved default (0.18.0): used for a new drawing when no template was picked. */
   toolDefaults: Partial<Record<ToolKind, ToolDefault>> = {};
   private defaultFor(k: ToolKind): Chart['oneShot'] {
@@ -129,6 +133,7 @@ export class Chart {
     const e = this.extent(d); return { x0: e.x0 / this.G.pw, x1: e.x1 / this.G.pw };
   }
   cancelDrawing() { if (this.creating) { this.creating = null; this.draw(); return true; } return false; }
+  cancelQuick() { if (this.quick) { this.quick = null; this.draw(); return true; } return false; }
   /** Coalesce redraws to one per animation frame. */
   requestDraw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
 
@@ -423,6 +428,10 @@ export class Chart {
       list.push({ ...(os0 ?? {}), id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: os0?.style ?? this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
     }
     for (const d of list) this.drawOne(d, this.sel.includes(d.id) || d.id === '_new');
+    if (this.quick) {                                                 // quick measure: blue up, red down, like TradingView
+      const q = this.quick, col = q.b.p >= q.a.p ? '#2962ff' : '#f23645';
+      this.drawOne({ id: '_quick', kind: 'range', pts: [q.a, q.b], style: { color: col, width: 1, dash: false, fill: true }, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' }, false);
+    }
     if (this.area) {                                                  // selection by area (Ctrl + drag)
       const { ctx } = this, a = this.area, x = Math.min(a.x0, a.x1), y = Math.min(a.y0, a.y1), w = Math.abs(a.x1 - a.x0), h = Math.abs(a.y1 - a.y0);
       ctx.save(); ctx.fillStyle = '#2962ff'; ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 0.9; ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w, h); ctx.restore();
@@ -465,8 +474,10 @@ export class Chart {
         ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.lineWidth = 1;
         const xm = (a.x + b.x) / 2; line({ x: xm, y: a.y }, { x: xm, y: b.y });
         const dp = d.pts[1].p - d.pts[0].p, pct = dp / d.pts[0].p * 100;
-        const bars = Math.round(Math.abs(indexOfG(this.B, this.NB, d.pts[1].g, this.span()) - indexOfG(this.B, this.NB, d.pts[0].g, this.span())));
-        const t = `${dp >= 0 ? '+' : '−'}${Math.abs(dp).toFixed(2)} (${dp >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%) · ${bars} bar${bars === 1 ? '' : 's'}`;
+        // bars and time from the same candles (the candle each end is in), so 19 bars on 5m read 1h 35m
+        const i0 = Math.round(indexOfG(this.B, this.NB, d.pts[0].g, this.span())), i1 = Math.round(indexOfG(this.B, this.NB, d.pts[1].g, this.span()));
+        const bars = Math.abs(i1 - i0), mins = gOfIndex(this.B, this.NB, i1, this.span()) - gOfIndex(this.B, this.NB, i0, this.span());
+        const t = `${dp >= 0 ? '+' : '−'}${Math.abs(dp).toFixed(2)} (${dp >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%) · ${bars} bar${bars === 1 ? '' : 's'} · ${spanText(mins)}`;
         ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.setLineDash([]);
         const tw = ctx.measureText(t).width + 12, ty = dp >= 0 ? y - 22 : y + h + 4;
         ctx.fillStyle = s.color; ctx.fillRect(xm - tw / 2, ty, tw, 18); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText(t, xm, ty + 9); ctx.textAlign = 'left';
@@ -771,21 +782,36 @@ export class Chart {
     const G = this.G, [a, b] = P, t = d.text || '';
     this.ctx.font = this.labelFont(d);
     const w = this.ctx.measureText(t).width, h = (d.style.textSize ?? 12) + 4;
+    const pos = textPosOf(d);                                         // 0.24.0: left / center / right, above / on / below
+    const along = (xl: number, xr: number) => pos.h === 'left' ? xl : pos.h === 'center' ? (xl + xr) / 2 - w / 2 : xr - w;
+    const off = (y: number, gap: number) => pos.v === 'top' ? y - h - gap : pos.v === 'middle' ? y - h / 2 : y + gap;
     switch (d.kind) {
-      case 'rect': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
+      case 'rect': {
+        const x0 = Math.min(a.x, b.x), x1 = d.extend ? G.pw : Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+        return { x: along(x0 + 5, x1 - 5), y: pos.v === 'top' ? y0 + 3 : pos.v === 'middle' ? (y0 + y1) / 2 - h / 2 : y1 - h - 3, w, h };
+      }
       case 'long': case 'short': return null;
       case 'gann': return { x: Math.min(a.x, b.x) + 5, y: Math.min(a.y, b.y) + 3, w, h };
       case 'fib': return { x: Math.min(a.x, b.x) + 5, y: Math.min(...this.fibLines(d).map(l => l.y), a.y, b.y) - h - 8, w, h };
-      case 'hline': return { x: 8, y: a.y - h - 2, w, h };
-      case 'hray': return { x: a.x + 6, y: a.y - h - 2, w, h };
-      case 'vline': return { x: a.x + 5, y: 30, w, h };
+      case 'hline': return { x: along(8, G.pw - 8), y: off(a.y, 2), w, h };
+      case 'hray': return { x: along(a.x + 6, G.pw - 8), y: off(a.y, 2), w, h };
+      case 'vline': return { x: pos.h === 'left' ? a.x - w - 5 : pos.h === 'center' ? a.x - w / 2 : a.x + 5,
+        y: pos.v === 'top' ? 30 : pos.v === 'middle' ? (G.top + G.bot) / 2 - h / 2 : G.bot - h - 8, w, h };
+      case 'trend': case 'ray': case 'arrow': {
+        const [l, r] = a.x <= b.x ? [a, b] : [b, a], y = pos.h === 'left' ? l.y : pos.h === 'right' ? r.y : (a.y + b.y) / 2;
+        const x = pos.h === 'left' ? l.x : pos.h === 'right' ? r.x - w : (a.x + b.x) / 2 - w / 2;
+        return { x: Math.min(G.pw - w - 4, Math.max(4, x)), y: off(y, 6), w, h };
+      }
       default: { const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; return { x: Math.min(G.pw - w - 4, Math.max(4, mx - w / 2)), y: my - h - 6, w, h }; }
     }
   }
   private drawLabel(d: Drawing, P: Pt[]) {
     const r = this.labelBox(d, P); if (!r) return;
     const { ctx } = this;
-    ctx.save(); ctx.setLineDash([]); ctx.font = this.labelFont(d); ctx.textBaseline = 'top'; ctx.fillStyle = d.style.textColor ?? d.style.color;
+    ctx.save(); ctx.setLineDash([]);
+    const pos = textPosOf(d), onLine = hasTextPos(d.kind) && (d.kind === 'vline' ? pos.h === 'center' : d.kind !== 'rect' && pos.v === 'middle');
+    if (onLine) { const a0 = ctx.globalAlpha; ctx.globalAlpha = 1; ctx.fillStyle = this.C.bg; ctx.fillRect(r.x - 4, r.y - 1, r.w + 8, r.h + 1); ctx.globalAlpha = a0; }   // the line breaks around the text
+    ctx.font = this.labelFont(d); ctx.textBaseline = 'top'; ctx.fillStyle = d.style.textColor ?? d.style.color;
     ctx.fillText(d.text || '', r.x, r.y + 1); ctx.restore();
   }
   private finishCreate() {
@@ -793,7 +819,8 @@ export class Chart {
     this.creating = null;
     if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.oneShot = null; this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
     const now = new Date().toISOString();
-    const os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); this.oneShot = null;
+    const keep = this.stay && !isPatch(c.kind);
+    const os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); if (!keep) this.oneShot = null;
     const d: Drawing = { id: newId(), kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: { ...(os?.style ?? this.style) }, folder: null,
       hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
     if (os?.extend) d.extend = true;
@@ -803,7 +830,10 @@ export class Chart {
     if (os?.levels) d.levels = os.levels.map(l => ({ ...l }));
     if (os?.tlevels) d.tlevels = os.tlevels.map(l => ({ ...l }));
     if (os?.reverse) d.reverse = true;
+    if (os?.textH) d.textH = os.textH;
+    if (os?.textV) d.textV = os.textV;
     if (isPatch(c.kind) && this.patchFactory) Object.assign(d, this.patchFactory(c.kind, c.a));
+    if (keep) { this.ds.add(d); this.draw(); return; }               // stay in drawing mode: the next click starts the next one
     this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
   }
 
@@ -834,6 +864,9 @@ export class Chart {
       const G = this.G, view = this.view;
       if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; return; }
       if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
+      if (this.quick && !this.quick.done) { this.quick.b = this.anchorAt(p.x, p.y); this.quick.done = true; this.draw(); return; }   // quick measure: second click
+      if (this.quick) { this.quick = null; this.requestDraw(); }                                                                     // any later click clears it
+      if (this.mods.shift && !this.tool && e.pointerType !== 'touch') { const q = this.anchorAt(p.x, p.y); this.quick = { a: q, b: { ...q }, done: false, x0: p.x, y0: p.y, dragged: false }; this.draw(); return; }
       if (this.ds && this.tool) {                                   // drawing: by dragging, or click then click
         const a = this.anchorAt(p.x, p.y);
         if (this.creating) { this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y); this.finishCreate(); return; }
@@ -876,6 +909,11 @@ export class Chart {
       if (this.creating && G && (drag?.k === 'create' || !drag)) {          // the second point follows the pointer
         this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y);
         if (Math.hypot(p.x - this.creating.x0, p.y - this.creating.y0) > 4) this.creating.moved = true;
+        this.requestDraw(); return;
+      }
+      if (this.quick && !this.quick.done && G) {
+        this.quick.b = this.anchorAt(p.x, p.y);
+        if ((e.buttons & 1) && Math.hypot(p.x - this.quick.x0, p.y - this.quick.y0) > 4) this.quick.dragged = true;   // press, drag, release also measures
         this.requestDraw(); return;
       }
       if (drag?.k === 'area' && this.area) { this.area.x1 = p.x; this.area.y1 = p.y; this.requestDraw(); return; }
@@ -928,6 +966,7 @@ export class Chart {
     });
     const up = (e: PointerEvent) => {
       this.pointers.delete(e.pointerId); if (this.pointers.size < 2) this.pinch = null;
+      if (this.quick && !this.quick.done && this.quick.dragged) { this.quick.done = true; this.draw(); return; }
       const drag = this.drag; if (!drag) return;
       if (drag.k === 'create') { this.drag = null; if (this.creating?.moved) this.finishCreate(); else this.draw(); return; }   // no drag: wait for the second click
       if (drag.k === 'handle' || drag.k === 'move') { this.drag = null; this.draw(); return; }

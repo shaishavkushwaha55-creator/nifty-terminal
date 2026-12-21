@@ -29,10 +29,13 @@ interface BarProps {
   templatesOpen: boolean; onTemplates: () => void;
   /** Magnet in the drawing rail, like TradingView (0.14.0); favourites: a star on each tool. */
   magnet: MagnetMode; onMagnet: (m: MagnetMode) => void;
+  /** Stay in drawing mode (0.24.0). */
+  stay: boolean; onStay: (on: boolean) => void;
   favorites: string[]; onFavorites: (f: string[]) => void;
 }
+const STAY_ICON = I('M4 20l1-4 9-9 3 3-9 9-4 1zM12 9l3 3M15 15h6v5h-6zM16.5 15v-1.5a1.5 1.5 0 013 0V15');
 const MAGNET_ICON = I('M6 4v7a6 6 0 0012 0V4M6 4h4v7a2 2 0 004 0V4h4M6 8h4M14 8h4');
-export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates, magnet, onMagnet, favorites, onFavorites }: BarProps) {
+export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates, magnet, onMagnet, favorites, onFavorites, stay, onStay }: BarProps) {
   void version;
   const [magOpen, setMagOpen] = useState<{ x: number; y: number } | null>(null);   // the rail scrolls, so the menu is placed on the page
   const fav = (k: ToolKind) => favorites.includes(favTool(k));
@@ -63,6 +66,9 @@ export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, sele
           </span>
         )}
       </span>
+      <button className={'db' + (stay ? ' on' : '')} aria-pressed={stay} aria-label="Stay in drawing mode"
+        title="Stay in drawing mode: the tool stays on after each drawing, for several levels in a row (Esc stops). Text and Long/Short patches still end after one."
+        onClick={() => onStay(!stay)}>{STAY_ICON}</button>
       <button className={'db' + (templatesOpen ? ' on' : '')} aria-pressed={templatesOpen} aria-label="Templates and favourites" title="Templates and favourites: star tools and templates for the floating bar" onClick={onTemplates}>{STAR(templatesOpen)}</button>
       <span className="db-sep" />
       <button className="db" disabled={!ds.canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" onClick={() => ds.undo()}>{I('M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3')}</button>

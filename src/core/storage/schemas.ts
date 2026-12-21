@@ -28,6 +28,8 @@ export interface SettingsV2 {
     split?: number;
     /** Each drawing tool's own default look (0.18.0, "Save as default" in a drawing's settings). */
     toolDefaults?: Partial<Record<ToolKind, ToolDefault>>;
+    /** Stay in drawing mode (0.24.0): the tool stays on after each drawing, for several levels in a row. */
+    stayDraw?: boolean;
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)

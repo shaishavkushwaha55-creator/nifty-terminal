@@ -3,7 +3,7 @@
 // undo step), OK keeps them (also one undo step). "Save as default" makes this look the start of every new drawing of
 // the same tool; "Use default" gives this drawing that look.
 import { useMemo, useRef, useState } from 'react';
-import { isLocked, lineOf, toolLabel, type DrawStyle, type Drawing, type DrawingSet, type ToolDefault, type ToolKind } from '../chart/drawings';
+import { hasTextPos, isLocked, lineOf, textPosOf, toolLabel, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
 import { TF_LIST } from './format';
 
 export type SettingsTab = 'style' | 'text' | 'coords' | 'visibility';
@@ -35,7 +35,8 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
   const apply = (patch: Partial<Drawing>) => { if (locked) return; ds.update(id, patch, !changed.current); changed.current = true; setSaved(null); };
   const setStyle = (p: Partial<DrawStyle>) => apply({ style: { ...s, ...p, ...(p.line ? { dash: p.line !== 'solid' } : {}) } });
   const cancel = () => { if (changed.current) ds.undo(); onClose(); };
-  const lookOf = (): ToolDefault => ({ style: { ...s }, ...(k === 'trend' ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(k === 'rect' || k === 'fib' ? { extend: !!d.extend } : {}) });
+  const lookOf = (): ToolDefault => ({ style: { ...s }, ...(k === 'trend' ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(k === 'rect' || k === 'fib' ? { extend: !!d.extend } : {}),
+    ...(hasTextPos(k) && d.textH ? { textH: d.textH } : {}), ...(hasTextPos(k) && d.textV ? { textV: d.textV } : {}) });
   const tabs: [SettingsTab, string][] = [['style', 'Style'], ['text', 'Text'], ['coords', 'Coordinates'], ['visibility', 'Visibility']];
   const tfs = d.tfs ?? TF_LIST.map(t => t.tf);
   const pct = (v: number | undefined, def: number) => Math.round((v ?? def) * 100);
@@ -90,7 +91,17 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
               <label className="check"><input type="checkbox" checked={!!s.italic} disabled={locked} onChange={e => setStyle({ italic: e.target.checked })} /> Italic</label>
               <label>Colour <input type="color" value={s.textColor ?? s.color} disabled={locked} onChange={e => setStyle({ textColor: e.target.value })} /></label>
             </div>
-            {k !== 'text' && <p className="muted small">The label shows on the drawing in this size and colour.</p>}
+            {hasTextPos(k) && (() => {
+              const pos = textPosOf(d);
+              const H: [TextH, string][] = k === 'vline' ? [['left', 'Left'], ['center', 'On line'], ['right', 'Right']] : [['left', 'Left'], ['center', 'Center'], ['right', 'Right']];
+              const V: [TextV, string][] = k === 'rect' || k === 'vline' ? [['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']] : [['top', 'Above'], ['middle', 'On line'], ['bottom', 'Below']];
+              return (<div className="ds-row">
+                <span className="ds-lab">Position</span>
+                <div className="seg" role="group" aria-label="Label position along the drawing">{H.map(([v, l]) => <button key={v} className={pos.h === v ? 'on' : ''} aria-pressed={pos.h === v} disabled={locked} onClick={() => apply({ textH: v })}>{l}</button>)}</div>
+                <div className="seg" role="group" aria-label="Label position up or down">{V.map(([v, l]) => <button key={v} className={pos.v === v ? 'on' : ''} aria-pressed={pos.v === v} disabled={locked} onClick={() => apply({ textV: v })}>{l}</button>)}</div>
+              </div>);
+            })()}
+            {k !== 'text' && <p className="muted small">The label shows on the drawing in this size and colour{hasTextPos(k) ? ', where Position puts it' : ''}.</p>}
           </fieldset>}
           {tab === 'coords' && <fieldset className="ds-set"><legend>Coordinates</legend>
             {d.pts.slice(0, pointNames(k).length).map((a, i) => {

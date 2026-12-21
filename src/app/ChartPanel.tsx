@@ -136,7 +136,7 @@ export function ChartPanel(p: Props) {
     });
     const P = cbs.current;
     c.set({ ...viewOf(i, P.chart), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
-    c.style = P.drawStyle; c.toolDefaults = P.chart.toolDefaults ?? {}; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
+    c.style = P.drawStyle; c.toolDefaults = P.chart.toolDefaults ?? {}; c.stay = P.chart.stayDraw === true; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
@@ -218,7 +218,7 @@ export function ChartPanel(p: Props) {
         e.preventDefault(); clip = P.selected.map(id => P.ds.items[id]).filter(Boolean).map(d => JSON.parse(JSON.stringify(d))); return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V') && clip && clip.length) { e.preventDefault(); pasteRef.current(clip); return; }
-      if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
+      if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing() || x.cancelQuick()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
@@ -250,7 +250,7 @@ export function ChartPanel(p: Props) {
     const common = { vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });
     charts.current[1]?.set({ ...viewOf(1), ...common });
-    for (const c of allCharts()) c.toolDefaults = p.chart.toolDefaults ?? {};
+    for (const c of allCharts()) { c.toolDefaults = p.chart.toolDefaults ?? {}; c.stay = p.chart.stayDraw === true; }
   }, [p.chart, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -307,7 +307,7 @@ export function ChartPanel(p: Props) {
         <DrawingToolbar tool={p.tool} onTool={t => (t ? pickTool(t) : p.onTool(null))} ds={p.ds} version={p.dsVersion} shown={p.chart.drawings !== false}
           onShown={on => p.onChart({ drawings: on })} selected={p.selected} onDelete={deleteSelected} templatesOpen={tplOpen} onTemplates={() => setTplOpen(!tplOpen)}
           magnet={magnetModeOf(p.chart)} onMagnet={m => p.onChart({ magnetMode: m, magnet: m !== 'off' })}
-          favorites={favorites} onFavorites={setFavs} />
+          favorites={favorites} onFavorites={setFavs} stay={p.chart.stayDraw === true} onStay={on => p.onChart({ stayDraw: on })} />
         {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}

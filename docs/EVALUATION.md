@@ -98,3 +98,4 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.21.1: Multiplayer trading: fills on the gatekeeper with the terminal's own option model and account code (moved into pricing.ts and paper.ts, Sim unchanged), stops played while players are away, Top 3 and rank by equity after charges, standings in Master Control.
 - 0.22.0: roadmap #6 done: daily limits (max loss, max trades; ask or block), off until you set your numbers.
 - 0.23.0: TradingView chart workflow: Ctrl+C / Ctrl+V and Clone for drawings and patches (a copied patch is a new plan, never linked to a trade), typed timeframes ("15" Enter, "4h", "D").
+- 0.24.0: drawing workflow part 2: Stay in drawing mode, label position (Left/Center/Right, Above/On line/Below), quick measure (Shift + click). Parallel channel and trend-line stats left out (little use for PDA / structure / Gann Box; the measure covers swing size).
