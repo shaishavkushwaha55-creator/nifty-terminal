@@ -11,6 +11,7 @@ import { TapeEngine } from '../core/mp/TapeEngine';
 import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { tradingBefore } from '../core/mp/tape';
 import { MpBoardStrip } from './MpBoard';
+import { limitsOf } from '../core/calc/guard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
@@ -602,6 +603,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock xray={settings.chart.xray} tickKey={tickKey} src={src} chain={src.getOptionChain(6)} tick={tick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
+          dayLimits={limitsOf(settings.risk.day)}
           canTrade={multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
           multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0, closedText: multi.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${multi.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).` } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={ds} dsVersion={dsVersion} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}

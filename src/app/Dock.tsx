@@ -4,6 +4,7 @@ import { f2, speedLabel } from './format';
 import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
+import type { DayLimits } from '../core/calc/guard';
 import { TradePanel, type TicketPreset } from './TradePanel';
 import type { RiskPrefs } from '../core/patch';
 import { ObjectTree } from './ObjectTree';
@@ -31,9 +32,11 @@ interface Props {
   risk: RiskPrefs;
   /** Multiplayer (0.21.0): the shared market; no Market Lab, and trading waits for the gatekeeper (0.21.1). */
   multi?: { name: string; players: number; closedText: string } | null;
+  /** Daily guardrails (0.22.0). */
+  dayLimits?: DayLimits;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits }: Props) {
   const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   const [expIdx, setExpIdx] = useState(0);
@@ -84,7 +87,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi ? multi.closedText : undefined} />}
+        lockedText={multi ? multi.closedText : undefined} dayLimits={dayLimits} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
       {tab === 'lab' && !multi && <MarketLab src={src} xray={xray} tickKey={tickKey} />}
       {tab === 'sim' && multi && (

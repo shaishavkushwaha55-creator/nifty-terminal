@@ -3,7 +3,7 @@
 // Before any migration, the original is copied to backups/ so nothing is ever lost.
 import type { Envelope, Store } from './Store';
 
-export const APP_VERSION = '0.21.1';
+export const APP_VERSION = '0.22.0';
 
 export interface DocDef<T> {
   schema: string;

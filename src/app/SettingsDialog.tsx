@@ -8,6 +8,7 @@ import { DRIVE } from '../core/storage/driveConfig';
 import { AccountTab } from './AccountTab';
 import { AlertsTab } from './Alerts';
 import { alertPrefsOf } from '../core/alerts';
+import { limitsOf } from '../core/calc/guard';
 import type { Account } from './App';
 
 type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'diagnostics';
@@ -28,6 +29,12 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
   const [minLoss, setMinLoss] = useState(String(settings.risk.minLoss));
   const [maxLoss, setMaxLoss] = useState(String(settings.risk.maxLoss));
   const [rr, setRr] = useState(String(settings.risk.rr));
+  const lim = limitsOf(settings.risk.day);
+  const [dayLoss, setDayLoss] = useState(lim.maxLoss ? String(lim.maxLoss) : ''), [dayTrades, setDayTrades] = useState(lim.maxTrades ? String(lim.maxTrades) : '');
+  const [dayRule, setDayRule] = useState<'warn' | 'block'>(lim.rule);
+  const dl = dayLoss.trim() === '' ? 0 : Number(dayLoss.replace(/[,₹\s]/g, '')), dt = dayTrades.trim() === '' ? 0 : Number(dayTrades);
+  const dayOk = Number.isFinite(dl) && dl >= 0 && dl <= 1e8 && Number.isInteger(dt) && dt >= 0 && dt <= 100;
+  const daySame = dl === lim.maxLoss && dt === lim.maxTrades && dayRule === lim.rule;
   const mn = Number(minLoss.replace(/[,₹\s]/g, '')), mx = Number(maxLoss.replace(/[,₹\s]/g, '')), rrN = Number(rr);
   const riskOk = Number.isFinite(mn) && Number.isFinite(mx) && mn >= 0 && mx >= 1000 && mn <= mx && rrN > 0 && rrN <= 10;
   const riskSame = mn === settings.risk.minLoss && mx === settings.risk.maxLoss && rrN === settings.risk.rr;
@@ -70,6 +77,20 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               <label className="check"><input type="checkbox" checked={settings.risk.chargesInPnl} onChange={e => onChange({ ...settings, risk: { ...settings.risk, chargesInPnl: e.target.checked } })} /> Charges in P&amp;L (no effect on lots)</label>
               <button className="btn primary" disabled={!riskOk || riskSame} onClick={() => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } })}>Save risk</button>
               <p className="note">Lots on a patch = the smaller of: the most lots whose loss at SL (by the patch end, without charges) stays within the maximum, and the most lots your paper balance can buy. Below the minimum shows a yellow warning. A patch whose ₹ RR (TP ₹ ÷ SL ₹, after theta) is below your RR gets ⚠.</p>
+              <h3>Daily limits</h3>
+              <p className="note tight">Your own numbers for one trading day. Empty or 0 = off. Checked before every new order (never before an exit), in Sim and in Multiplayer.</p>
+              <div className="row-gap">
+                <label className="field">Max loss per day (₹)<input inputMode="numeric" value={dayLoss} placeholder="off" onChange={e => setDayLoss(e.target.value)} aria-invalid={!dayOk} /></label>
+                <label className="field">Max trades per day<input inputMode="numeric" value={dayTrades} placeholder="off" onChange={e => setDayTrades(e.target.value.replace(/\D/g, ''))} aria-invalid={!dayOk} /></label>
+                <label className="field">When reached
+                  <select value={dayRule} onChange={e => setDayRule(e.target.value as 'warn' | 'block')}>
+                    <option value="warn">Ask before each new order</option>
+                    <option value="block">Block new orders for the day</option>
+                  </select></label>
+              </div>
+              {!dayOk && <p className="err">Loss: a whole amount in ₹ (0 or more). Trades: 0 to 100.</p>}
+              <button className="btn primary" disabled={!dayOk || daySame} onClick={() => onChange({ ...settings, risk: { ...settings.risk, day: { maxLoss: dl, maxTrades: dt, rule: dayRule } } })}>Save daily limits</button>
+              <p className="note">Today's loss counts trades closed today (after charges when "Charges in P&amp;L" is on) and every open position's P&amp;L now. Trades = positions opened today. The day is the market's own trading day.</p>
               <h3>Language</h3>
               <p className="note">The terminal interface is in English.</p>
             </>)}

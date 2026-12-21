@@ -611,3 +611,8 @@ tr.atm { background: var(--iris-soft); }
 @media (max-width: 640px) { .mp-rules { display: none; } .mp-strip { gap: 8px; } }
 .pill.sim.multi { background: rgba(255,176,32,0.16); color: var(--real); }
 .mp-me { padding: 2px 8px; border-radius: 999px; background: var(--iris-soft); }
+/* Daily guardrails (0.22.0) */
+.day-line { padding: 6px 8px; border-radius: 8px; background: var(--raised); }
+.day-line.hit { background: rgba(255,92,114,0.12); color: var(--text); }
+.guard-ask { margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--loss); background: rgba(255,92,114,0.08); font-size: 12.5px; }
+.guard-ask p { margin: 0 0 6px; }

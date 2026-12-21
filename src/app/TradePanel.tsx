@@ -5,6 +5,7 @@ import type { OrderRequest } from '../core/data/DataSource';
 import { f2, inr, sgn } from './format';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
+import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
 
 export interface TicketPreset {
   kind: 'CE' | 'PE'; strike: number; nonce: number;
@@ -21,6 +22,8 @@ interface Props {
   risk: RiskPrefs;
   /** Why trading is off here, when it is (default: another device runs the market). */
   lockedText?: string;
+  /** Daily guardrails (0.22.0). */
+  dayLimits?: DayLimits;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -28,7 +31,8 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS }: Props) {
+  const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
   const [kind, setKind] = useState<Kind>('CE');
@@ -106,8 +110,14 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     return { lots: r.lot.lots, risk: r.lot.risk, inRange: r.lot.inRange, by: r.lot.bind, note: `if NIFTY reaches ${f2(s)} by ${m.clock(end)}` };
   }, [kind, bracket, bmode, stop, tgt, side, strike, exp, tickKey, risk, patchEnd]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const place = () => {
+  const place = (force = false) => {
     const bad = check(); if (bad) { setMsg({ ok: false, text: bad }); return; }
+    const g = guardMessage(dayLimits, day);
+    if (g && !force) {
+      if (dayLimits.rule === 'block') { setGuardAsk(null); setMsg({ ok: false, text: g + ' New orders are blocked for the rest of the day (Settings → General → Daily limits).' }); return; }
+      setMsg(null); setGuardAsk(g); return;
+    }
+    setGuardAsk(null);
     const t = num(tgt), s = num(stop);
     const b = !bracket ? undefined : bmode === 'premium'
       ? { target: Number.isNaN(t) ? undefined : t, stop: Number.isNaN(s) ? undefined : s }
@@ -134,6 +144,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const wins = closed.filter(c => net(c) > 0).length;
   const anyFut = closed.some(c => c.charges == null);
   const bal = src.getBalance().available;
+  const day = dayState(dayLimits, { day: src.mk.dlabel(src.mk.now().d) as string, closed, open: positions, chargesInPnl });
 
   return (
     <div className="trade">
@@ -183,7 +194,21 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             </p>
           )}
           <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : ''}Available {inr(bal)}</p>
-          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} onClick={place}>{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
+          {day.on && (
+            <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">
+              Today: <b className={'mono ' + pnlClass(day.pnl)}>{inr(day.pnl)}</b>{dayLimits.maxLoss > 0 && <> of −{inr(dayLimits.maxLoss)}</>}
+              {dayLimits.maxTrades > 0 && <> · <b className="mono">{day.trades}</b> of {dayLimits.maxTrades} trades</>}
+              {(day.lossHit || day.tradesHit) && <> · <b>limit reached</b></>}
+            </p>)}
+          {guardAsk && (
+            <div className="guard-ask" role="alertdialog" aria-label="Daily limit reached">
+              <p>{guardAsk} Your rule says stop for today.</p>
+              <div className="row-gap tight">
+                <button className="btn primary" onClick={() => { setGuardAsk(null); setMsg({ ok: true, text: 'Stopped for today. Your limit worked.' }); }}>Stop for today</button>
+                <button className="btn danger" onClick={() => place(true)}>Place anyway</button>
+              </div>
+            </div>)}
+          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} onClick={() => place()}>{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>
         {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>

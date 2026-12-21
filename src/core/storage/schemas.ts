@@ -31,7 +31,9 @@ export interface SettingsV2 {
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
-  risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean };
+  risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean;
+    /** Daily guardrails (0.22.0): max loss and max trades per trading day; missing or 0 = off. */
+    day?: { maxLoss?: number; maxTrades?: number; rule?: 'warn' | 'block' } };
   /** Patch alerts (0.15.0); missing fields take the defaults (alertPrefsOf). */
   alerts?: Partial<AlertPrefs>;
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
