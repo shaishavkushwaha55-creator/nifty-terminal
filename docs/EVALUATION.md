@@ -81,7 +81,7 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 | — | Decorative effects | No | No | — | — | **Drop** |
 
 ## 5. What you need to do
-- Deploy Darbaan v2 (server/Code.gs, steps in docs/SETUP.md) so live sync works on the real site.
+- Deploy Darbaan 2.1 (server/Code.gs, steps in docs/SETUP.md) so live sync works on the real site.
 - Tell me your daily limits (max loss ₹ and max trades) if you want item 6.
 
 ## 6. Progress since this evaluation
@@ -89,3 +89,8 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.15.2: found and fixed: live sync reloaded everything in its first seconds and restarted the market device (Darbaan 2.1).
 - 0.16.0: roadmap #2 (layout and density) done: one-row chart toolbar down to ~1210 px, top bar never wraps, side tabs fit, placeholders removed, phone chart at 190 px instead of 458 px.
 - 0.17.0: roadmap #3 done: two charts, side by side or stacked, each with its own timeframe; same market, drawings and tools.
+- 0.17.1: crosshair shown on both charts; draggable border between them. Found and fixed: a device that had just opened wrote its old settings back over a newer change.
+- 0.18.0: roadmap #8 done: drawing settings window (Style, Text, Coordinates, Visibility per timeframe; Save as default per tool).
+- 0.19.0: roadmap #4 done: chain for any expiry with Δ / IV / Θ / Γ / Vega; a patch shows its premium over time at TP, entry and SL.
+- 0.19.1: roadmap #5 done, 3.2 fixed: each night (or weekend) before expiry counts as 67 session minutes (0.18 of a session, measured from the sim's own overnight gaps); options now open lower after a night with NIFTY unchanged.
+- 0.20.0 (your request of 21 Dec): several users on Darbaan 3: invite-code sign-up with a required display name, each user's own tab and market, Master Control (players, activity, sign out, disable, reset, rename, invites); nobody can sign the owner out; per-account lock-outs. Also found and fixed: a save read every document of the tab (now column A only), the 2-second market position was written to the sheet (now the cache), a tab could not grow past 1,000 rows, a signed-out device did not notice until its next save.

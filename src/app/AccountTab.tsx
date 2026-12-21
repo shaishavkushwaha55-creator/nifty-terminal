@@ -10,6 +10,10 @@ export function AccountTab({ account }: { account: Account }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [sureAll, setSureAll] = useState(false);
   const [oldPw, setOldPw] = useState(''), [pw, setPw] = useState(''), [pw2, setPw2] = useState('');
+  const prof = account.profile, v3 = prof.version >= 3, organizer = prof.role === 'admin';
+  const [name, setName] = useState(prof.name);
+  const nameN = name.replace(/\s+/g, ' ').trim();
+  const nameOk = nameN.length >= 2 && nameN.length <= 24 && !/^[=+\-@']/.test(nameN) && nameN !== prof.name;
   const load = () => account.gate.call<{ devices: Device[] }>('devices').then(r => setDevices(r.devices)).catch(e => setMsg((e as Error).message));
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -21,7 +25,15 @@ export function AccountTab({ account }: { account: Account }) {
 
   return (<>
     <h3>Signed in</h3>
-    <p className="note">User ID <b>{account.id}</b>. This device keeps only its sign-in; your market and settings are in your Google Drive.</p>
+    <p className="note">User ID <b>{account.id}</b>{v3 ? <> · {organizer ? 'organizer (Master Control is the shield button in the top bar)' : 'player'}</> : null}. This device keeps only its sign-in; your market and settings are in {organizer ? 'your' : "the organizer's"} Google Drive.</p>
+    {v3 && (<>
+      <h3>Display name</h3>
+      <p className="note tight">Other players see this name (Multiplayer leaderboard). 2 to 24 characters, unique.</p>
+      <div className="row-gap tight">
+        <label className="field"><span className="sr">Display name</span><input value={name} maxLength={24} onChange={e => setName(e.target.value)} aria-label="Display name" /></label>
+        <button className="btn primary" disabled={!nameOk} onClick={() => void act('profile', { name: nameN }, 'Name saved.', () => account.setProfile({ ...prof, name: nameN }))}>Save name</button>
+      </div>
+    </>)}
     <div className="row-gap">
       <button className="btn" onClick={() => void act('logout', {}, 'Signed out.', () => account.signOut('You signed out of this device.'))}>Sign out of this device</button>
       {!sureAll
@@ -39,11 +51,14 @@ export function AccountTab({ account }: { account: Account }) {
     ))}
 
     <h3>Change password</h3>
+    {prof.mustChange && <p className="note warn-note">The organizer reset your password. Type the temporary password as the current one and choose your own.</p>}
     <label className="field">Current password<input type="password" value={oldPw} onChange={e => setOldPw(e.target.value)} autoComplete="current-password" /></label>
     <label className="field">New password (8 characters or more)<input type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="new-password" /></label>
     <label className="field">Type the new password again<input type="password" value={pw2} onChange={e => setPw2(e.target.value)} autoComplete="new-password" aria-invalid={pw2.length > 0 && pw !== pw2} /></label>
-    <button className="btn primary" disabled={!pwOk} onClick={() => void act('password', { old: oldPw, password: pw }, 'Password changed. Other devices must sign in again.', () => { setOldPw(''); setPw(''); setPw2(''); void load(); })}>Change password</button>
-    <p className="note">Forgot it? In your Google Apps Script editor run <b>setup</b>, then use the new setup code on the sign-in page.</p>
+    <button className="btn primary" disabled={!pwOk} onClick={() => void act('password', { old: oldPw, password: pw }, 'Password changed. Other devices must sign in again.', () => { setOldPw(''); setPw(''); setPw2(''); if (prof.mustChange) account.setProfile({ ...prof, mustChange: false }); void load(); })}>Change password</button>
+    <p className="note">{organizer
+      ? <>Forgot it? In your Google Apps Script editor run <b>setup</b>, then use the new setup code on the sign-in page (Owner: first-time setup or forgotten password).</>
+      : <>Forgot it? Ask the organizer: they can give you a temporary password.</>}</p>
     {msg && <p className="note" role="status">{msg}</p>}
   </>);
 }

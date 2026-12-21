@@ -43,3 +43,12 @@ On every other device: open the website and sign in with the same user ID and pa
 
 ## Darbaan 2.1 (app 0.15.2)
 Same steps as Darbaan v2 above, with the new server/Code.gs. It fixes a reload of everything in the first seconds of live sync. If you never deployed v2, deploy this one directly.
+
+## Darbaan 3 (app 0.20.0): friends, Master Control
+Same steps as Darbaan v2 above, with the new server/Code.gs (version 3). If you never deployed v2 or 2.1, deploy this one directly: it includes them.
+- Your data does not move: it stays in the first tab. Your signed-in devices stay signed in (they move to the new layout on the first request).
+- New: friends sign up with an invite code. Each one gets a tab "u_…" in the same spreadsheet with only their own data. A tab "_activity" keeps the activity log (the last 5,000 events).
+- Master Control (the shield button in the top bar, only on your account): players, activity, sign out, disable, reset a password, rename, invite codes.
+- Nobody can sign you out, disable you or change your password. Wrong passwords lock only the account they were typed for (15 minutes), and never a device that is already signed in.
+- Limits (Google, consumer account): 30 requests at the same moment and 50,000 Properties reads/writes a day for the whole gatekeeper. A device that is open uses almost no Properties reads (it is remembered for 6 hours), so about 20–30 players at once is comfortable (estimate).
+- Forgot your owner password: run **setup** in the editor, then on the sign-in page "Owner: first-time setup or forgotten password". This signs out only your own devices. A player who forgot theirs: Master Control → Reset password.

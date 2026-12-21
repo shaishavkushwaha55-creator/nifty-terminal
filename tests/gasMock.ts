@@ -6,25 +6,69 @@ import type { FetchLike } from '../src/core/storage/Gateway';
 
 export const SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';
 
-export function loadGatekeeper(startRows: string[][] = []) {
-  const props = new Map<string, string>();
-  const cache = new Map<string, string>();
-  const grid: string[][] = startRows.map(r => [...r]);
-  const clock = { t: Date.UTC(2026, 11, 20, 13, 0, 0) };
-  const log: string[] = [];
-
+type Cell = string | number;
+/** A spreadsheet tab. Like Google Sheets: a range outside the tab's size is an error; appendRow keeps a leading ' as
+ *  "this is text" (and drops it); a string starting with = that is not marked as text becomes a formula (flagged here). */
+export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26) {
+  const dims = { rows: Math.max(rows, grid.length), cols };
+  const cell = (v: unknown, textFormat: boolean): Cell => {
+    if (typeof v === 'number') return textFormat ? String(v) : v;
+    const s = String(v);
+    if (s.startsWith("'")) return s.slice(1);
+    if (s.startsWith('=') && !textFormat) return '#FORMULA ' + s;
+    return s;
+  };
   const sheet = {
-    getLastRow: () => { let n = grid.length; while (n && !(grid[n - 1] || []).some(v => v !== '')) n--; return n; },
-    getLastColumn: () => Math.max(0, ...grid.map(r => { let n = r.length; while (n && r[n - 1] === '') n--; return n; })),
+    grid,
+    getName: () => name,
+    getLastRow: () => { let n = grid.length; while (n && !(grid[n - 1] || []).some(v => v !== '' && v != null)) n--; return n; },
+    getLastColumn: () => Math.max(0, ...grid.map(r => { let n = (r || []).length; while (n && (r[n - 1] === '' || r[n - 1] == null)) n--; return n; })),
+    getMaxRows: () => dims.rows,
+    getMaxColumns: () => dims.cols,
+    insertRowsAfter: (_after: number, n: number) => { dims.rows += n; },
+    insertColumnsAfter: (_after: number, n: number) => { dims.cols += n; },
+    deleteRows: (start: number, n: number) => { grid.splice(start - 1, n); dims.rows -= n; },
+    appendRow: (vals: unknown[]) => {
+      const r = sheet.getLastRow();
+      if (r + 1 > dims.rows) dims.rows = r + 1;
+      grid[r] = vals.map(v => cell(v, false));
+    },
     getRange(r: number, c: number, nr: number, nc: number) {
+      if (r < 1 || c < 1 || r + nr - 1 > dims.rows || c + nc - 1 > dims.cols) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+      let text = false;
       return {
         getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (grid[r - 1 + i] || [])[c - 1 + j] ?? '')),
-        setValues: (v: unknown[][]) => v.forEach((row, i) => { const g = (grid[r - 1 + i] ||= []); row.forEach((x, j) => { g[c - 1 + j] = String(x); }); }),
-        setNumberFormat: (f: string) => { if (f !== '@') throw new Error('expected plain text format'); }
+        setValues: (v: unknown[][]) => v.forEach((row, i) => { const g = (grid[r - 1 + i] ||= []); row.forEach((x, j) => { g[c - 1 + j] = cell(x, text); }); }),
+        setNumberFormat: (f: string) => { if (f !== '@') throw new Error('expected plain text format'); text = true; }
       };
     }
   };
-  const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); return { getName: () => 'NIFTY_Terminal_Data', getSheets: () => [sheet] }; } };
+  return sheet;
+}
+export type FakeSheet = ReturnType<typeof makeSheet>;
+
+export function loadGatekeeper(startRows: string[][] = []) {
+  const props = new Map<string, string>();
+  const cache = new Map<string, string>();
+  const grid: Cell[][] = startRows.map(r => [...r]);
+  const sheets: FakeSheet[] = [makeSheet('Sheet1', grid)];
+  const clock = { t: Date.UTC(2026, 11, 20, 13, 0, 0) };
+  const log: string[] = [];
+  const stats = { propReads: 0, propWrites: 0 };
+
+  const ss = {
+    getName: () => 'NIFTY_Terminal_Data',
+    getSheets: () => [...sheets],
+    getNumSheets: () => sheets.length,
+    getSheetByName: (n: string) => sheets.find(s => s.getName() === n) ?? null,
+    insertSheet: (n: string, i?: number) => {
+      if (sheets.some(s => s.getName() === n)) throw new Error(`A sheet with the name "${n}" already exists.`);
+      const sh = makeSheet(n, []);
+      sheets.splice(i ?? sheets.length, 0, sh);
+      return sh;
+    }
+  };
+  const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); return ss; } };
   const toSigned = (b: number) => (b > 127 ? b - 256 : b);
   const Utilities = {
     getUuid: () => randomUUID(),
@@ -37,8 +81,19 @@ export function loadGatekeeper(startRows: string[][] = []) {
     MimeType: { JSON: 'JSON' }
   };
   const LockService = { getScriptLock: () => ({ waitLock() { /* one caller at a time in tests */ }, releaseLock() { /* */ } }) };
-  const CacheService = { getScriptCache: () => ({ get: (k: string) => cache.get(k) ?? null, put: (k: string, v: string) => { cache.set(k, v); }, removeAll: (ks: string[]) => ks.forEach(k => cache.delete(k)) }) };
-  const PropertiesService = { getScriptProperties: () => ({ getProperty: (k: string) => props.get(k) ?? null, setProperty: (k: string, v: string) => { props.set(k, v); }, deleteProperty: (k: string) => { props.delete(k); } }) };
+  const CacheService = { getScriptCache: () => ({
+    get: (k: string) => cache.get(k) ?? null,
+    put: (k: string, v: string, ttl?: number) => { if (ttl != null && ttl > 21600) throw new Error('cache time too long'); if (v.length > 100_000) throw new Error('cache value too large'); cache.set(k, v); },
+    remove: (k: string) => { cache.delete(k); },
+    removeAll: (ks: string[]) => ks.forEach(k => cache.delete(k))
+  }) };
+  const PropertiesService = { getScriptProperties: () => ({
+    getProperty: (k: string) => { stats.propReads++; return props.get(k) ?? null; },
+    getProperties: () => { stats.propReads++; return Object.fromEntries(props); },
+    setProperty: (k: string, v: string) => { stats.propWrites++; if (v.length > 9 * 1024) throw new Error('property too large'); props.set(k, v); },
+    setProperties: (o: Record<string, string>) => { stats.propWrites++; for (const k in o) props.set(k, o[k]); },
+    deleteProperty: (k: string) => { stats.propWrites++; props.delete(k); }
+  }) };
   class FakeDate extends Date { static now() { return clock.t; } }
   const fakeConsole = { log: (s: string) => log.push(s) };
 
@@ -53,5 +108,6 @@ export function loadGatekeeper(startRows: string[][] = []) {
     const body = String(init.body);
     return { ok: true, status: 200, text: async () => gs.doPost({ postData: { contents: body } }).getContent() };
   };
-  return { gs, post, fetchLike, props, cache, grid, clock, log };
+  const sheet = (n: string) => ss.getSheetByName(n);
+  return { gs, post, fetchLike, props, cache, grid, sheets, sheet, clock, log, stats };
 }

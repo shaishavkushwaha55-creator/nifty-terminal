@@ -17,7 +17,18 @@ const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digi
 export function gateMessage(j: Record<string, unknown>): string {
   switch (j.code) {
     case 'wrong': return `Wrong user ID, password or code. ${j.left} ${j.left === 1 ? 'try' : 'tries'} left before sign-in is locked for 15 minutes.`;
-    case 'locked': return `Too many wrong tries. Sign-in is locked until ${time(Number(j.until))}.`;
+    case 'locked': return `Too many wrong tries. Try again after ${time(Number(j.until))}.`;
+    case 'bad_invite': return `That invite code is not valid, has expired or is used up. ${j.left} ${j.left === 1 ? 'try' : 'tries'} left before sign-up is locked for 15 minutes.`;
+    case 'id_taken': return 'That user ID is taken. Choose another one.';
+    case 'bad_name': return 'Display name: 2 to 24 characters, not starting with = + - @ or an apostrophe.';
+    case 'name_taken': return 'Someone already uses that display name. Choose another one.';
+    case 'disabled': return 'This account is disabled. Ask the organizer.';
+    case 'full': return 'This terminal has no room for more players. Ask the organizer.';
+    case 'forbidden': return 'Only the organizer can do that.';
+    case 'not_owner_target': return "The organizer's own account cannot be changed from here.";
+    case 'not_found': return 'That user or code no longer exists.';
+    case 'too_many_invites': return 'There are 50 invite codes already. Remove some first.';
+    case 'too_many_docs': return 'You have 3,000 saved items (each drawing counts one). Delete some drawings first.';
     case 'no_setup_code': return 'There is no valid setup code. In your Apps Script editor run "setup" again and use the new code within 30 minutes.';
     case 'bad_id': return 'User ID must be 3 to 32 characters: letters, numbers, dot, dash or underscore.';
     case 'bad_password': return 'Password must be at least 8 characters.';
@@ -87,6 +98,13 @@ export class GatewayStore implements RemoteStore {
 
 // ----- what this device remembers: the gatekeeper link and its sign-in. Nothing else. -----
 export interface SavedLogin { url: string; token: string; id: string; session: string }
+/** Who is signed in (gatekeeper v3, app 0.20.0). An older gatekeeper has one user, the owner. */
+export interface Profile { id: string; uid: string; name: string; role: 'admin' | 'player'; version: number; mustChange: boolean }
+export async function whoAmI(gate: Gateway, fallbackId: string): Promise<Profile> {
+  const r = await gate.call<{ id?: string; uid?: string; name?: string; role?: string; version?: number; mustChange?: boolean }>('whoami');
+  const id = r.id || fallbackId;
+  return { id, uid: r.uid || 'admin', name: r.name || id, role: r.role === 'player' ? 'player' : 'admin', version: Number(r.version) || 2, mustChange: !!r.mustChange };
+}
 const LOGIN_KEY = 'nifty-login', LINK_KEY = 'nifty-gateway-link';
 
 export function readLogin(): SavedLogin | null {

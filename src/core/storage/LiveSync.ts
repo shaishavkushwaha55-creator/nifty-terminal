@@ -19,6 +19,8 @@ export class LiveSync {
   /** The gatekeeper's list did not reach back far enough: everything was loaded again. */
   onReset: () => void | Promise<void> = () => undefined;
   onStatus: (s: LiveStatus) => void = () => undefined;
+  /** This device's pass no longer works (signed out on another device or by the organizer, 0.20.0): stop and say so. */
+  onSignedOut: () => void = () => undefined;
   /** overlapMs: ask a little further back each time, so a write that finished during the last question is not missed. */
   constructor(readonly gate: Gateway, readonly remote: GatewayStore, readonly store: SyncStore, readonly overlapMs = 5_000) {}
 
@@ -63,6 +65,7 @@ export class LiveSync {
     } catch (e) {
       const code = (e as { code?: string }).code;
       if (code === 'bad_request') { this.set('unsupported'); this.stop(); }     // gatekeeper v1: no live sync
+      else if (code === 'signed_out') { this.set('error'); this.stop(); this.onSignedOut(); }
       else this.set('error');
     } finally { this.busy = false; }
   }

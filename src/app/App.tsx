@@ -5,7 +5,8 @@ import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
 import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
 import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
-import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, type SavedLogin } from '../core/storage/Gateway';
+import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
+import { MasterControl } from './MasterControl';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
@@ -43,7 +44,9 @@ import { clockTime, f2, speedLabel } from './format';
 
 interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null }
 /** Website version: who is signed in on this device. */
-export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void }
+export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void;
+  /** Who is signed in (0.20.0): display name, role (the owner is 'admin'), the gatekeeper's version. */
+  profile: Profile; setProfile: (p: Profile) => void }
 
 /** Inside Claude the page can reach Google Sheets (Drive) through the user's connector. */
 type Claudeish = { use?: (name: string) => Promise<unknown> };
@@ -83,7 +86,9 @@ function SiteApp() {
   const [login, setLogin] = useState<SavedLogin | null>(readLogin);
   const [msg, setMsg] = useState<string | null>(null);
   const [b, setB] = useState<Boot | null>(null);
-  const [acct, setAcct] = useState<Account | null>(null);
+  const [acct, setAcct] = useState<Omit<Account, 'profile' | 'setProfile'> | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const account = useMemo<Account | null>(() => (acct && profile ? { ...acct, profile, setProfile } : null), [acct, profile]);
   const [err, setErr] = useState<string | null>(null);
   const [run, setRun] = useState(0);
   const label = useMemo(deviceLabel, []);
@@ -95,8 +100,11 @@ function SiteApp() {
     (async () => {
       const remote = new GatewayStore(gate, deviceId());
       await remote.load();
+      let prof: Profile;
+      try { prof = await whoAmI(gate, login.id); }
+      catch (e) { if ((e as { code?: string }).code === 'signed_out') throw e; prof = { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; }
       const res = await boot(remote, null, new MemoryStore());
-      if (live) { setAcct({ id: login.id, gate, signOut }); setB(res); }
+      if (live) { setAcct({ id: login.id, gate, signOut }); setProfile(prof); setB(res); }
     })().catch(e => {
       if (!live) return;
       if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
@@ -108,8 +116,8 @@ function SiteApp() {
   if (err) return (
     <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
       <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
-  if (!b || !acct) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">Opening your market from Google Drive…</p></div>;
-  return <Terminal key={run} boot={b} account={acct} restart={() => setRun(r => r + 1)} />;
+  if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">Opening your market from Google Drive…</p></div>;
+  return <Terminal key={run} boot={b} account={account} restart={() => setRun(r => r + 1)} />;
 }
 
 /** Inside Claude: Google Drive through the Sheets connector, with a copy in this browser. */
@@ -173,6 +181,8 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeedState] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
+  const [showControl, setShowControl] = useState(false);      // Master Control (0.20.0), the organizer only
+  const isOrganizer = !!account && account.profile.role === 'admin' && account.profile.version >= 3;
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
@@ -256,7 +266,9 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   // The device that runs the market writes where it is (sim/live) every 2 s while playing; every device asks the
   // gatekeeper every 2.5 s what changed and takes it: drawings, patches, templates, settings (not the layout, which
   // is per device), the lock, and — on a following device — the market itself, so its chart keeps moving.
-  const live = useMemo(() => (account && sync && sync.remote instanceof GatewayStore ? new LiveSync(account.gate, sync.remote, sync) : null), [account, sync]);
+  const gate = account?.gate ?? null;                          // a name change gives a new account object, not a new connection
+  const signOutRef = useRef((m: string) => { account?.signOut(m); }); signOutRef.current = (m: string) => { account?.signOut(m); };
+  const live = useMemo(() => (gate && sync && sync.remote instanceof GatewayStore ? new LiveSync(gate, sync.remote, sync) : null), [gate, sync]);
   const [liveStatus, setLiveStatus] = useState<LiveStatus | 'off'>(live ? 'starting' : 'off');
   const applyRef = useRef<(c: LiveChange[]) => void>(() => undefined);
   applyRef.current = (changes: LiveChange[]) => {
@@ -295,6 +307,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
     if (!live) return;
     live.onChanges = c => applyRef.current(c);
     live.onStatus = setLiveStatus;
+    live.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
     live.start();
     return () => live.stop();
   }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -497,7 +510,10 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   return (
     <div className="app">
       <TopBar spot={tick.spot} change={change} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
-        bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />} />
+        bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
+        control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl(true)} aria-label="Master Control" title="Master Control: players, activity, invite codes">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
+        </button> : undefined} />
       <AlertToasts items={toasts} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && (
         <div className="banner warn" role="status">
@@ -508,6 +524,7 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         </div>
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
+      {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={openSettings}>Open Settings</button></div>}
       {ws === 'journal' && <JournalView src={src} store={store} worldKey={wk} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
@@ -544,9 +561,10 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         <span className="muted">Simulated market. Not real NIFTY data.</span>
         <span className="spacer" />
-        <span className="muted">{account ? `Signed in as ${account.id} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
+        <span className="muted">{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
       </footer>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
+      {showControl && account && isOrganizer && <MasterControl account={account} onClose={() => setShowControl(false)} />}
       {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
