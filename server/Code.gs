@@ -22,7 +22,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 2;
+var GATE_VERSION = 2;   // 2.1 (app 0.15.2): no false reset in the first seconds
 var CHUNK = 45000;           // a cell holds 50,000 characters
 var MAX_COLS = 26;           // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
 var MAX_FAILS = 5;
@@ -72,7 +72,7 @@ function handle_(req) {
   switch (req.op) {
     case 'whoami': return { ok: true, id: getJson_('auth').id, session: s.sid };
     case 'load': return { ok: true, docs: loadDocs_() };
-    case 'changes': return changes_(Number(req.since));
+    case 'changes': return changes_(Number(req.since), req.seen == null ? null : Number(req.seen));
     case 'put': return withLock_(function () { return putDocs_(req.docs || [], String(req.device || '')); });
     case 'remove': return withLock_(function () { return removeDoc_(String(req.path || '')); });
     case 'devices': return { ok: true, devices: listSessions_(s.sid) };
@@ -284,11 +284,15 @@ function logChange_(path, removed) {
 }
 /** What changed after `since` (ms), with the new documents. since < 0: only the server time (a device starting to listen).
  *  reset: the list does not reach back that far (the cache was emptied): load everything again. */
-function changes_(since) {
+function changes_(since, seen) {
   var t = now_(), log = readLog_();
   if (!log) { log = { start: t, items: [] }; writeLog_(log); }       // a device starts listening: the list starts now
   if (!(since >= 0)) return { ok: true, now: t, items: [] };
-  if (since < log.start) return { ok: true, now: t, items: [], reset: true };
+  // 'since' is a little earlier than what the device has really seen ('seen', its last answer), as a safety margin.
+  // Only when even 'seen' is older than the list (the list was emptied or never reached back that far) can the
+  // device have missed something: then it reloads everything (Darbaan 2.1; before, the margin alone caused resets).
+  var known = seen != null && seen >= 0 ? seen : since;
+  if (known < log.start) return { ok: true, now: t, items: [], reset: true };
   var last = {}, order = [];
   for (var i = 0; i < log.items.length; i++) { var e = log.items[i]; if (e.t > since) { if (!(e.p in last)) order.push(e.p); last[e.p] = e; } }
   if (!order.length) return { ok: true, now: t, items: [] };

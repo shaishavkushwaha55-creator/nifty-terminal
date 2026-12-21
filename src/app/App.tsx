@@ -294,7 +294,6 @@ function Terminal({ boot, account, restart }: { boot: Boot; account: Account | n
   useEffect(() => {
     if (!live) return;
     live.onChanges = c => applyRef.current(c);
-    live.onReset = () => restart();
     live.onStatus = setLiveStatus;
     live.start();
     return () => live.stop();

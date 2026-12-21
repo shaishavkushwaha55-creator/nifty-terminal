@@ -40,3 +40,6 @@ On every other device: open the website and sign in with the same user ID and pa
 2. In Code.gs select everything (Ctrl+A) and paste the new Code.gs (server/Code.gs, version 2). Save (Ctrl+S).
 3. Deploy → Manage deployments → the pencil on "Gatekeeper v1" → Version: New version → Deploy. The Web app link stays the same.
 4. Refresh the terminal on every device. The status bar shows "Live sync".
+
+## Darbaan 2.1 (app 0.15.2)
+Same steps as Darbaan v2 above, with the new server/Code.gs. It fixes a reload of everything in the first seconds of live sync. If you never deployed v2, deploy this one directly.

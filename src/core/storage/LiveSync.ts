@@ -29,11 +29,27 @@ export class LiveSync {
     if (this.busy) return; this.busy = true;
     try {
       const first = this.since < 0;
-      const r = await this.gate.call<ChangesAnswer>('changes', { since: first ? -1 : Math.max(0, this.since - this.overlapMs) });
+      const r = await this.gate.call<ChangesAnswer>('changes', first ? { since: -1 } : { since: Math.max(0, this.since - this.overlapMs), seen: this.since });
       if (first) { this.since = r.now; this.set('on'); return; }
-      if (r.reset) { await this.remote.load(); this.since = r.now; this.set('on'); await this.onReset(); return; }
-      this.since = r.now;
       const out: LiveChange[] = [];
+      if (r.reset) {
+        // The gatekeeper's short list does not reach back far enough: read everything again and pass on only what
+        // differs from what this device knew (0.15.2). Nobody restarts: the device that runs the market keeps it.
+        const before = new Map((await this.remote.list('')).map(p => [p, this.remote.jsonOf(p)] as const));
+        await this.remote.load(); this.since = r.now;
+        const paths = new Set([...before.keys(), ...(await this.remote.list(''))]);
+        for (const path of paths) {
+          const json = this.remote.jsonOf(path);
+          if (json === (before.get(path) ?? null)) continue;
+          const env = json == null ? null : JSON.parse(json) as Envelope;
+          if (await this.store.acceptRemote(path, env)) out.push({ path, env });
+        }
+        this.set('on');
+        if (out.length) await this.onChanges(out);
+        await this.onReset();
+        return;
+      }
+      this.since = r.now;
       for (const it of r.items || []) {
         let env: Envelope | null = null;
         if (!it.removed) { try { env = JSON.parse(it.json || '') as Envelope; } catch { continue; } }

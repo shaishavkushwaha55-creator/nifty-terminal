@@ -244,6 +244,40 @@ describe('live sync between devices (gatekeeper v2, 0.14.0)', () => {
     expect(g.post({ op: 'changes', token: g.token, since: t0 })).toMatchObject({ ok: true, reset: true });
     expect(g.post({ op: 'changes', token: g.token, since: g.clock.t }).reset).toBeUndefined();
   });
+  it('no false reload in the first seconds: the safety margin before the last answer does not count (0.15.2)', () => {
+    const g = ready();
+    const t0 = g.post({ op: 'changes', token: g.token, since: -1 }).now;     // the first device starts the list now
+    g.clock.t += 2500;
+    // the next question goes 5 s further back than the last answer, to before the list existed
+    expect(g.post({ op: 'changes', token: g.token, since: t0 - 5000, seen: t0 }).reset).toBeUndefined();
+    expect(g.post({ op: 'changes', token: g.token, since: t0 - 5000 }).reset).toBe(true);              // an old app without 'seen'
+    g.cache.delete('changes'); g.clock.t += 1000;                                                        // the cache was emptied
+    expect(g.post({ op: 'changes', token: g.token, since: t0 - 5000, seen: t0 }).reset).toBe(true);    // now something may be missed
+  });
+  it('a full reload passes on only what differs, and the market device keeps its market (0.15.2)', async () => {
+    const g = ready();
+    const dev = async (id: string) => {
+      const gate = new Gateway(URL, g.token, g.fetchLike), remote = new GatewayStore(gate, id); await remote.load();
+      const store = new SyncStore(new MemoryStore(), remote); store.flushDelay = 0;
+      const live = new LiveSync(gate, remote, store, 5000); const seen: string[] = []; let resets = 0;
+      live.onChanges = c => { seen.push(...c.map(x => `${x.path}:${x.env ? JSON.stringify(x.env.data) : 'gone'}`)); };
+      live.onReset = () => { resets++; };
+      return { store, live, seen, resets: () => resets };
+    };
+    const pc = await dev('pc');
+    await pc.store.put('settings/main', envOf({ theme: 'dark' }, new Date(g.clock.t).toISOString())); await pc.store.flush();
+    const phone = await dev('phone');
+    await pc.live.poll(); await phone.live.poll();
+    g.clock.t += 2500; await pc.live.poll(); await phone.live.poll();
+    expect([pc.resets(), phone.resets()]).toEqual([0, 0]);                                                 // no reload in the first seconds
+    g.cache.delete('changes');                                                                             // Google emptied the cache…
+    g.clock.t += 1000;
+    await pc.store.put('drawings/sim/w/d5', envOf({ id: 'd5' }, new Date(g.clock.t).toISOString())); await pc.store.flush();
+    g.clock.t += 1000; await phone.live.poll();
+    expect(phone.resets()).toBe(1);
+    expect(phone.seen).toEqual(['drawings/sim/w/d5:{"id":"d5"}']);                                         // …only the new drawing, not the unchanged settings
+    expect((await phone.store.get('drawings/sim/w/d5'))?.data).toEqual({ id: 'd5' });
+  });
   it('a phone sees the PC\'s drawing within one round, and not its own writes', async () => {
     const g = ready();
     const dev = async (id: string) => {
