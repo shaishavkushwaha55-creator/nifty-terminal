@@ -1,3 +1,4 @@
+import type { MarkBook } from './TradeMarks';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
 import { f2, speedLabel } from './format';
@@ -38,9 +39,11 @@ interface Props {
   following?: boolean;
   /** Bar Replay (0.27.0): where the replay stands; the panel shows its prices, account and drawings. No Market Lab there. */
   replay?: { when: string; started: string; drawings: number } | null;
+  /** Quick marks for the journal next to each closed trade (0.28.0). */
+  marks?: MarkBook;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks }: Props) {
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
   type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
@@ -96,7 +99,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} />}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
       {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}
       {tab === 'sim' && replay && (

@@ -16,7 +16,7 @@ import { limitsOf } from '../core/calc/guard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
-import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
+import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
@@ -28,7 +28,11 @@ import { ContextMenu, type MenuItem } from './ContextMenu';
 import { SimClock } from './SimClock';
 import { Splitter } from './Splitter';
 import { JournalView } from './JournalView';
-import { worldKey } from '../core/journal';
+import { journalPrefix, plannedStops, worldKey, type JournalEntryV1 } from '../core/journal';
+import { replayJournalPrefix, replayTradeId, type ReplayTrade } from '../core/replayJournal';
+import { useJournal } from './useJournal';
+import type { BookId } from './JournalView';
+import type { MarkBook } from './TradeMarks';
 import { useDrawings } from './useDrawings';
 import { usePatchSync } from './usePatchSync';
 import { useReplay } from './useReplay';
@@ -261,6 +265,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // live sync, alerts and the paper account below stay with the live market (src, ds), which goes on behind it.
   const rp = useReplay({ src, store, wk, capital: settings.paper.capital, charges: settings.risk.chargesInPnl,
     onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } });
+  // the journal (0.28.0): one book for this market's account, one for every Bar Replay of it
+  const paperJ = useJournal(store, journalPrefix(wk)), replayJ = useJournal(store, replayJournalPrefix(wk));
+  const [book, setBook] = useState<BookId>('paper'), [jSel, setJSel] = useState<number | null>(null);
+  const openJournal = (b: BookId, id: number | null) => { setBook(b); setJSel(id); setWs('journal'); };
   const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
   usePatchSync(view, vds, !!rp.src, rp.key, riskPrefs, settings.chart.tf);
   const feed = useMemo(() => view.chartFeed(), [view]);
@@ -322,6 +330,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         const id = path.slice(prefix.length);
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
         else applyRemoteDrawing(id, env ? env.data as Drawing : null);
+      } else if (paperJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || replayJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || rp.applyRemote(path, env ? env.data as ReplayDoc : null)) { /* a review or a replay from another device (0.28.0) */
       } else if (path === presetsPath && env) applyRemotePresets((env.data as { presets: Preset[] }).presets || []);
       else if (multi) continue;                                  // the private market's lock, world and live position do not concern this screen
       else if (path === LOCK_PATH && env) {
@@ -579,6 +588,11 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const vTick = rp.src ? rp.src.tick() : tick;
   const prev = view.mk.prevClose(), change = (vTick.spot - prev) / prev * 100;
   const balance = view.getBalance().available;
+  const paperTrades = src.closedTrades();
+  const paperStops = useMemo(() => plannedStops(paperTrades, ds.list()), [paperTrades, paperTrades.length, dsVersion, ds]);
+  const marks: MarkBook = rp.src
+    ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => openJournal('replay', id) }
+    : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => openJournal('paper', id) };
   const livePos = rp.src ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
   const saveText = sync
     ? syncState.kind === 'saving' ? 'Saving to Google Drive…'
@@ -589,7 +603,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   return (
     <div className="app">
-      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={setWs}
+      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); setWs(w); }}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
@@ -607,12 +621,14 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={openSettings}>Open Settings</button></div>}
-      {ws === 'journal' && <JournalView src={src} store={store} worldKey={wk} tickKey={tickKey} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi}
+      {ws === 'journal' && <JournalView book={book} onBook={setBook} sel={jSel} onSel={setJSel} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi}
+        books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
+        onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
         <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
-          replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
+          marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} chartRef={chartRef}
@@ -635,7 +651,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {dockOpen && <Dock key={rp.src ? rp.id : 'live'} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
-          following={following}
+          following={following} marks={marks}
           canTrade={rp.src ? true : multi ? multi.status !== 'error' && multi.clock?.status === 'open' && tick.market !== 'closed' : holding}
           multi={multi ? { name: multi.mp.name, players: multi.board?.players ?? 0, closedText: multi.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${multi.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).` } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}

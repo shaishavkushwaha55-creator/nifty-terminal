@@ -108,16 +108,20 @@ describe('Trades and patches share the paper position (0.13.0)', () => {
     const pos = { key: '7|25050|PE', type: 'PE', K: 25050, exp: 7, qty: 130, g0: 60, spotIn: 25070, niftyExits: [] as number[] };
     const a = syncTradePatches([], [pos], 2);
     expect(a).toEqual([{ op: 'create', side: 'short', pts: [{ g: 60, p: 25070 }, { g: 360, p: 25010 }, { g: 360, p: 25100 }],
-      patch: { pid: 'P1', contract: { type: 'PE', K: 25050, exp: 7, side: 'buy' }, lots: null, inTrade: true, pos: { key: '7|25050|PE', g0: 60 } } }]);
+      patch: { pid: 'P1', contract: { type: 'PE', K: 25050, exp: 7, side: 'buy' }, lots: null, inTrade: true, pos: { key: '7|25050|PE', g0: 60, in: 25070 } } }]);             // no planned stop: none is remembered
     const made = { id: 'd1', kind: 'short', patch: (a[0] as any).patch };
     expect(syncTradePatches([made], [pos], 2)).toEqual([]);                                     // again: nothing
     expect(syncTradePatches([{ ...made, patch: { ...made.patch } }], [pos], 2)).toEqual([]);
     const pend = { id: 'd2', kind: 'short', patch: { pid: 'P4', contract: { type: 'PE' as const, K: 25050, exp: 7, side: 'buy' as const }, lots: 3, inTrade: false, pending: true } };
     const b = syncTradePatches([pend], [pos], 2);
-    expect(b).toEqual([{ op: 'update', id: 'd2', patch: { ...pend.patch, pending: false, closed: false, inTrade: true, pos: { key: '7|25050|PE', g0: 60 } },
+    expect(b).toEqual([{ op: 'update', id: 'd2', patch: { ...pend.patch, pending: false, closed: false, inTrade: true, pos: { key: '7|25050|PE', g0: 60, in: 25070 } },
       pts: [{ g: 60, p: 25070 }, { g: 360, p: 25010 }, { g: 360, p: 25100 }] }]);                                   // no old points: a fresh 1:RR from the fill
     const pend2 = { ...pend, pts: [{ g: 50, p: 25080 }, { g: 300, p: 25000 }, { g: 300, p: 25110 }] };
     expect((syncTradePatches([pend2], [pos], 2)[0] as any).pts).toEqual([{ g: 60, p: 25070 }, { g: 300, p: 25000 }, { g: 300, p: 25110 }]);   // entry moves to the fill, TP/SL kept
+    // 0.28.0: the stop planned at the fill is remembered for the R: the traded patch's SL, or the order's own NIFTY stop
+    expect((syncTradePatches([pend2], [pos], 2)[0] as any).patch.pos).toEqual({ key: '7|25050|PE', g0: 60, in: 25070, sl: 25110 });
+    expect((syncTradePatches([], [{ ...pos, niftyExits: [25010, 25095] }], 2)[0] as any).patch.pos.sl).toBe(25095);
+    expect((syncTradePatches([pend2], [{ ...pos, niftyExits: [25010, 25095] }], 2)[0] as any).patch.pos.sl).toBe(25095);       // the stop changed in the ticket wins
     const { tradableNow } = await import('../src/core/patch');
     expect(tradableNow({ side: 'long', g0: 0, g1: 10, en: 100, tp: 120, sl: 90 }, 105)).toBeNull();
     expect(tradableNow({ side: 'long', g0: 0, g1: 10, en: 100, tp: 120, sl: 90 }, 125)).toMatch(/past the TP/);

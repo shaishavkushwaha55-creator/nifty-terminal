@@ -98,6 +98,7 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - 0.21.1: Multiplayer trading: fills on the gatekeeper with the terminal's own option model and account code (moved into pricing.ts and paper.ts, Sim unchanged), stops played while players are away, Top 3 and rank by equity after charges, standings in Master Control.
 - 0.22.0: roadmap #6 done: daily limits (max loss, max trades; ask or block), off until you set your numbers.
 - 0.23.0: TradingView chart workflow: Ctrl+C / Ctrl+V and Clone for drawings and patches (a copied patch is a new plan, never linked to a trade), typed timeframes ("15" Enter, "4h", "D").
+- 0.28.0: setup testing: replay trades in the Journal, one-click CL1 / CL2 / CL3 and rules marks where the trade closes, automatic R from the planned stop, reviews synced live between devices.
 - 0.27.1: a following screen shows the other device's real state and can no longer move its own copy of the market (found in the live check after live sync was switched on).
 - 0.27.0: Bar Replay in SIM and MULTI (section 1 said "No Bar Replay from a chosen date yet"): any past candle, own practice account and drawings, nothing from the future, orders played minute by minute. The gatekeeper (version 3) is live since 22 Dec, so live sync, Master Control and Multiplayer work on the real site.
 - 0.26.3: fixed: typing in Settings, Master Control, Custom RR and text size lost letters (your report). Earlier tests filled boxes in one go and could not see it; a letter-by-letter typing test of all boxes is part of the checks now.

@@ -747,3 +747,12 @@ tr.atm { background: var(--iris-soft); }
 .lab-set { border: 0; padding: 0; margin: 0; min-width: 0; display: contents; }
 .lab-set:disabled button, .lab-set:disabled input, .lab-set:disabled select { opacity: 0.5; cursor: not-allowed; }
 .file-btn.off { opacity: 0.5; pointer-events: none; }
+
+/* Replay journal and quick marks (0.28.0) */
+.j-head { flex-wrap: wrap; row-gap: 6px; } .j-head .pill { margin-left: auto; }
+.tm { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tm .seg button { min-height: 28px; padding: 0 9px; font-size: 12px; }
+.tm .link-btn, .tm-tag { font-size: 12px; padding: 2px 4px; }
+.tm-tag { text-align: left; font-weight: 700; }
+.tm-tag.muted { color: var(--muted); font-weight: 400; }
+.rp-note { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }

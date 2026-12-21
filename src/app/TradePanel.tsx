@@ -1,4 +1,6 @@
 // Side panel › Trade (R4): paper order ticket, positions, open orders and closed trades. SIM only.
+import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
+import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
@@ -27,6 +29,8 @@ interface Props {
   dayLimits?: DayLimits;
   /** Bar Replay (0.27.0): this is the replay's own practice account. */
   replay?: boolean;
+  /** Quick marks for the journal next to each closed trade (0.28.0). */
+  marks?: MarkBook;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -34,7 +38,8 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks }: Props) {
+  const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
@@ -147,6 +152,10 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const closedPnl = closed.reduce((a, c) => a + net(c), 0);
   const wins = closed.filter(c => net(c) > 0).length;
   const anyFut = closed.some(c => c.charges == null);
+  // the newest trade's marks stay open until both are set (entry type and rules); a click on another trade's marks opens those
+  const e0 = marks && closed[0] ? marks.journal.entries[marks.idOf(closed[0])] : undefined;
+  const openMark = markId ?? (marks && closed[0] && !(e0?.entryCl && e0.rulesFollowed != null) ? closed[0].id : null);
+  useEffect(() => setMarkId(null), [closed[0]?.id, src]); // eslint-disable-line react-hooks/exhaustive-deps
   const bal = src.getBalance().available;
   const day = dayState(dayLimits, { day: src.dayStamp(), closed, open: positions, chargesInPnl });
 
@@ -247,13 +256,16 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           <label className="check small"><input type="checkbox" checked={chargesInPnl} onChange={e => onCharges(e.target.checked)} /> After charges</label></div>
         {!closed.length ? <p className="note">No closed trades yet. Every closed paper trade is listed here with its result.</p> : (<>
           <p className="note tight">{closed.length} trade{closed.length === 1 ? '' : 's'} · {wins} in profit · total <b className={pnlClass(closedPnl)}>{inr(closedPnl)}</b>{chargesInPnl ? ' after charges' : ' before charges'}</p>
-          {closed.slice(0, 20).map(c => (
+          {closed.slice(0, 20).map(c => { const jid = marks ? marks.idOf(c) : 0, je = marks?.journal.entries[jid], r = rMultiple(c, { ...JOURNAL_ENTRY.defaults(), plannedSlPts: je?.plannedSlPts ?? marks?.stops[jid] ?? null }); return (
             <div className="t-row" key={c.id}>
               <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {c.closedAt}</small>
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title="Premium points">prem {sgn(c.pts)}</small></div>
-            </div>
-          ))}
+              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title="Premium points">prem {sgn(c.pts)}</small>
+                {r != null && <><br /><small className={'mono ' + pnlClass(r)} title="NIFTY points ÷ the stop planned at entry">{sgn(r)}R</small></>}</div>
+              {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
+                : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
+                    {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}</span>)}
+            </div>); })}
           {anyFut && chargesInPnl && <p className="note">Futures charges are not counted yet.</p>}
         </>)}
         <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} Charges follow Zerodha's option rates. Results here do not prove an edge in the real market.</p>

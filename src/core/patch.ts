@@ -11,8 +11,10 @@ export interface PatchContract { type: OptType; K: number; exp: number; side: 'b
 /** Saved with the patch drawing. contract null = default (current expiry ATM, Long → CE buy, Short → PE buy). lots null = AUTO. */
 export interface PatchData {
   pid: string; contract: PatchContract | null; lots: number | null; inTrade: boolean; note?: string;
-  /** 0.13.0: the paper position this patch belongs to (made automatically on a fill, or linked by "Trade this patch"). */
-  pos?: { key: string; g0: number };
+  /** 0.13.0: the paper position this patch belongs to (made automatically on a fill, or linked by "Trade this patch").
+   *  0.28.0: in = NIFTY at the fill; sl = the NIFTY stop planned at that moment (the traded patch's SL, or the order's own
+   *  NIFTY-level stop; absent when none was planned). Both stay as they were when the patch is moved later: they give the R. */
+  pos?: { key: string; g0: number; in?: number; sl?: number };
   /** "Trade this patch" was pressed: the next fill in this contract links to this patch instead of making a new one. */
   pending?: boolean;
   /** The linked position was closed. */
@@ -238,6 +240,7 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
   solveTP?: (side: 'long' | 'short', pts: { g: number; p: number }[], c: PatchContract) => number | null): PatchAction[] {
   const out: PatchAction[] = [], used = new Set<string>();
   const pids = patches.map(p => p.patch?.pid);
+  const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}) });
   const same = (c: PatchContract | null, o: OpenOption, buy: boolean) => !!c && c.type === o.type && c.K === o.K && c.exp === o.exp && (c.side === 'buy') === buy;
   for (const o of positions) {
     if ((o.type !== 'CE' && o.type !== 'PE') || !o.qty || o.g0 == null || o.spotIn == null || o.K == null || o.exp == null) continue;
@@ -250,13 +253,14 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
       const side = sideOfTrade(o.type, buy), dir = side === 'long' ? 1 : -1, old = (marked as PatchItem & { pts?: { g: number; p: number }[] }).pts;
       const keep = old && (old[1].p - o.spotIn) * dir > 0 && (old[2].p - o.spotIn) * dir < 0;
       const pts = keep ? [{ g: o.g0, p: o.spotIn }, { g: Math.max(old![1].g, o.g0 + 1), p: old![1].p }, { g: Math.max(old![2].g, o.g0 + 1), p: old![2].p }] : autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day);
-      out.push({ op: 'update', id: marked.id, patch: { ...marked.patch!, pending: false, closed: false, inTrade: true, contract: c, pos: { key: o.key, g0: o.g0 } }, pts });
+      const own = o.niftyExits.find(l => (l - o.spotIn!) * dir < 0);
+      out.push({ op: 'update', id: marked.id, patch: { ...marked.patch!, pending: false, closed: false, inTrade: true, contract: c, pos: link(o, own ?? (keep ? pts[2].p : undefined)) }, pts });
       continue;
     }
     const side = sideOfTrade(o.type, buy), pid = nextPid(pids); pids.push(pid);
     const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day), dir = side === 'long' ? 1 : -1;
     if (solveTP && !o.niftyExits.some(l => (l - o.spotIn!) * dir > 0)) { const t = solveTP(side, pts, c); if (t != null) pts[1].p = t; }   // a bracket target is kept as it is
-    out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, pos: { key: o.key, g0: o.g0 } } });
+    out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, pos: link(o, o.niftyExits.find(l => (l - o.spotIn!) * dir < 0)) } });
   }
   for (const p of patches) {
     const pos = p.patch?.pos; if (!pos || used.has(p.id) || p.patch!.closed) continue;

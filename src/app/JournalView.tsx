@@ -1,80 +1,60 @@
 // Journal workspace (R4): every closed paper trade, the user's review of it, and the numbers across trades.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { SimSource, ClosedTrade } from '../core/data/SimSource';
-import type { Store } from '../core/storage/Store';
-import { loadDoc, saveDoc } from '../core/storage/docs';
+// 0.28.0: two books, the paper (or Multiplayer) account and Bar Replay, with the same review, numbers and breakdown.
+import { useMemo, useState } from 'react';
+import type { ClosedTrade } from '../core/data/SimSource';
 import {
-  AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, FEW_TRADES, JOURNAL_ENTRY, LOSS_CATEGORIES, PSYCHOLOGY, byMistake, byRules, bySetup, journalCsv, journalPath, journalPrefix, journalStats,
-  netOf, niftyPts, rMultiple, verdict, type GroupRow, type JournalEntryV1
+  AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, FEW_TRADES, JOURNAL_ENTRY, LOSS_CATEGORIES, PSYCHOLOGY, byMistake, byRules, bySetup, journalCsv, journalStats,
+  netOf, niftyPts, rMultiple, verdict, withStops, type GroupRow, type JournalEntryV1
 } from '../core/journal';
+import type { Journal } from './useJournal';
 import { f2, inr, sgn } from './format';
 
+export type BookId = 'paper' | 'replay';
+/** One book: its trades (newest first), the reviews, and the stops planned at each fill (NIFTY points). */
+export interface Book { trades: ClosedTrade[]; journal: Journal; stops: Record<number, number>; /** the number shown for a trade */ no: (t: ClosedTrade) => number }
 interface Props {
-  src: SimSource; store: Store; worldKey: string; tickKey: number; chargesInPnl: boolean;
-  onCharges: (on: boolean) => void; download: (name: string, text: string, mime: string) => void;
+  books: Record<BookId, Book>; book: BookId; onBook: (b: BookId) => void;
+  sel: number | null; onSel: (id: number | null) => void;
+  chargesInPnl: boolean; onCharges: (on: boolean) => void; download: (name: string, text: string, mime: string) => void;
   /** Multiplayer (0.25.0): the badge says MULTI; each competition has its own journal. */
   multi?: boolean;
+  /** Opens the replay a trade was made in, on the chart. */
+  onOpenReplay: (t: ClosedTrade) => void;
 }
-type Entries = Record<number, JournalEntryV1 | undefined>;
 const pnlClass = (v: number | null) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 'down' : '');
 const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 
-export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCharges, download, multi }: Props) {
-  void tickKey;
-  const trades = src.closedTrades();
-  const [entries, setEntries] = useState<Entries>({});
-  const [loaded, setLoaded] = useState(false);
-  const [sel, setSel] = useState<number | null>(trades[0]?.id ?? null);
+export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInPnl, onCharges, download, multi, onOpenReplay }: Props) {
+  const { trades, journal, stops, no } = books[book], replay = book === 'replay', { loaded } = journal;
+  const entries = useMemo(() => withStops(journal.entries, stops), [journal.entries, stops]);      // for the numbers; a review keeps only what was typed
   const [filter, setFilter] = useState<'all' | 'todo'>('all');
-  const [saveMsg, setSaveMsg] = useState('');
   const [brk, setBrk] = useState<'setup' | 'rules' | 'mistakes'>('setup');
-  const timers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
-
-  // reviews are stored one row per trade; load the ones this market has
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      const paths = await store.list(journalPrefix(worldKey));
-      const out: Entries = {};
-      for (const p of paths) { const d = (await loadDoc(store, JOURNAL_ENTRY, p)).data; if (d.tradeId) out[d.tradeId] = d; }
-      if (live) { setEntries(out); setLoaded(true); }
-    })().catch(() => { if (live) setLoaded(true); });
-    return () => { live = false; };
-  }, [store, worldKey]);
-  // save each review 0.7 s after the last change (and at once when leaving the journal)
-  const pending = useRef<Entries>({});
-  const flushOne = (id: number) => {
-    const e = pending.current[id]; if (!e) return;
-    delete pending.current[id];
-    void saveDoc(store, JOURNAL_ENTRY, journalPath(worldKey, id), e).then(() => setSaveMsg('Review saved')).catch(() => setSaveMsg('Could not save the review'));
-  };
-  useEffect(() => () => { for (const id of Object.keys(pending.current)) { clearTimeout(timers.current[+id]); flushOne(+id); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const edit = (id: number, patch: Partial<JournalEntryV1>) => {
-    setEntries(all => {
-      const e = { ...(all[id] ?? { ...JOURNAL_ENTRY.defaults(), tradeId: id }), ...patch, tradeId: id };
-      pending.current[id] = e;
-      clearTimeout(timers.current[id]); timers.current[id] = setTimeout(() => flushOne(id), 700);
-      setSaveMsg('Saving…');
-      return { ...all, [id]: e };
-    });
-  };
-
+  const sel = selId != null && trades.some(t => t.id === selId) ? selId : trades[0]?.id ?? null;
   const stats = useMemo(() => journalStats(trades, entries, chargesInPnl), [trades, trades.length, entries, chargesInPnl]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = filter === 'todo' ? trades.filter(t => !entries[t.id]?.reviewedAt) : trades;
   const t = trades.find(x => x.id === sel) ?? null;
-  const csv = () => download(`maarg-paper-journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl), 'text/csv');
+  const csv = () => download(`maarg-${replay ? 'replay' : multi ? 'multiplayer' : 'paper'}-journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl, no), 'text/csv');
+  const head = (
+    <div className="head j-head"><h2>Journal</h2>
+      <div className="seg" role="group" aria-label="Which trades">
+        <button className={!replay ? 'on' : ''} aria-pressed={!replay} onClick={() => onBook('paper')}>{multi ? 'Multiplayer' : 'Paper'} ({books.paper.trades.length})</button>
+        <button className={replay ? 'on' : ''} aria-pressed={replay} onClick={() => onBook('replay')}>Replay ({books.replay.trades.length})</button>
+      </div>
+      <span className={'pill sim' + (replay ? ' rp' : multi ? ' multi' : '')}>{replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'}</span></div>);
 
   if (!trades.length) return (
-    <div className="journal empty"><section className="card"><h2>Paper journal</h2>
-      <p className="note">No closed paper trades yet. Place a trade in the side panel (Trade), close it, and it appears here with its result. You can then review it step by step.</p></section></div>
+    <div className="journal empty"><section className="card" aria-label="Journal numbers">{head}
+      <p className="note">{replay
+        ? 'No closed replay trades yet. Start a Bar Replay (Replay button above the chart, or right-click a candle), trade it like the live market, and every closed trade appears here: win rate, R, and the breakdown by CL1, CL2 and CL3.'
+        : 'No closed paper trades yet. Place a trade in the side panel (Trade), close it, and it appears here with its result. You can then review it step by step.'}</p></section></div>
   );
 
   return (
     <div className="journal">
       <div className="j-main">
         <section className="card j-stats" aria-label="Journal numbers">
-          <div className="head"><h2>Paper journal</h2><span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span></div>
+          {head}
           <div className="tiles">
             <Tile label="Trades" value={String(stats.trades)} sub={`${stats.reviewed} reviewed`} />
             <Tile label="Win rate" value={pct(stats.winRate)} sub={`${stats.wins} won · ${stats.losses} lost`} />
@@ -84,10 +64,10 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
             <Tile label="Longest losing streak" value={String(stats.maxLossStreak)} cls={stats.maxLossStreak > 3 ? 'down' : ''}
               sub={stats.maxLossStreak > 3 ? 'More than 3 in a row: breaks your rule' : `Now ${stats.currentLossStreak} · your limit is 3`} />
             <Tile label="R (NIFTY points)" value={stats.totalR == null ? '–' : sgn(stats.totalR) + 'R'} cls={pnlClass(stats.totalR)}
-              sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : 'Add a planned SL to see R'} />
+              sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : replay ? 'Trade a patch, or add a NIFTY stop, to see R' : 'Add a planned SL to see R'} />
           </div>
           <Breakdown view={brk} onView={setBrk} rows={brk === 'setup' ? bySetup(trades, entries, chargesInPnl) : brk === 'rules' ? byRules(trades, entries, chargesInPnl) : byMistake(trades, entries, chargesInPnl)} />
-          <p className="note">{multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
+          <p className="note">{replay ? 'Bar Replay of the simulated market: every replay together.' : multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
         </section>
 
         <section className="card j-list" aria-label="Closed trades">
@@ -108,14 +88,14 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
                 {shown.map(x => {
                   const e = entries[x.id], n = netOf(x, chargesInPnl), np = niftyPts(x), r = rMultiple(x, e);
                   return (
-                    <tr key={x.id} className={x.id === sel ? 'sel' : ''} onClick={() => setSel(x.id)} tabIndex={0} onKeyDown={ev => { if (ev.key === 'Enter') setSel(x.id); }} aria-selected={x.id === sel}>
-                      <td className="mono muted">{x.id}</td><td className="mono">{x.closedAt}</td><td>{x.name.replace('NIFTY ', '')}</td>
+                    <tr key={x.id} className={x.id === sel ? 'sel' : ''} onClick={() => onSel(x.id)} tabIndex={0} onKeyDown={ev => { if (ev.key === 'Enter') onSel(x.id); }} aria-selected={x.id === sel}>
+                      <td className="mono muted">{no(x)}</td><td className="mono">{x.closedAt}</td><td>{x.name.replace('NIFTY ', '')}</td>
                       <td>{x.dir > 0 ? 'Long' : 'Short'} {x.lots}</td>
                       <td className={'mono ' + pnlClass(x.pts)}>{sgn(x.pts)}</td>
                       <td className={'mono ' + pnlClass(n)}>{inr(n)}</td>
                       <td className={'mono ' + pnlClass(np)}>{np == null ? '–' : sgn(np)}</td>
                       <td className={'mono ' + pnlClass(r)}>{r == null ? '–' : sgn(r) + 'R'}</td>
-                      <td className="small-text">{verdict(n, e?.rulesFollowed ?? null) || (e?.category ?? '')}</td>
+                      <td className="small-text">{e?.entryCl ? <b>{e.entryCl}{' '}</b> : null}{verdict(n, e?.rulesFollowed ?? null) || (e?.category ?? '')}</td>
                       <td>{e?.reviewedAt ? '✓' : ''}</td>
                     </tr>);
                 })}
@@ -126,7 +106,8 @@ export function JournalView({ src, store, worldKey, tickKey, chargesInPnl, onCha
         </section>
       </div>
 
-      {t ? <Review key={t.id} t={t} e={entries[t.id]} chargesInPnl={chargesInPnl} edit={p => edit(t.id, p)} saveMsg={saveMsg} /> :
+      {t ? <Review key={t.id} t={t} no={no(t)} e={journal.entries[t.id]} stop={stops[t.id]} chargesInPnl={chargesInPnl} edit={p => journal.edit(t.id, p)} saveMsg={journal.msg}
+        onOpenReplay={replay ? () => onOpenReplay(t) : undefined} /> :
         <aside className="card j-detail"><p className="note">Choose a trade to review it.</p></aside>}
     </div>
   );
@@ -173,14 +154,15 @@ function Tile({ label, value, sub, cls }: { label: string; value: string; sub?: 
   return <div className="tile"><span className="muted">{label}</span><b className={'mono ' + (cls ?? '')}>{value}</b>{sub && <small className={cls === 'down' ? 'down' : 'muted'}>{sub}</small>}</div>;
 }
 
-function Review({ t, e, chargesInPnl, edit, saveMsg }: { t: ClosedTrade; e: JournalEntryV1 | undefined; chargesInPnl: boolean; edit: (p: Partial<JournalEntryV1>) => void; saveMsg: string }) {
-  const v = e ?? JOURNAL_ENTRY.defaults();
-  const n = netOf(t, chargesInPnl), np = niftyPts(t), r = rMultiple(t, e);
+/** stop: the NIFTY stop planned when the trade was opened (points), used while no planned SL is typed. */
+function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: { t: ClosedTrade; no: number; e: JournalEntryV1 | undefined; stop?: number; chargesInPnl: boolean; edit: (p: Partial<JournalEntryV1>) => void; saveMsg: string; onOpenReplay?: () => void }) {
+  const v = e ?? JOURNAL_ENTRY.defaults(), slPts = v.plannedSlPts ?? stop ?? null;
+  const n = netOf(t, chargesInPnl), np = niftyPts(t), r = rMultiple(t, { ...v, plannedSlPts: slPts });
   const [sl, setSl] = useState(v.plannedSlPts == null ? '' : String(v.plannedSlPts));
   const vd = verdict(n, v.rulesFollowed);
   return (
-    <aside className="card j-detail" aria-label={`Review of trade ${t.id}`}>
-      <div className="head"><h2>Trade {t.id}: {t.name.replace('NIFTY ', '')}</h2><span className={'mono ' + pnlClass(n)}>{inr(n)}</span></div>
+    <aside className="card j-detail" aria-label={`Review of trade ${no}`}>
+      <div className="head"><h2>Trade {no}: {t.name.replace('NIFTY ', '')}</h2><span className={'mono ' + pnlClass(n)}>{inr(n)}</span></div>
       <dl className="kv j-facts">
         <dt>Side</dt><dd>{t.dir > 0 ? 'Long' : 'Short'} {lotsWord(t.lots)} ({t.qty} qty)</dd>
         <dt>Opened → closed (sim)</dt><dd className="mono">{t.openedAt} → {t.closedAt}</dd>
@@ -189,6 +171,7 @@ function Review({ t, e, chargesInPnl, edit, saveMsg }: { t: ClosedTrade; e: Jour
         <dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd>
         <dt>Exit</dt><dd>{t.exitWhy || '–'}</dd>
       </dl>
+      {onOpenReplay && <button className="btn small" onClick={onOpenReplay} title="The chart, the drawings and the patches of that replay, where it was left">Open this replay on the chart</button>}
 
       <h3>Plan and context</h3>
       {ANALYSIS_FIELDS.map(([k, label]) => (
@@ -197,10 +180,10 @@ function Review({ t, e, chargesInPnl, edit, saveMsg }: { t: ClosedTrade; e: Jour
       <div className="t-grid">
         <label className="j-field">Entry<select value={v.entryCl} onChange={ev => edit({ entryCl: ev.target.value as JournalEntryV1['entryCl'] })}>
           <option value="">–</option>{ENTRY_CL.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-        <label className="j-field">Planned SL (NIFTY points)<input inputMode="decimal" value={sl}
+        <label className="j-field">Planned SL (NIFTY points)<input inputMode="decimal" value={sl} placeholder={stop != null ? `${stop} (planned at entry)` : ''}
           onChange={ev => { const s = ev.target.value.replace(/[^0-9.]/g, ''); setSl(s); const x = Number(s); edit({ plannedSlPts: s && x > 0 ? x : null }); }} /></label>
       </div>
-      <p className="note tight">{r == null ? (np == null ? 'R needs the NIFTY levels, which older trades do not have.' : 'Add the planned SL to see the result in R.') : <>Result: <b className={pnlClass(r)}>{sgn(r)}R</b> ({sgn(np!)} NIFTY pts ÷ {v.plannedSlPts} SL)</>}</p>
+      <p className="note tight">{r == null ? (np == null ? 'R needs the NIFTY levels, which older trades do not have.' : 'Add the planned SL to see the result in R.') : <>Result: <b className={pnlClass(r)}>{sgn(r)}R</b> ({sgn(np!)} NIFTY pts ÷ {slPts} SL{v.plannedSlPts == null ? ', the stop planned at entry' : ''})</>}</p>
 
       <h3>After the trade</h3>
       {AFTER_FIELDS.map(([k, label]) => (

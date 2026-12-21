@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { TF } from '../chart/Chart';
 import { REPLAY_RATES } from '../core/data/ReplaySource';
 import type { ReplayCtl } from './useReplay';
+import { replayTradeId } from '../core/replayJournal';
+import { TradeMarks, type MarkBook } from './TradeMarks';
 import { TF_LIST, f2, inr } from './format';
 
 const iso = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -45,7 +47,7 @@ function GoTo({ r, label, primary }: { r: ReplayCtl; label: string; primary?: bo
 const I = (d: string) => <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={d} /></svg>;
 
 /** narrow: a phone; two rows, shorter words, and the live market only when it holds a position. */
-export function ReplayBar({ r, tf, live, narrow }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number }; narrow?: boolean }) {
+export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number }; narrow?: boolean; marks?: MarkBook }) {
   const s = r.src, tfName = TF_LIST.find(t => t.tf === tf)?.label ?? '';
   const done = (e: { currentTarget: HTMLElement }) => e.currentTarget.blur();     // the replay keys work again right after a choice
   if (r.state === 'pick') return (
@@ -77,7 +79,7 @@ export function ReplayBar({ r, tf, live, narrow }: { r: ReplayCtl; tf: TF; live:
       <GoTo r={r} label="Go to" />
       {r.ask
         ? <span className="rp-ask" role="alertdialog" aria-label="Start a new replay?">{r.ask.text} <button className="btn small primary" onClick={() => { const f = r.ask!.run; r.clearAsk(); f(); }}>{r.ask.yes}</button> <button className="btn small" onClick={r.clearAsk}>Stay</button></span>
-        : r.note && <span className={'rp-note' + (r.note.good ? ' good' : '')} role="status">{r.note.text}</span>}
+        : r.note && <span className={'rp-note' + (r.note.good ? ' good' : '')} role="status"><span>{r.note.text}</span>{marks && r.note.trade != null && <TradeMarks compact id={replayTradeId(r.created, r.note.trade)} book={marks} />}</span>}
       {(!narrow || live.open > 0) && <span className="rp-live muted" title="The live market goes on behind the replay">{narrow ? 'Live' : <>Live <b className="mono">{f2(live.spot)}</b></>}{live.open > 0 && <>{narrow ? ' ' : ` · ${live.open} open `}<b className={'mono ' + (live.pnl >= 0 ? 'up' : 'down')}>{inr(live.pnl)}</b></>}</span>}
       <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title="Back to the live market. This replay is saved.">{narrow ? 'Exit' : 'Exit replay'}</button>
     </div>

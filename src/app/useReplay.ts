@@ -13,6 +13,7 @@ import { SyncStore } from '../core/storage/SyncStore';
 import { loadDoc, saveDoc } from '../core/storage/docs';
 import { REPLAY, replayPrefix, type ReplayDoc } from '../core/storage/schemas';
 import { netOf } from '../core/journal';
+import { replayBook, type ReplayBook } from '../core/replayJournal';
 import { inr } from './format';
 
 interface Session { id: string; created: string; startG: number; src: ReplaySource; ds: DrawingSet }
@@ -23,11 +24,20 @@ export interface ReplayCtl {
   started: string;
   /** Changes with every step, trade and drawing: what shows the replay redraws on it. */
   key: number;
-  note: { text: string; good: boolean } | null;
+  /** trade: the closed trade it is about (its number in this replay), to mark its setup right there. */
+  note: { text: string; good: boolean; trade?: number } | null;
   /** A choice to confirm (an open position would be left unfinished). */
   ask: { text: string; yes: string; run: () => void } | null; clearAsk: () => void;
   /** The last replay of this market, to go on with. */
   saved: ReplayDoc | null;
+  /** The closed trades of every replay of this market, for the journal (0.28.0). */
+  book: ReplayBook;
+  /** When the open replay was made (real time): with a trade's number it gives the trade's number in the journal. */
+  created: string;
+  /** Opens a saved replay again, from the journal. */
+  openSaved: (id: string) => boolean;
+  /** Live sync: a replay changed on another device. */
+  applyRemote: (path: string, doc: ReplayDoc | null) => boolean;
   /** The days a replay can start on (YYYY-MM-DD). */
   range: { first: string; last: string };
   /** The active chart's timeframe, set by the chart panel. */
@@ -49,9 +59,13 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   const [key, bump] = useReducer((k: number) => k + 1, 0);
   const [note, setNote] = useState<ReplayCtl['note']>(null);
   const [ask, setAsk] = useState<ReplayCtl['ask']>(null);
-  const [saved, setSavedState] = useState<ReplayDoc | null>(null);
-  const savedRef = useRef<ReplayDoc | null>(null);
-  const setSaved = useCallback((d: ReplayDoc | null) => { savedRef.current = d; setSavedState(d); }, []);
+  const [all, setAllState] = useState<ReplayDoc[]>([]);
+  const allRef = useRef<ReplayDoc[]>([]);
+  const setAll = useCallback((l: ReplayDoc[]) => { allRef.current = l; setAllState(l); }, []);
+  const putDoc = useCallback((d: ReplayDoc) => setAll([...allRef.current.filter(x => x.id !== d.id), d]), [setAll]);
+  /** The one used last: "Resume" goes on with it. */
+  const saved = useMemo(() => all.reduce<ReplayDoc | null>((a, d) => (!a || d.updated > a.updated ? d : a), null), [all]);
+  const quiet = useRef(false);                                    // taking another device's state over: not a change to save
   const tf = useRef<TF>(5);
   const opt = useRef(o); opt.current = o;
   /** Only for finding minutes (which candle, which day); it never moves. */
@@ -65,9 +79,9 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     const st = s.src.save(), { store, wk } = opt.current;
     const doc: ReplayDoc = { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
       drawings: s.ds.list(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() };
-    setSaved(doc);
+    putDoc(doc);
     try { await saveDoc(store, REPLAY, replayPrefix(wk) + s.id, doc); } catch { /* the next change tries again */ }
-  }, [setSaved]);
+  }, [putDoc]);
   const soon = useCallback((ms: number) => {
     const at = Date.now() + ms; if (timer.current && due.current <= at) return;
     if (timer.current) clearTimeout(timer.current);
@@ -78,15 +92,15 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     document.addEventListener('visibilitychange', now); window.addEventListener('pagehide', now);
     return () => { document.removeEventListener('visibilitychange', now); window.removeEventListener('pagehide', now); };
   }, [write]);
-  useEffect(() => {                                              // the newest saved replay of this market
-    let live = true;
+  useEffect(() => {                                              // the saved replays of this market
+    let live = true; setAll([]);
     (async () => {
-      let best: ReplayDoc | null = null;
-      for (const p of await o.store.list(replayPrefix(o.wk))) { const d = (await loadDoc(o.store, REPLAY, p)).data; if (d.id && (!best || d.updated > best.updated)) best = d; }
-      if (live && best && !(savedRef.current && savedRef.current.updated > best.updated)) setSaved(best);
+      const list: ReplayDoc[] = [];
+      for (const p of await o.store.list(replayPrefix(o.wk))) { const d = (await loadDoc(o.store, REPLAY, p)).data; if (d.id) list.push(d); }
+      if (live) setAll([...list.filter(d => !allRef.current.some(x => x.id === d.id && x.updated >= d.updated)), ...allRef.current.filter(x => !list.some(d => d.id === x.id && d.updated > x.updated))]);
     })().catch(() => undefined);
     return () => { live = false; };
-  }, [o.store, o.wk, setSaved]);
+  }, [o.store, o.wk, setAll]);
 
   // ----- a session -----
   const open = useCallback((j: number, doc?: ReplayDoc) => {
@@ -94,8 +108,8 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     const id = doc ? doc.id : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     void (async () => {
       if (last) await write(last);
-      const old = savedRef.current;                              // an earlier try with no trade and no drawing is not worth keeping
-      if (!doc && old && old.id !== id && hasNothing(old)) await store.remove(replayPrefix(wk) + old.id).catch(() => undefined);
+      const old = allRef.current.filter(d => d.id !== id && hasNothing(d));      // earlier tries with no trade and no drawing are not worth keeping
+      if (!doc && old.length) { setAll(allRef.current.filter(d => !old.includes(d))); for (const d of old) await store.remove(replayPrefix(wk) + d.id).catch(() => undefined); }
     })();
     const rs = new ReplaySource(src, doc ? doc.capital : capital), ds = new DrawingSet();
     if (doc) { ds.load(doc.drawings, doc.folders); rs.load({ g: doc.g, lockG: doc.lockG, paper: doc.paper }); } else rs.rm.seek(j);
@@ -103,15 +117,15 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     rs.tf = () => tf.current as ReplayTf;
     rs.onExit = (t: ClosedTrade[]) => {
       const net = t.reduce((a, x) => a + netOf(x, opt.current.charges), 0);
-      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${t[0].closedAt.slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.` });
+      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${t[0].closedAt.slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.`, trade: t[0].id });
     };
     rs.onEnd = () => setNote({ good: false, text: 'This is the latest finished candle. Exit to go on with the live market.' });
-    rs.onPaper = () => { bump(); soon(1_200); };                 // an order or an exit while paused: the patches and the chart follow at once
-    ds.onChange = () => { bump(); soon(1_200); };
+    rs.onPaper = () => { bump(); if (!quiet.current) soon(1_200); };                 // an order or an exit while paused: the patches and the chart follow at once
+    ds.onChange = () => { bump(); if (!quiet.current) soon(1_200); };
     curRef.current = s; setCur(s); setPicking(false); setAsk(null); setNote(null);
     opt.current.onSwitch();
-    rs.subscribe(() => { bump(); soon(rs.playing ? 10_000 : 1_200); });
-  }, [soon, write]);
+    rs.subscribe(() => { bump(); if (!quiet.current) soon(rs.playing ? 10_000 : 1_200); });
+  }, [soon, write, setAll]);
   const go = useCallback((j: number) => {
     j = Math.max(probe.FIRST, Math.min(probe.last(), j)); setPicking(false); setNote(null); setAsk(null);
     const s = curRef.current; if (!s) { open(j); return; }
@@ -126,6 +140,29 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   useEffect(() => () => { const s = curRef.current; if (s) { s.src.pause(); void write(s); curRef.current = null; } }, [write]);
   useEffect(() => { const s = curRef.current; if (s && s.src.parent !== o.src) { s.src.pause(); curRef.current = null; setCur(null); setPicking(false); } }, [o.src]);
 
+  // ----- the journal, and other devices -----
+  const closedNow = cur ? cur.src.closedTrades().length : 0;
+  const book = useMemo(() => {
+    const s = curRef.current;                                    // the open replay as it is now, not as it was last saved
+    return replayBook(s ? [...all.filter(d => d.id !== s.id), { id: s.id, created: s.created, paper: s.src.save().paper, drawings: s.ds.list() }] : all);
+  }, [all, cur, closedNow]);
+  const openSaved = (id: string) => {
+    if (curRef.current?.id === id) { setPicking(false); return true; }
+    const d = allRef.current.find(x => x.id === id); if (!d) return false; open(0, d); return true;
+  };
+  const applyRemote = (path: string, d: ReplayDoc | null) => {
+    if (!path.startsWith(replayPrefix(o.wk))) return false;
+    const id = path.slice(replayPrefix(o.wk).length), s = curRef.current;
+    if (s?.id === id) {                                          // the same replay went on elsewhere: this screen takes it over, unless it is moving itself
+      if (!d || s.src.playing || timer.current) return true;
+      quiet.current = true;
+      try { s.src.load({ g: d.g, lockG: d.lockG, paper: d.paper }); s.ds.load(d.drawings, d.folders); bump(); } finally { quiet.current = false; }
+      setNote({ good: true, text: 'Moved on from another device.' });
+    }
+    if (d) putDoc({ ...REPLAY.defaults(), ...d }); else setAll(allRef.current.filter(x => x.id !== id));
+    return true;
+  };
+
   const candle = (j: number) => probe.candleEnd(tf.current as ReplayTf, Math.max(probe.FIRST, j));
   const close = () => {
     const s = curRef.current; if (s) { s.src.pause(); void write(s); }
@@ -137,6 +174,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     state: cur ? (picking ? 'pick' : 'on') : picking ? 'pick' : 'off',
     src: cur?.src ?? null, ds: cur?.ds ?? null, id: cur?.id ?? '', key,
     started: cur ? (() => { const j = mk.idxOfG(cur.startG), d = dayOf(j); return `${mk.dlabel(mk.M[j].d)} '${String(d.getFullYear()).slice(2)} · ${mk.hhmm(mk.M[j].m + 1)}`; })() : '', note, ask, clearAsk: () => setAsk(null), saved, range, tf,
+    book, created: cur?.created ?? '', openSaved, applyRemote,
     toggle: () => { if (cur) close(); else { setNote(null); setPicking(p => !p); } },
     close, cancelPick: () => { setPicking(false); setNote(null); },
     startAt: g => {

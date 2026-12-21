@@ -7,6 +7,7 @@ import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { FollowState, RunState, SimClock, type Following } from './SimClock';
 import { ReplayBar } from './ReplayBar';
 import type { ReplayCtl } from './useReplay';
+import type { MarkBook } from './TradeMarks';
 import { cloneDrawings, parseInterval, pasteShift } from '../chart/clipboard';
 
 /** Copied drawings (Ctrl+C), for Ctrl+V on either chart; kept while the terminal is open. */
@@ -36,6 +37,8 @@ interface Props {
   onContext: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
   /** Bar Replay (0.27.0): its controls, and the live market behind it. feed, src and ds are the replay's while it is on. */
   replay: ReplayCtl; behind: { spot: number; open: number; pnl: number };
+  /** Quick marks when the replay stops at a target or a stop (0.28.0). */
+  marks?: MarkBook;
   chartRef: React.MutableRefObject<Chart | null>;
   cardRef: React.MutableRefObject<HTMLElement | null>;
   fullscreen: boolean; onFullscreen: () => void;
@@ -423,7 +426,7 @@ export function ChartPanel(p: Props) {
           </div>
         )}
       </div>
-      {p.replay.state !== 'off' && <ReplayBar r={p.replay} tf={viewOf(act).tf} live={p.behind} narrow={narrow} />}
+      {p.replay.state !== 'off' && <ReplayBar r={p.replay} tf={viewOf(act).tf} live={p.behind} narrow={narrow} marks={p.marks} />}
     </section>
   );
 }
