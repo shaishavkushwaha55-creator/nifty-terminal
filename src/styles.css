@@ -677,3 +677,10 @@ tr.atm { background: var(--iris-soft); }
 .mode-head b { font-size: 14px; }
 .mode-steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; line-height: 1.5; }
 .mode-steps a, .mode-card a { color: var(--iris); }
+
+/* Typing (0.26.3): Save buttons say whether something typed is still unsaved */
+.save-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.save-note { font-size: 12.5px; font-weight: 700; color: var(--real); }
+.save-note.ok { color: var(--profit); }
+.field.narrow:has(input[type='date']) { max-width: 150px; }     /* the year was cut off */
+.up-case { text-transform: uppercase; } .up-case::placeholder { text-transform: none; }

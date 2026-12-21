@@ -1,6 +1,7 @@
 // Settings › Account (website version): signed-in devices, sign out, change password.
 import { useEffect, useState } from 'react';
 import type { Account } from './App';
+import { SaveNote } from './inputs';
 
 interface Device { session: string; label: string; created: number; seen: number; current: boolean }
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' });
@@ -29,10 +30,11 @@ export function AccountTab({ account }: { account: Account }) {
     {v3 && (<>
       <h3>Display name</h3>
       <p className="note tight">Other players see this name (Multiplayer leaderboard). 2 to 24 characters, unique.</p>
-      <div className="row-gap tight">
+      <form className="row-gap tight" onSubmit={e => { e.preventDefault(); if (nameOk) void act('profile', { name: nameN }, 'Name saved.', () => account.setProfile({ ...prof, name: nameN })); }}>
         <label className="field"><span className="sr">Display name</span><input value={name} maxLength={24} onChange={e => setName(e.target.value)} aria-label="Display name" /></label>
-        <button className="btn primary" disabled={!nameOk} onClick={() => void act('profile', { name: nameN }, 'Name saved.', () => account.setProfile({ ...prof, name: nameN }))}>Save name</button>
-      </div>
+        <button className="btn primary" type="submit" disabled={!nameOk}>Save name</button>
+        <SaveNote changed={nameN !== prof.name} ok={nameOk} saved={msg === 'Name saved.'} />
+      </form>
     </>)}
     <div className="row-gap">
       <button className="btn" onClick={() => void act('logout', {}, 'Signed out.', () => account.signOut('You signed out of this device.'))}>Sign out of this device</button>
@@ -52,10 +54,12 @@ export function AccountTab({ account }: { account: Account }) {
 
     <h3>Change password</h3>
     {prof.mustChange && <p className="note warn-note">The organizer reset your password. Type the temporary password as the current one and choose your own.</p>}
+    <form onSubmit={e => { e.preventDefault(); if (pwOk) void act('password', { old: oldPw, password: pw }, 'Password changed. Other devices must sign in again.', () => { setOldPw(''); setPw(''); setPw2(''); if (prof.mustChange) account.setProfile({ ...prof, mustChange: false }); void load(); }); }}>
     <label className="field">Current password<input type="password" value={oldPw} onChange={e => setOldPw(e.target.value)} autoComplete="current-password" /></label>
     <label className="field">New password (8 characters or more)<input type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="new-password" /></label>
     <label className="field">Type the new password again<input type="password" value={pw2} onChange={e => setPw2(e.target.value)} autoComplete="new-password" aria-invalid={pw2.length > 0 && pw !== pw2} /></label>
-    <button className="btn primary" disabled={!pwOk} onClick={() => void act('password', { old: oldPw, password: pw }, 'Password changed. Other devices must sign in again.', () => { setOldPw(''); setPw(''); setPw2(''); if (prof.mustChange) account.setProfile({ ...prof, mustChange: false }); void load(); })}>Change password</button>
+    <button className="btn primary" type="submit" disabled={!pwOk}>Change password</button>
+    </form>
     <p className="note">{organizer
       ? <>Forgot it? In your Google Apps Script editor run <b>setup</b>, then use the new setup code on the sign-in page (Owner: first-time setup or forgotten password).</>
       : <>Forgot it? Ask the organizer: they can give you a temporary password.</>}</p>

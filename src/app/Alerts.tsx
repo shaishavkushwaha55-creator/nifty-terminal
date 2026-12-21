@@ -1,4 +1,5 @@
 // Alert pop-ups on the screen and the alert log behind the bell in the top bar (0.15.0).
+import { SaveNote } from './inputs';
 import { useEffect, useRef, useState } from 'react';
 import { ALERT_KINDS, type AlertEvent, type AlertPrefs, type AlertTone } from '../core/alerts';
 import { askDesktopPermission, desktopPermission, playTone } from './sound';
@@ -90,10 +91,11 @@ export function AlertsTab({ prefs, onChange }: { prefs: AlertPrefs; onChange: (p
         </label>
       ))}
     </div>
-    <div className="row-fields">
+    <form className="row-fields" onSubmit={e => { e.preventDefault(); if (pctOk && pctN !== prefs.nearTpPct) set({ nearTpPct: pctN }); }}>
       <label className="field">Near TP at (% of the way from entry to TP)<input inputMode="numeric" value={pct} onChange={e => setPct(e.target.value.replace(/\D/g, ''))} aria-invalid={!pctOk} /></label>
-      <button className="btn" disabled={!pctOk || pctN === prefs.nearTpPct} onClick={() => set({ nearTpPct: pctN })}>Save %</button>
-    </div>
+      <button className="btn" type="submit" disabled={!pctOk || pctN === prefs.nearTpPct}>Save %</button>
+      <SaveNote changed={pctN !== prefs.nearTpPct} ok={pctOk} saved={false} />
+    </form>
     <h3>Sound</h3>
     <label className="check"><input type="checkbox" checked={prefs.sound} onChange={e => set({ sound: e.target.checked })} /> Play a sound (TP rises, SL falls twice, others ping)</label>
     <label className="field">Volume<input type="range" min={0} max={100} step={5} value={Math.round(prefs.volume * 100)} disabled={!prefs.sound} onChange={e => set({ volume: Number(e.target.value) / 100 })} aria-label="Alert volume" /></label>

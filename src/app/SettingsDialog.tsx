@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ChartColors, SettingsV2, ThemeName } from '../core/storage/schemas';
 import { THEME_NAMES, palette } from '../chart/themes';
 import { APP_VERSION } from '../core/storage/docs';
@@ -10,6 +10,7 @@ import { AlertsTab } from './Alerts';
 import { alertPrefsOf } from '../core/alerts';
 import { limitsOf } from '../core/calc/guard';
 import type { Account } from './App';
+import { SaveNote, useDialog } from './inputs';
 
 type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'diagnostics';
 
@@ -39,8 +40,16 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
   const riskOk = Number.isFinite(mn) && Number.isFinite(mx) && mn >= 0 && mx >= 1000 && mn <= mx && rrN > 0 && rrN <= 10;
   const riskSame = mn === settings.risk.minLoss && mx === settings.risk.maxLoss && rrN === settings.risk.rr;
   const breakOk = breakSec !== '' && Number(breakSec) >= 0 && Number(breakSec) <= 600;
-  const dlg = useRef<HTMLDivElement>(null);
-  useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
+  const dlg = useDialog(onClose);
+  // 0.26.3: Enter saves like the button; next to it: "Not saved yet" while something typed is not saved, then "Saved"
+  const [savedKey, setSavedKey] = useState(''), savedT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (savedT.current) clearTimeout(savedT.current); }, []);
+  const saver = (key: string, can: boolean, save: () => void) => (e: FormEvent) => {
+    e.preventDefault(); if (!can) return; save(); setSavedKey(key);
+    if (savedT.current) clearTimeout(savedT.current); savedT.current = setTimeout(() => setSavedKey(''), 3000);
+  };
+  const saveRow = (key: string, label: ReactNode, ok: boolean, same: boolean, primary = true) => (
+    <div className="save-row"><button className={'btn' + (primary ? ' primary' : '')} type="submit" disabled={!ok || same}>{label}</button><SaveNote changed={!same} ok={ok} saved={savedKey === key} /></div>);
 
   const cap = Number(capital.replace(/[,₹\s]/g, ''));
   const capOk = Number.isFinite(cap) && cap >= 10000 && cap <= 100000000;
@@ -61,13 +70,16 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
           <div className="tab-body">
             {tab === 'general' && (<>
               <h3>Paper trading capital</h3>
-              <label className="field">Starting balance (₹)
-                <input inputMode="numeric" value={capital} onChange={e => setCapital(e.target.value)} aria-invalid={!capOk} />
-              </label>
-              {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
-              <button className="btn primary" disabled={!capOk || cap === settings.paper.capital} onClick={() => onChange({ ...settings, paper: { capital: cap } })}>Save capital</button>
+              <form onSubmit={saver('cap', capOk && cap !== settings.paper.capital, () => onChange({ ...settings, paper: { capital: cap } }))}>
+                <label className="field">Starting balance (₹)
+                  <input inputMode="numeric" value={capital} onChange={e => setCapital(e.target.value)} aria-invalid={!capOk} />
+                </label>
+                {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
+                {saveRow('cap', 'Save capital', capOk, cap === settings.paper.capital)}
+              </form>
               <p className="note">Current: {inr(settings.paper.capital)}. This is simulated money for paper trading in the SIM market only.</p>
               <h3>Risk and RR (Long/Short patch)</h3>
+              <form onSubmit={saver('risk', riskOk && !riskSame, () => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } }))}>
               <div className="row-gap">
                 <label className="field">Minimum loss at SL (₹)<input inputMode="numeric" value={minLoss} onChange={e => setMinLoss(e.target.value)} aria-invalid={!riskOk} /></label>
                 <label className="field">Maximum loss at SL (₹)<input inputMode="numeric" value={maxLoss} onChange={e => setMaxLoss(e.target.value)} aria-invalid={!riskOk} /></label>
@@ -75,10 +87,12 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               </div>
               {!riskOk && <p className="err">The minimum must not be above the maximum (at least ₹1,000), and RR must be between 0.1 and 10.</p>}
               <label className="check"><input type="checkbox" checked={settings.risk.chargesInPnl} onChange={e => onChange({ ...settings, risk: { ...settings.risk, chargesInPnl: e.target.checked } })} /> Charges in P&amp;L (no effect on lots)</label>
-              <button className="btn primary" disabled={!riskOk || riskSame} onClick={() => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } })}>Save risk</button>
+              {saveRow('risk', 'Save risk', riskOk, riskSame)}
+              </form>
               <p className="note">Lots on a patch = the smaller of: the most lots whose loss at SL (by the patch end, without charges) stays within the maximum, and the most lots your paper balance can buy. Below the minimum shows a yellow warning. A patch whose ₹ RR (TP ₹ ÷ SL ₹, after theta) is below your RR gets ⚠.</p>
               <h3>Daily limits</h3>
               <p className="note tight">Your own numbers for one trading day. Empty or 0 = off. Checked before every new order (never before an exit), in Sim and in Multiplayer.</p>
+              <form onSubmit={saver('day', dayOk && !daySame, () => onChange({ ...settings, risk: { ...settings.risk, day: { maxLoss: dl, maxTrades: dt, rule: dayRule } } }))}>
               <div className="row-gap">
                 <label className="field">Max loss per day (₹)<input inputMode="numeric" value={dayLoss} placeholder="off" onChange={e => setDayLoss(e.target.value)} aria-invalid={!dayOk} /></label>
                 <label className="field">Max trades per day<input inputMode="numeric" value={dayTrades} placeholder="off" onChange={e => setDayTrades(e.target.value.replace(/\D/g, ''))} aria-invalid={!dayOk} /></label>
@@ -89,7 +103,8 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
                   </select></label>
               </div>
               {!dayOk && <p className="err">Loss: a whole amount in ₹ (0 or more). Trades: 0 to 100.</p>}
-              <button className="btn primary" disabled={!dayOk || daySame} onClick={() => onChange({ ...settings, risk: { ...settings.risk, day: { maxLoss: dl, maxTrades: dt, rule: dayRule } } })}>Save daily limits</button>
+              {saveRow('day', 'Save daily limits', dayOk, daySame)}
+              </form>
               <p className="note">Today's loss counts trades closed today (after charges when "Charges in P&amp;L" is on) and every open position's P&amp;L now. Trades = positions opened today. The day is the market's own trading day.</p>
               <h3>Language</h3>
               <p className="note">The terminal interface is in English.</p>
@@ -118,11 +133,13 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
             {tab === 'simulation' && (<>
               <h3>Market hours</h3>
               <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
-              <label className="field">Pause between sessions (seconds)
-                <input inputMode="numeric" value={breakSec} onChange={e => setBreakSec(e.target.value.replace(/\D/g, ''))} aria-invalid={!breakOk} />
-              </label>
-              {!breakOk && <p className="err">Enter 0 to 600 seconds.</p>}
-              <button className="btn" disabled={!breakOk || Number(breakSec) === settings.sim.breakSec} onClick={() => onChange({ ...settings, sim: { breakSec: Number(breakSec) } })}>Save pause</button>
+              <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { breakSec: Number(breakSec) } }))}>
+                <label className="field">Pause between sessions (seconds)
+                  <input inputMode="numeric" value={breakSec} onChange={e => setBreakSec(e.target.value.replace(/\D/g, ''))} aria-invalid={!breakOk} />
+                </label>
+                {!breakOk && <p className="err">Enter 0 to 600 seconds.</p>}
+                {saveRow('break', 'Save pause', breakOk, Number(breakSec) === settings.sim.breakSec, false)}
+              </form>
               <p className="note">After 15:30 the market shows as closed for this long, then the next session opens at 09:15. Use 0 to open the next session straight away.</p>
               <h3>Current simulated market</h3>
               <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>

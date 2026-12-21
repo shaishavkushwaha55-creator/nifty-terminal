@@ -2,7 +2,8 @@
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
 import { BellIcon } from './Alerts';
 import { PremiumCurve } from './PremiumCurve';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { NumBox } from './inputs';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
 
@@ -35,6 +36,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
     title={muted ? 'Alerts are off for this patch. Click to turn them on.' : 'Alerts on: entry, Gann 0.5, halfway to SL, TP, SL, time up (Settings → Alerts). Click to turn them off for this patch.'}
     onClick={() => setData({ alerts: muted ? undefined : false })}>{BellIcon(muted)}</button>;
   const box = useRef<HTMLElement>(null);
+  const [customOn, setCustomOn] = useState(false), rrBox = useRef<HTMLInputElement>(null);   // the Custom RR box is open, even while it says 2 or 3
   // drag the inner edge to resize; the width is saved
   const startResize = (e: React.PointerEvent) => {
     const el = box.current; if (!el) return; e.preventDefault();
@@ -66,7 +68,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
       </div>
     </section>
   );
-  const custom = !RR_CHOICES.includes(risk.rr);
+  const custom = customOn || !RR_CHOICES.includes(risk.rr);
   return (
     <section ref={box} className={'patch-panel ' + side} style={style} role="dialog" aria-label={`Patch ${data.pid}`}>
       <div className={'pp-resize ' + side} onPointerDown={startResize} title="Drag to resize" aria-hidden="true" />
@@ -207,9 +209,9 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
             <div className="pp-row"><b>My risk</b><span className="muted pp-right">{rupees(risk.minLoss)}–{L(risk.maxLoss)} · change in Settings</span></div>
             <div className="pp-row small">
               <span className="muted">RR</span>
-              <span className="seg small">{RR_CHOICES.map(v => <button key={v} className={risk.rr === v ? 'on' : ''} aria-pressed={risk.rr === v} onClick={() => onRisk({ rr: v })}>1:{v}</button>)}
-                <button className={custom ? 'on' : ''} aria-pressed={custom} onClick={() => onRisk({ rr: custom ? 2 : 1.5 })}>Custom</button></span>
-              {custom && <input className="pp-rr" type="number" min={0.5} max={10} step={0.1} value={risk.rr} aria-label="Custom RR" onChange={e => { const v = Number(e.target.value); if (v > 0) onRisk({ rr: v }); }} />}
+              <span className="seg small">{RR_CHOICES.map(v => <button key={v} className={!custom && risk.rr === v ? 'on' : ''} aria-pressed={!custom && risk.rr === v} onClick={() => { setCustomOn(false); onRisk({ rr: v }); }}>1:{v}</button>)}
+                <button className={custom ? 'on' : ''} aria-pressed={custom} onClick={() => { setCustomOn(true); rrBox.current?.focus(); }}>Custom</button></span>
+              {custom && <NumBox ref={rrBox} className="pp-rr" when="done" min={0.5} max={10} step={0.1} value={risk.rr} aria-label="Custom RR" title="Type your RR, then Enter" onValue={rr => onRisk({ rr })} autoFocus={customOn} onFocus={e => e.target.select()} />}
             </div>
             <label className="pp-row small check"><input type="checkbox" checked={risk.charges} onChange={e => onRisk({ charges: e.target.checked })} /> Charges in P&amp;L (no effect on lots)</label>
           </div>

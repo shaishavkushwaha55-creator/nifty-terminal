@@ -2,9 +2,13 @@
 // selection bar. Tabs: Style, Text, Coordinates, Visibility. Changes show at once; Cancel puts everything back (one
 // undo step), OK keeps them (also one undo step). "Save as default" makes this look the start of every new drawing of
 // the same tool; "Use default" gives this drawing that look.
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { hasTextPos, isLocked, lineOf, textPosOf, toolLabel, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
 import { TF_LIST } from './format';
+import { NumBox, useDialog } from './inputs';
+
+/** Enter in a coordinate box applies it, like leaving the box. */
+const enterDone = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') e.currentTarget.blur(); };
 
 export type SettingsTab = 'style' | 'text' | 'coords' | 'visibility';
 const DAY = 375;
@@ -30,11 +34,15 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
   const dayIdx = useMemo(() => { const m = new Map<string, number>(); days.forEach((x, i) => m.set(dateKey(x), i)); return m; }, [days]);
   const [coordErr, setCoordErr] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [empty, setEmpty] = useState(false);                      // the text box of a Text drawing was emptied: the chart keeps the last text
+  const cancelRef = useRef<() => void>(onClose);
+  const dlg = useDialog(() => cancelRef.current());               // Esc works at once, not only after a click in the window (0.26.3)
   if (!d) return null;
   const locked = isLocked(d, ds.folders), s = d.style, k = d.kind;
   const apply = (patch: Partial<Drawing>) => { if (locked) return; ds.update(id, patch, !changed.current); changed.current = true; setSaved(null); };
   const setStyle = (p: Partial<DrawStyle>) => apply({ style: { ...s, ...p, ...(p.line ? { dash: p.line !== 'solid' } : {}) } });
   const cancel = () => { if (changed.current) ds.undo(); onClose(); };
+  cancelRef.current = cancel;
   const lookOf = (): ToolDefault => ({ style: { ...s }, ...(k === 'trend' ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(k === 'rect' || k === 'fib' ? { extend: !!d.extend } : {}),
     ...(hasTextPos(k) && d.textH ? { textH: d.textH } : {}), ...(hasTextPos(k) && d.textV ? { textV: d.textV } : {}) });
   const tabs: [SettingsTab, string][] = [['style', 'Style'], ['text', 'Text'], ['coords', 'Coordinates'], ['visibility', 'Visibility']];
@@ -52,7 +60,7 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
 
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) cancel(); }}>
-      <div className="dialog ds-dialog" role="dialog" aria-modal="true" aria-label={`${toolLabel(k)} settings`} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
+      <div className="dialog ds-dialog" role="dialog" aria-modal="true" aria-label={`${toolLabel(k)} settings`} tabIndex={-1} ref={dlg}>
         <div className="dialog-head"><h2>{toolLabel(k)}{d.name ? ` · ${d.name}` : ''}</h2><button className="icon-btn" aria-label="Close" onClick={cancel}>×</button></div>
         <div className="ds-tabs seg" role="tablist" aria-label="Settings">
           {tabs.map(([t, l]) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{l}</button>)}
@@ -84,9 +92,10 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
             </fieldset>}
           </>)}
           {tab === 'text' && <fieldset className="ds-set"><legend>{k === 'text' ? 'Text' : 'Label on the drawing'}</legend>
-            <textarea rows={3} value={d.text ?? ''} disabled={locked} placeholder={k === 'text' ? 'Text' : 'Label (optional)'} aria-label="Text" onChange={e => apply({ text: e.target.value || (k === 'text' ? 'Text' : undefined) })} />
+            <textarea rows={3} value={empty ? '' : d.text ?? ''} disabled={locked} placeholder={k === 'text' ? 'Text' : 'Label (optional)'} aria-label="Text" autoFocus
+              onChange={e => { const t = e.target.value, none = k === 'text' && !t.trim(); setEmpty(none); if (!none) apply({ text: t || undefined }); }} onBlur={() => setEmpty(false)} />
             <div className="ds-row">
-              <label>Size <input type="number" min={8} max={40} value={s.textSize ?? (k === 'text' ? 12 + s.width : 12)} disabled={locked} onChange={e => { const v = Number(e.target.value); if (v >= 8 && v <= 40) setStyle({ textSize: v }); }} /></label>
+              <label>Size <NumBox min={8} max={40} value={s.textSize ?? (k === 'text' ? 12 + s.width : 12)} disabled={locked} onValue={v => setStyle({ textSize: v })} /></label>
               <label className="check"><input type="checkbox" checked={s.bold !== false} disabled={locked} onChange={e => setStyle({ bold: e.target.checked ? undefined : false })} /> Bold</label>
               <label className="check"><input type="checkbox" checked={!!s.italic} disabled={locked} onChange={e => setStyle({ italic: e.target.checked })} /> Italic</label>
               <label>Colour <input type="color" value={s.textColor ?? s.color} disabled={locked} onChange={e => setStyle({ textColor: e.target.value })} /></label>
@@ -108,9 +117,9 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
               const day = Math.floor(a.g / DAY), min = ((a.g % DAY) + DAY) % DAY, date = days[day] ? dateKey(days[day]) : '';
               return (
                 <div className="ds-point" key={i}><b>{pointNames(k)[i]}</b>
-                  {k !== 'vline' && <label>Price <input type="number" step="0.05" defaultValue={a.p} key={'p' + a.p} disabled={locked} onBlur={e => { if (Number(e.target.value) !== a.p) setPoint(i, 'p', e.target.value); }} /></label>}
-                  {k !== 'hline' && <label>Date <input type="date" defaultValue={date} key={'d' + date} disabled={locked} onBlur={e => { if (e.target.value && e.target.value !== date) setPoint(i, 'date', e.target.value); }} /></label>}
-                  {k !== 'hline' && <label>Time <input type="time" step={60} min="09:15" max="15:29" defaultValue={hhmm(min)} key={'t' + min} disabled={locked} onBlur={e => { if (e.target.value && e.target.value !== hhmm(min)) setPoint(i, 'time', e.target.value); }} /></label>}
+                  {k !== 'vline' && <label>Price <input type="number" step="0.05" defaultValue={a.p} key={'p' + a.p} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (Number(e.target.value) !== a.p) setPoint(i, 'p', e.target.value); }} /></label>}
+                  {k !== 'hline' && <label>Date <input type="date" defaultValue={date} min={days.length ? dateKey(days[0]) : undefined} max={days.length ? dateKey(days[days.length - 1]) : undefined} key={'d' + date} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== date) setPoint(i, 'date', e.target.value); }} /></label>}
+                  {k !== 'hline' && <label>Time <input type="time" step={60} min="09:15" max="15:29" defaultValue={hhmm(min)} key={'t' + min} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== hhmm(min)) setPoint(i, 'time', e.target.value); }} /></label>}
                 </div>
               );
             })}

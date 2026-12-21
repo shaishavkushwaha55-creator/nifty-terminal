@@ -1,10 +1,11 @@
 // Master Control (0.20.0): the organizer's own screen. Players, the activity log and invite codes.
 // Only the owner's device pass can use these requests; the gatekeeper refuses everyone else (and the button is not shown).
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Account } from './App';
 import type { MpPublic } from '../core/mp/MultiFeed';
 import type { MpClock } from '../core/mp/tape';
 import { inr } from './format';
+import { useDialog } from './inputs';
 
 interface User { uid: string; id: string; name: string; role: 'admin' | 'player'; created: number; disabled: boolean; devices: number; lastSeen: number; mustChange: boolean }
 interface Act { t: number; uid: string; id: string; name: string; event: string; detail: string; session: string }
@@ -29,7 +30,7 @@ export function MasterControl({ account, onClose, start = 'players' }: { account
   const [uses, setUses] = useState('1'), [days, setDays] = useState('7'), [note, setNote] = useState('');
   const [mp, setMp] = useState<{ mp: MpPublic | null; clock: MpClock | null; made: number; standings?: { uid: string; name: string; equity: number; trades: number }[] } | null>(null);
   const [mpName, setMpName] = useState(''), [mpStart, setMpStart] = useState(''), [mpPrice, setMpPrice] = useState('24000');
-  const dlg = useRef<HTMLDivElement>(null);
+  const dlg = useDialog(onClose);
   const gate = account.gate;
 
   const fail = (e: unknown) => setMsg((e as Error).message || String(e));
@@ -47,7 +48,6 @@ export function MasterControl({ account, onClose, start = 'players' }: { account
   };
   useEffect(() => { void loadUsers(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tab === 'activity') void loadActs(); if (tab === 'invites' && !invites) void loadInvites(); if (tab === 'multi') void loadMp(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
 
   const act = async (op: string, body: Record<string, unknown>, done: string) => {
     setMsg(null);
@@ -136,16 +136,16 @@ export function MasterControl({ account, onClose, start = 'players' }: { account
 
             {tab === 'invites' && (<>
               <h3>New invite code</h3>
-              <div className="row-gap tight mc-new">
+              <form className="row-gap tight mc-new" onSubmit={async e => {
+                  e.preventDefault(); setMsg(null); setMade(null);
+                  try { const r = await gate.call<{ invite: Invite }>('adminInviteCreate', { max: Number(uses) || 1, days: Number(days) || 7, note }); setMade(r.invite); setNote(''); await loadInvites(); }
+                  catch (x) { fail(x); }
+                }}>
                 <label className="field">Who is it for (note)<input value={note} maxLength={40} onChange={e => setNote(e.target.value)} placeholder="e.g. Rahul" /></label>
                 <label className="field narrow">Uses<input inputMode="numeric" value={uses} onChange={e => setUses(e.target.value.replace(/\D/g, '').slice(0, 2))} /></label>
                 <label className="field narrow">Valid for (days)<input inputMode="numeric" value={days} onChange={e => setDays(e.target.value.replace(/\D/g, '').slice(0, 2))} /></label>
-                <button className="btn primary" onClick={async () => {
-                  setMsg(null); setMade(null);
-                  try { const r = await gate.call<{ invite: Invite }>('adminInviteCreate', { max: Number(uses) || 1, days: Number(days) || 7, note }); setMade(r.invite); setNote(''); await loadInvites(); }
-                  catch (e) { fail(e); }
-                }}>Create code</button>
-              </div>
+                <button className="btn primary" type="submit">Create code</button>
+              </form>
               {made && (
                 <div className="mc-temp" role="status">
                   <span>Invite code <code className="mono big">{made.code}</code> · {made.max} use{made.max === 1 ? '' : 's'} · until {dayOf(made.until)}</span>
@@ -199,14 +199,12 @@ export function MasterControl({ account, onClose, start = 'players' }: { account
               </>)}
               {mp?.mp?.on && <div className="row-gap"><button className="btn danger" onClick={() => setAsk({ text: 'Stop the Multiplayer market? Players can no longer open it. A new one can be started later.', yes: 'Yes, stop', run: async () => { try { await gate.call('adminMpStop'); setMsg('Stopped.'); await loadMp(); } catch (e) { fail(e); } } })}>Stop</button></div>}
               <h3>{mp?.mp?.on ? 'Start a new one instead' : 'Start'}</h3>
-              <div className="row-gap tight mc-new">
+              <form className="row-gap tight mc-new" onSubmit={e => { e.preventDefault(); if (mp?.mp?.on) setAsk({ text: 'Replace the running market? Its days stay in the spreadsheet, but players move to the new market.', yes: 'Yes, start the new one', run: () => startMp(true) }); else void startMp(false); }}>
                 <label className="field">Name<input value={mpName} maxLength={40} onChange={e => setMpName(e.target.value)} placeholder="e.g. December Cup" /></label>
-                <label className="field narrow">First day<input type="date" value={mpStart} onChange={e => setMpStart(e.target.value)} /></label>
+                <label className="field narrow">First day<input type="date" value={mpStart} min={new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)} max="2099-12-31" onChange={e => setMpStart(e.target.value)} /></label>
                 <label className="field narrow">Start price<input inputMode="numeric" value={mpPrice} onChange={e => setMpPrice(e.target.value)} /></label>
-                <button className="btn primary" onClick={() => mp?.mp?.on
-                  ? setAsk({ text: 'Replace the running market? Its days stay in the spreadsheet, but players move to the new market.', yes: 'Yes, start the new one', run: () => startMp(true) })
-                  : void startMp(false)}>Start</button>
-              </div>
+                <button className="btn primary" type="submit">Start</button>
+              </form>
               <p className="note">Real Indian clock: Mon–Fri 09:15–15:30 IST, closed on NSE holidays, at real speed. Every player gets {inr(500000)} and the same market; the gatekeeper makes each day from a secret number and sends only what has already happened, so nobody (you included) sees a price before it comes. If the first day is today, the market opens at 09:15 (or at once, when it is already later).</p>
             </>)}
             <p className="note" role="status" aria-live="polite">{msg}</p>

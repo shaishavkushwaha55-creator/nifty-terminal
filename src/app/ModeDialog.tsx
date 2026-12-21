@@ -1,7 +1,8 @@
 // Markets window (0.26.1): REAL, SIM and MULTIPLAYER are always listed with their status and, when one is not on yet, what
 // to do. Before, the MULTI switch was hidden until a competition ran, so nobody could tell that the mode exists.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { gatewayLink } from '../core/storage/Gateway';
+import { useDialog } from './inputs';
 
 export type MultiStatus =
   | { k: 'on'; name: string }                                // a competition is running
@@ -22,10 +23,9 @@ const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of down
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
 export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
-  const dlg = useRef<HTMLDivElement>(null);
+  const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
-  useEffect(() => { dlg.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
   const old = multi.k === 'old';
   useEffect(() => {
     if (!old) return;

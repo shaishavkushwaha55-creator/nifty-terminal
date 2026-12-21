@@ -56,7 +56,7 @@ export function Login({ link, message, label, onDone }: Props) {
     try {
       const g = new Gateway(url.trim());
       const body = stage === 'setup' ? { code: code.trim(), id, password: pw, label }
-        : stage === 'signup' ? { invite: invite.trim(), id: id.trim(), name: name.replace(/\s+/g, ' ').trim(), password: pw, label }
+        : stage === 'signup' ? { invite: invite.trim().toUpperCase(), id: id.trim(), name: name.replace(/\s+/g, ' ').trim(), password: pw, label }
         : { id: id.trim(), password: pw, label };
       const r = await g.call<{ token: string; session: string }>(stage, body);
       setPw(''); setPw2('');
@@ -105,13 +105,13 @@ export function Login({ link, message, label, onDone }: Props) {
 
         {stage === 'signup' && (<>
           <label className="field">Invite code
-            <input ref={first} value={invite} onChange={e => { setInvite(e.target.value.toUpperCase().slice(0, 12)); setErr(null); }} placeholder="ABCD-EFGH" autoComplete="off" spellCheck={false} />
+            <input ref={first} className="up-case" value={invite} maxLength={12} onChange={e => { setInvite(e.target.value); setErr(null); }} placeholder="ABCD-EFGH" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
           </label>
           <label className="field">Choose a user ID (for signing in)
             <input value={id} onChange={e => setId(e.target.value)} autoComplete="username" spellCheck={false} />
           </label>
           <label className="field">Display name (other players see it)
-            <input value={name} onChange={e => setName(e.target.value.slice(0, 24))} autoComplete="nickname" />
+            <input value={name} maxLength={24} onChange={e => setName(e.target.value)} autoComplete="nickname" />
           </label>
           <label className="field">Choose a password (8 characters or more)
             <input type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="new-password" />

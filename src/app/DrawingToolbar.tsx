@@ -1,5 +1,6 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useDialog } from './inputs';
 import { type MagnetMode, COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
@@ -260,6 +261,7 @@ function MultiBar({ ds, ids, onStyle, onDelete, onClone, onClose, onGroup }: { d
 /** Levels of a Fib or Gann Box: show/hide, value, colour; add, remove, reset. One Save = one undo step. */
 export function LevelsDialog({ d, onSave, onCancel }: { d: Drawing; onSave: (patch: Partial<Drawing>) => void; onCancel: () => void }) {
   const gann = d.kind === 'gann';
+  const dlg = useDialog<HTMLFormElement>(onCancel);
   const [lv, setLv] = useState<Level[]>(() => levelsOf(d).map(l => ({ ...l })));
   const [tl, setTl] = useState<Level[]>(() => tlevelsOf(d).map(l => ({ ...l })));
   const def = gann ? GANN_LEVELS : FIB_LEVELS;
@@ -287,8 +289,7 @@ export function LevelsDialog({ d, onSave, onCancel }: { d: Drawing; onSave: (pat
   );
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onCancel(); }}>
-      <form className="dialog small-dialog lv-dialog" role="dialog" aria-modal="true" aria-label={`${toolLabel(d.kind)} levels`}
-        onKeyDown={e => { if (e.key === 'Escape') onCancel(); }}
+      <form className="dialog small-dialog lv-dialog" role="dialog" aria-modal="true" aria-label={`${toolLabel(d.kind)} levels`} tabIndex={-1} ref={dlg}
         onSubmit={e => { e.preventDefault(); if (ok(lv) && ok(tl)) onSave(gann ? { levels: lv, tlevels: tl } : { levels: lv }); }}>
         <h2>{toolLabel(d.kind)} levels</h2>
         <p className="note tight">{gann ? '0 is the first point you clicked, 1 the second (Reverse swaps the price levels).' : '1 is the first point you clicked, 0 the second, like TradingView (Reverse swaps them). 1.618 and beyond are extensions.'}</p>
