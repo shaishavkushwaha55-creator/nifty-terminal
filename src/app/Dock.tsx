@@ -11,6 +11,15 @@ import type { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
+type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number };
+/** The Greek shown next to each price (0.19.0); theta in ₹ per trading day for one unit, vega in ₹ per 1% IV. */
+const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega'; label: string; hint: string; fmt: (q: Q) => string }[] = [
+  { k: 'delta', label: 'Δ', hint: 'Delta: premium change for 1 point of NIFTY', fmt: q => d2(q.delta) },
+  { k: 'iv', label: 'IV', hint: 'Implied volatility, % a year', fmt: q => (q.iv == null ? '–' : (q.iv * 100).toFixed(1)) },
+  { k: 'theta', label: 'Θ', hint: 'Theta: ₹ lost per trading day (1 unit) if nothing else changes', fmt: q => (q.theta == null ? '–' : q.theta.toFixed(2)) },
+  { k: 'gamma', label: 'Γ', hint: 'Gamma: change in delta for 1 point of NIFTY', fmt: q => (q.gamma == null ? '–' : q.gamma.toFixed(4)) },
+  { k: 'vega', label: 'Vega', hint: 'Vega: ₹ for 1% more IV (1 unit)', fmt: q => (q.vega == null ? '–' : q.vega.toFixed(2)) }
+];
 
 interface Props {
   xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
@@ -25,8 +34,15 @@ interface Props {
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk }: Props) {
   const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
   const [preset, setPreset] = useState<TicketPreset | null>(null);
+  const [expIdx, setExpIdx] = useState(0);
+  const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');
+  const expiries = src.expiryList();
+  const ch = expIdx === 0 ? chain : src.getOptionChain(6, expIdx);
+  const gl = GREEKS.find(g => g.k === greek) ?? GREEKS[0];
+  const atmRow = ch.rows.find(r => r.K === ch.atm), atmIv = atmRow?.ce.iv != null ? `${(atmRow.ce.iv * 100).toFixed(1)}%` : '–';
+  const tYears = atmRow?.ce.T, daysLeft = tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} trading days`;
   useEffect(() => { if (ticket) { setPreset(ticket); setTab('trade'); } }, [ticket?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pick = (kind: 'CE' | 'PE', strike: number) => { setPreset({ kind, strike, nonce: Date.now() }); onPick(kind, strike); setTab('trade'); };
+  const pick = (kind: 'CE' | 'PE', strike: number, exp?: number) => { setPreset({ kind, strike, nonce: Date.now(), ...(exp != null && expIdx > 0 ? { exp } : {}) }); onPick(kind, strike); setTab('trade'); };
   return (
     <aside className="dock" aria-label="Side panel">
       <div className="seg full" role="tablist" aria-label="Panels">
@@ -38,16 +54,25 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
       </div>
       {tab === 'chain' && (
         <section className="card" aria-label="Option chain">
-          <div className="head"><h2>Option Chain</h2><span className="pill">{chain.expiry}</span></div>
+          <div className="head"><h2>Option Chain</h2>
+            <select className="ch-exp" aria-label="Expiry" value={expIdx} onChange={e => setExpIdx(Number(e.target.value))}>
+              {expiries.map((x, i) => <option key={x.d} value={i}>{x.label}</option>)}
+            </select></div>
+          <div className="ch-bar">
+            <div className="seg" role="group" aria-label="Greek shown">
+              {GREEKS.map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
+            </div>
+            <span className="muted small mono" title="At-the-money implied volatility and trading days left to this expiry">IV {atmIv} · {daysLeft}</span>
+          </div>
           <div className="table-box">
             <table className="chain">
-              <thead><tr><th scope="col">CE LTP</th><th scope="col">CE Δ</th><th scope="col">Strike</th><th scope="col">PE Δ</th><th scope="col">PE LTP</th></tr></thead>
+              <thead><tr><th scope="col">CE LTP</th><th scope="col">CE {gl.label}</th><th scope="col">Strike</th><th scope="col">PE {gl.label}</th><th scope="col">PE LTP</th></tr></thead>
               <tbody>
-                {chain.rows.map(r => (
-                  <tr key={r.K} className={r.K === chain.atm ? 'atm' : ''}>
-                    <td className="mono"><button className="ltp-btn" onClick={() => pick('CE', r.K)} aria-label={`Trade ${r.K} CE`}>{f2(r.ce.ltp)}</button></td><td className="mono muted">{d2(r.ce.delta)}</td>
+                {ch.rows.map(r => (
+                  <tr key={r.K} className={r.K === ch.atm ? 'atm' : ''}>
+                    <td className="mono"><button className="ltp-btn" onClick={() => pick('CE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} CE`}>{f2(r.ce.ltp)}</button></td><td className="mono muted">{gl.fmt(r.ce)}</td>
                     <th scope="row" className="mono">{r.K.toLocaleString('en-IN')}</th>
-                    <td className="mono muted">{d2(r.pe.delta)}</td><td className="mono"><button className="ltp-btn" onClick={() => pick('PE', r.K)} aria-label={`Trade ${r.K} PE`}>{f2(r.pe.ltp)}</button></td>
+                    <td className="mono muted">{gl.fmt(r.pe)}</td><td className="mono"><button className="ltp-btn" onClick={() => pick('PE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} PE`}>{f2(r.pe.ltp)}</button></td>
                   </tr>
                 ))}
               </tbody>

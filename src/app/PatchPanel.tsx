@@ -1,6 +1,7 @@
 // Long/Short patch panel (R5, app 0.12.0): everything about one patch, as in the approved design
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
 import { BellIcon } from './Alerts';
+import { PremiumCurve } from './PremiumCurve';
 import { useMemo, useRef } from 'react';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { contractText, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
@@ -146,6 +147,11 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
               <div><small>Vega/1%</small>₹{r.greeks.vega.toFixed(2)}</div>
               <div><small>IV</small>{r.greeks.iv.toFixed(1)}%</div>
             </div>
+          </div>
+
+          <div className="pp-box">
+            <div className="tiny muted strong">PREMIUM OVER TIME (1 UNIT)</div>
+            <PremiumCurve m={m} c={r.c} geo={geo} />
           </div>
 
           <div className="pp-box">

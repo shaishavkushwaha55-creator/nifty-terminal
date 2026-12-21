@@ -216,8 +216,9 @@ export class SimSource implements DataSource {
   }
   get playing() { return this.timer !== null; }
 
-  getOptionChain(width = 6): OptionChain {
-    const ex = this.mk.expiries()[0];
+  /** The chain for an expiry (0 = nearest; 0.19.0: any listed expiry). */
+  getOptionChain(width = 6, expIndex = 0): OptionChain {
+    const exs = this.mk.expiries(), ex = exs[Math.max(0, Math.min(exs.length - 1, expIndex))];
     const ch = this.mk.chain(ex.d, width);
     return {
       spot: ch.spot, atm: ch.atm, expiry: ex.label as string,
