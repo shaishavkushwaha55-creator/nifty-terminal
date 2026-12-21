@@ -20,9 +20,9 @@ export function MiniMonitor({ rows, open, onOpen, onPick, selected, side }: Prop
   return (
     <section className={'mini-monitor ' + side} aria-label="Mini live trade monitor">
       <div className="mm-head">
-        <span><i className="mm-dot" />LIVE · {rows.length} IN</span>
+        <span><i className="mm-dot" /><span className="mm-live">LIVE · </span>{rows.length} IN</span>
         <span className="muted">Total <b className={'mono ' + (total >= 0 ? 'up' : 'dn')}>{signedRupees(total)}</b></span>
-        <span className="muted">Open risk <b className="mono">{rupees(risk)}</b></span>
+        <span className="muted"><span className="mm-or">Open risk</span><span className="mm-r">Risk</span> <b className="mono">{rupees(risk)}</b></span>
         <button className="mm-x" onClick={() => onOpen(false)} aria-label="Make the live monitor small">▾</button>
       </div>
       {rows.map(r => {

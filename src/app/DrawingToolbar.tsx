@@ -197,9 +197,11 @@ interface FavProps {
   favorites: string[]; presets: Preset[]; tool: ToolKind | null; activePreset: string | null;
   onPickTool: (k: ToolKind) => void; onPickPreset: (p: Preset) => void;
   pos: { x: number; y: number }; onPos: (p: { x: number; y: number }) => void; onHide: () => void;
+  /** Phones (0.26.0): fixed below the price legend, right of the drawing rail, not draggable. */
+  pinned?: boolean;
 }
 /** The floating favourites bar (TradingView style). Drag it by its grip; its place is remembered. */
-export function FavoritesBar({ favorites, presets, tool, activePreset, onPickTool, onPickPreset, pos, onPos, onHide }: FavProps) {
+export function FavoritesBar({ favorites, presets, tool, activePreset, onPickTool, onPickPreset, pos, onPos, onHide, pinned }: FavProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [live, setLive] = useState<{ x: number; y: number } | null>(null);
   const items = favorites.map(f => {
@@ -218,9 +220,10 @@ export function FavoritesBar({ favorites, presets, tool, activePreset, onPickToo
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
   return (
-    <div className="fav-bar" ref={ref} role="toolbar" aria-label="Favourite drawing tools" style={{ left: `${at.x * 100}%`, top: `${at.y * 100}%`, transform: `translate(${-at.x * 100}%, ${-at.y * 100}%)` }}
+    <div className={'fav-bar' + (pinned ? ' pinned' : '')} ref={ref} role="toolbar" aria-label="Favourite drawing tools"
+      style={pinned ? undefined : { left: `${at.x * 100}%`, top: `${at.y * 100}%`, transform: `translate(${-at.x * 100}%, ${-at.y * 100}%)` }}
       onPointerDown={e => e.stopPropagation()}>
-      <span className="fav-grip" title="Drag to move" aria-label="Move the favourites bar" role="button" tabIndex={0} onPointerDown={startDrag}>⋮⋮</span>
+      {!pinned && <span className="fav-grip" title="Drag to move" aria-label="Move the favourites bar" role="button" tabIndex={0} onPointerDown={startDrag}>⋮⋮</span>}
       {items.map(({ f, k, p }) => {
         const on = p ? activePreset === p.id : tool === k && !activePreset;
         return <button key={f} className={'db' + (on ? ' on' : '') + (p ? ' fav-preset' : '')} aria-pressed={on} aria-label={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)} title={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)}

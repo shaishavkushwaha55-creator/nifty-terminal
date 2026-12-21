@@ -258,6 +258,8 @@ tr.atm { background: var(--iris-soft); }
 
 /* Drawing tools (app 0.9.0) */
 .dock > .seg.full { overflow-x: auto; scrollbar-width: none; }
+/* 0.26.0: the panel tabs stay at the top while the panel scrolls (a ring of page colour keeps scrolled cards from peeking around them) */
+.dock > .seg.full { position: sticky; top: 0; z-index: 4; flex-shrink: 0; box-shadow: 0 0 0 6px var(--ink); }
 .dock > .seg.full button { flex: 1 0 auto; padding: 0 9px; }
 .draw-bar { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 3px; border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; scrollbar-width: none; flex: 0 0 auto; }
 .db { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
@@ -449,7 +451,11 @@ tr.atm { background: var(--iris-soft); }
 .mm-bar s { position: absolute; top: 1px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 5px #fff; }
 .mm-pct { font-size: 11px; white-space: nowrap; } .mm-pnl { text-align: right; font-weight: 600; white-space: nowrap; }
 .mm-pill { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line2); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; font-weight: 700; box-shadow: var(--shadow); }
-@media (max-width: 640px) { .mm-row { grid-template-columns: 26px minmax(0, 1fr) 60px 74px 12px; } .mm-row .mm-pct { display: none; } }
+@media (max-width: 640px) { .mm-row { grid-template-columns: 26px minmax(0, 1fr) 60px 74px 12px; } .mm-row .mm-pct { display: none; }
+  /* 0.26.0: on a phone the monitor sits right of the drawing rail and ends before the price axis (its right-hand place went off the left edge) */
+  .mini-monitor, .mini-monitor.right, .mm-pill, .mm-pill.right { left: 40px; right: auto; }
+  .mini-monitor { width: calc(100% - 104px); }
+  .mm-head { gap: 7px; font-size: 11px; white-space: nowrap; } .mm-head .mm-x { margin-left: auto; } }
 
 /* Alerts (0.15.0): pop-ups, the bell and its log, the bell on a patch, Settings → Alerts */
 .alert-toasts { position: fixed; top: 62px; right: 14px; z-index: 50; width: min(340px, calc(100vw - 28px)); display: grid; gap: 8px; }
@@ -630,3 +636,25 @@ tr.atm { background: var(--iris-soft); }
 .j-btable th.num, .j-btable td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .j-btable tr.muted td { color: var(--muted); }
 .j-few, .j-range { color: var(--muted); font-size: 11px; font-weight: 400; }
+
+/* UI polish (0.26.0) */
+.pos-total { display: inline-flex; align-items: baseline; gap: 6px; }
+.ct-chart[data-more] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.fav-bar.pinned { left: 40px; top: 26px; transform: none; max-width: calc(100% - 112px); }
+.u-short { display: none; }
+@media (max-width: 640px) {
+  .chart-tools .seg button { padding: 0 4px; font-size: 12px; }
+  .chart-tools .tb { padding: 0 6px; }
+  .ct-type { font-size: 12px; padding: 0 2px; }
+  .chart-tools .sim-ctl .btn { padding: 0 9px; }
+  .chart-tools .sim-ctl .btn.primary { min-width: 0; }
+  .chart-tools .u-long { display: none; } .chart-tools .u-short { display: inline; }   /* +1 min → +1m */
+  .ct-chart { gap: 3px; }
+  .ct-sim { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 5px; }   /* wraps instead of being cut off */
+  .chart-tools .sim-ctl .lbl { display: none; }                                                                    /* Play / Pause: the icon only */
+  .topbar .row { gap: 4px; }
+  .topbar .tick { font-size: 12px; }
+}
+.mm-r { display: none; }
+@media (max-width: 400px) { .mm-live, .mm-or { display: none; } .mm-r { display: inline; } }   /* small phones: the monitor header fits on one line */
+@media (max-width: 400px) { .topbar .brand { display: none; } .topbar .icon-btn { width: 30px; height: 30px; } .topbar .tabs button { padding: 0 6px; } .topbar .tick { font-size: 11.5px; } }   /* small phones: the NIFTY change % stays readable */

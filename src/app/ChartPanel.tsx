@@ -17,7 +17,7 @@ import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anch
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
 import { barsBetween, contractText, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
-import { roundTripCharges } from '../core/calc/charges';
+import { openPnl } from '../core/calc/pnl';
 import type { Drawing } from '../chart/drawings';
 import type { PatchView } from '../chart/Chart';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
@@ -66,6 +66,15 @@ export function ChartPanel(p: Props) {
   const act: 0 | 1 = two ? activeIdx : 0;
   const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
   const viewOfRef = useRef(viewOf); viewOfRef.current = viewOf;
+  // 0.26.0: a row of the chart toolbar that scrolls sideways (phones) fades at the right edge while more is hidden there
+  const ctChartRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ctChartRef.current; if (!el) return;
+    const upd = () => { if (el.scrollLeft + el.clientWidth < el.scrollWidth - 2) el.setAttribute('data-more', ''); else el.removeAttribute('data-more'); };
+    upd(); el.addEventListener('scroll', upd, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(upd) : null; ro?.observe(el);
+    return () => { el.removeEventListener('scroll', upd); ro?.disconnect(); };
+  }, []);
   const textChart = useRef<0 | 1>(0);
   const allCharts = () => charts.current.filter((c): c is Chart => !!c);
   // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
@@ -83,7 +92,7 @@ export function ChartPanel(p: Props) {
       let pnl: number | null = null;
       if (linked) {
         const ps = positions.find(x => x.K === r.c.K && x.type === r.c.type && x.exp === r.c.exp && (x.qty > 0) === (r.c.side === 'buy'));
-        if (ps) pnl = Math.round(ps.pnl - (p.risk.charges ? roundTripCharges(ps.qty > 0 ? ps.avg : ps.ltp, ps.qty > 0 ? ps.ltp : ps.avg, Math.abs(ps.qty)).total : 0));
+        if (ps) pnl = Math.round(openPnl(ps, p.risk.charges));
       } else if (pr.started) pnl = pnlAt(r, m.prem(r.c, m.spot, m.now), p.risk.charges);
       out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
@@ -125,12 +134,11 @@ export function ChartPanel(p: Props) {
         return P.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => {
           const opt = x.type === 'CE' || x.type === 'PE', up = x.type === 'PE' ? x.qty < 0 : x.qty > 0;
           const ptsMove = (spot - (x.spotIn as number)) * (up ? 1 : -1);
-          const q = Math.abs(x.qty), ch = opt && P.risk.charges ? roundTripCharges(x.qty > 0 ? x.avg : x.ltp, x.qty > 0 ? x.ltp : x.avg, q).total : 0;
-          const pnl = x.pnl - ch;
+          const pnl = openPnl(x, P.risk.charges);                       // the same ₹ as the Positions card and the monitor (0.26.0)
           const name = opt ? `${(x.K as number).toLocaleString('en-IN')} ${x.type}` : 'FUT';
           return { g0: x.g0, p: x.spotIn as number, pnl,
             text: `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${Math.abs(x.lots)} @${x.avg.toFixed(2)}`,
-            pnlText: `${ptsMove >= 0 ? '+' : '−'}${Math.abs(ptsMove).toFixed(1)} pts · ${signedRupees(pnl)}` };
+            pnlText: `NIFTY ${ptsMove >= 0 ? '+' : '−'}${Math.abs(ptsMove).toFixed(1)} · ${signedRupees(pnl)}` };
         });
       }
     });
@@ -257,7 +265,7 @@ export function ChartPanel(p: Props) {
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
       <div className="chart-tools">
-        <div className="ct-chart">
+        <div className="ct-chart" ref={ctChartRef}>
         <div className="seg" role="group" aria-label="Timeframe">
           {TF_LIST.map(t => <button key={String(t.tf)} className={viewOf(act).tf === t.tf ? 'on' : ''} aria-pressed={viewOf(act).tf === t.tf} onClick={() => p.onChart(act === 1 ? { tf2: t.tf } : { tf: t.tf })}>{t.label}</button>)}
         </div>
@@ -278,12 +286,12 @@ export function ChartPanel(p: Props) {
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
           <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
           <button className={'btn ' + (p.playing ? '' : 'primary')} onClick={p.onPlay} aria-label={p.playing ? 'Pause the simulation' : 'Play the simulation'}>
-            <span aria-hidden="true">{p.playing ? '❚❚' : '▶'}</span> {p.playing ? 'Pause' : 'Play'}
+            <span aria-hidden="true">{p.playing ? '❚❚' : '▶'}</span><span className="lbl"> {p.playing ? 'Pause' : 'Play'}</span>
           </button>
           <select aria-label="Simulation speed" title="Simulation speed (1x = real time)" value={p.speed} onChange={e => p.onSpeed(+e.target.value)}>
             {SPEEDS.map(s => <option key={s} value={s}>{s === 1 ? '1x' : speedLabel(s)}</option>)}
           </select>
-          {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)">+1 min</button>}
+          {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
           {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
         </div>)}
         <div className="view-ctl" role="group" aria-label="Layout">
@@ -311,7 +319,7 @@ export function ChartPanel(p: Props) {
         {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
-          onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} />}
+          onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} pinned={narrow} />}
         <div className={'chart-hosts ' + shape} ref={hostsRef}
           style={!two ? undefined : narrow ? { gridTemplateRows: 'minmax(0, 1fr) 6px minmax(0, 1fr)' }
             : shape === 'side' ? { gridTemplateColumns: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` } : { gridTemplateRows: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` }}>

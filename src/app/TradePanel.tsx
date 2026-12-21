@@ -6,6 +6,7 @@ import { f2, inr, sgn } from './format';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
+import { openPnl } from '../core/calc/pnl';
 
 export interface TicketPreset {
   kind: 'CE' | 'PE'; strike: number; nonce: number;
@@ -139,7 +140,8 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const orders = src.openOrders();
   const closed = src.closedTrades();
   const net = (c: { gross: number; charges: number | null }) => c.gross - (chargesInPnl && c.charges != null ? c.charges : 0);
-  const openPnl = positions.reduce((a, p) => a + p.pnl, 0);
+  const pnlOf = (p: (typeof positions)[number]) => openPnl(p, chargesInPnl);   // 0.26.0: the same ₹ as the chart line and the monitor
+  const openTotal = positions.reduce((a, p) => a + pnlOf(p), 0);
   const closedPnl = closed.reduce((a, c) => a + net(c), 0);
   const wins = closed.filter(c => net(c) > 0).length;
   const anyFut = closed.some(c => c.charges == null);
@@ -214,11 +216,11 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
       </section>
 
       <section className="card" aria-label="Open positions">
-        <div className="head"><h2>Positions</h2><span className={'mono ' + pnlClass(openPnl)}>{positions.length ? inr(openPnl) : ''}</span></div>
+        <div className="head"><h2>Positions</h2>{positions.length > 0 && <span className="pos-total"><small className="muted">{chargesInPnl ? 'after charges' : 'before charges'}</small> <span className={'mono ' + pnlClass(openTotal)}>{inr(openTotal)}</span></span>}</div>
         {!positions.length ? <p className="note">No open positions.</p> : positions.map(p => (
           <div className="t-row" key={p.key}>
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
-            <div className="t-right"><span className={'mono ' + pnlClass(p.pnl)}>{inr(p.pnl)}</span><br /><small className={'mono ' + pnlClass(p.pts)}>{sgn(p.pts)} pts</small></div>
+            <div className="t-right"><span className={'mono ' + pnlClass(pnlOf(p))}>{inr(pnlOf(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title="Premium points">prem {sgn(p.pts)}</small></div>
             <button className="btn small" disabled={!canTrade} onClick={() => {
               if (src.multi) { setMsg({ ok: true, text: 'Sending to the gatekeeper…' }); void src.exitRemote(p.key).then(r => setMsg(r.ok ? { ok: true, text: `${p.name} closed at market.` } : { ok: false, text: r.message || 'Not closed.' })); return; }
               const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
@@ -246,7 +248,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             <div className="t-row" key={c.id}>
               <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {c.closedAt}</small>
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)}>{sgn(c.pts)} pts</small></div>
+              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title="Premium points">prem {sgn(c.pts)}</small></div>
             </div>
           ))}
           {anyFut && chargesInPnl && <p className="note">Futures charges are not counted yet.</p>}

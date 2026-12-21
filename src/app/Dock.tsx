@@ -37,7 +37,12 @@ interface Props {
 }
 
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits }: Props) {
-  const [tab, setTab] = useState<'trade' | 'chain' | 'objects' | 'lab' | 'sim'>('chain');
+  // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
+  // runs it) or the page is reloaded; kept for this browser tab only
+  type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
+  const [tab, setTabState] = useState<DockTab>(() => { try { const t = sessionStorage.getItem('maarg-dock-tab'); return t === 'trade' || t === 'objects' || t === 'lab' || t === 'sim' ? t : 'chain'; } catch { return 'chain'; } });
+  const setTab = (t: DockTab) => { setTabState(t); try { sessionStorage.setItem('maarg-dock-tab', t); } catch { /* storage off: the tab is not remembered */ } };
+  useEffect(() => { if (multi && tab === 'lab') setTabState('chain'); }, [multi, tab]);   // Multiplayer has no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   const [expIdx, setExpIdx] = useState(0);
   const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');

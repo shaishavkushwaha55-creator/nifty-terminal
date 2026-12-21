@@ -378,13 +378,29 @@ function Terminal({ boot, account, restart, mode = 'sim', multiOn = false, onMod
   // the settings as last read from Drive (at opening, or taken from another device): not saved back. Before 0.17.1 a
   // device that had just opened wrote its copy back at once and could undo a newer change made on another device.
   const remoteSettings = useRef(JSON.stringify(boot.settings));
+  // 0.26.0 fix: after a save, Drive holds this device's copy, so that copy is the one to compare with. Before, a setting changed
+  // and changed back (After charges off, then on) matched the old copy and was never saved: Drive and the phone kept "off".
+  // A change made while a save is on its way is saved right after it.
+  const latestSettings = useRef(settings); latestSettings.current = settings;
+  const savingSettings = useRef(false);
+  const saveSettings = useCallback(async () => {
+    if (savingSettings.current) return;                          // the running save checks again when it ends
+    savingSettings.current = true;
+    try {
+      for (let i = 0; i < 5; i++) {
+        const s = latestSettings.current, json = JSON.stringify(s);
+        if (json === remoteSettings.current) break;
+        await saveDoc(store, SETTINGS, PATHS.settings, s);
+        remoteSettings.current = json; setSaved({ ok: true, at: new Date() });
+      }
+    } catch { setSaved({ ok: false, at: null }); }
+    finally { savingSettings.current = false; }
+  }, [store]);
   useEffect(() => {
-    if (JSON.stringify(settings) === remoteSettings.current) return;
-    const t = setTimeout(async () => {
-      try { await saveDoc(store, SETTINGS, PATHS.settings, settings); setSaved({ ok: true, at: new Date() }); } catch { setSaved({ ok: false, at: null }); }
-    }, 400);
+    if (JSON.stringify(settings) === remoteSettings.current && !savingSettings.current) return;
+    const t = setTimeout(() => { void saveSettings(); }, 400);
     return () => clearTimeout(t);
-  }, [settings, store]);
+  }, [settings, saveSettings]);
   useEffect(() => { if (!playing) return; const t = setInterval(persistWorld, sync ? 5000 : 15000); return () => clearInterval(t); }, [playing, persistWorld, sync]);
   useEffect(() => { src.onAction = () => { void persistWorld().then(() => sync?.flush()); }; return () => { src.onAction = null; }; }, [src, persistWorld, sync]);
   // paper orders and fills are saved at once (to Drive within ~1.5 s; several fills close together go in one save)

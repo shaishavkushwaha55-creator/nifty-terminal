@@ -1,5 +1,6 @@
 // Daily guardrails (0.22.0): a maximum loss and a maximum number of trades per trading day, your own numbers.
 // Off until set. Checked before every new order (never before an exit), in the Sim market and in Multiplayer.
+import { openPnl } from './pnl';
 
 export interface DayLimits {
   /** ₹ loss for the day at which to stop (0 = off). */
@@ -18,7 +19,8 @@ export const limitsOf = (x: Partial<DayLimits> | undefined): DayLimits => ({
 export interface DayInput {
   day: string;
   closed: { gross: number; charges: number | null; openedAt: string; closedAt: string }[];
-  open: { pnl: number; openedAt: string }[];
+  /** Open positions; with qty, avg, ltp and type their P&L is after charges when that setting is on (0.26.0), like everywhere else. */
+  open: { pnl: number; openedAt: string; qty?: number; avg?: number; ltp?: number; type?: string }[];
   chargesInPnl: boolean;
 }
 export interface DayState { pnl: number; trades: number; lossHit: boolean; tradesHit: boolean; on: boolean }
@@ -33,7 +35,10 @@ export function dayState(lim: DayLimits, x: DayInput): DayState {
     if (onDay(c.closedAt, x.day)) pnl += c.gross - (x.chargesInPnl && c.charges != null ? c.charges : 0);
     if (onDay(c.openedAt, x.day) && onDay(c.closedAt, x.day)) trades++;
   }
-  for (const p of x.open) { pnl += p.pnl; if (onDay(p.openedAt, x.day)) trades++; }
+  for (const p of x.open) {
+    pnl += p.qty != null && p.avg != null && p.ltp != null ? openPnl({ qty: p.qty, avg: p.avg, ltp: p.ltp, pnl: p.pnl, type: p.type }, x.chargesInPnl) : p.pnl;
+    if (onDay(p.openedAt, x.day)) trades++;
+  }
   pnl = Math.round(pnl);
   const lossHit = lim.maxLoss > 0 && pnl <= -lim.maxLoss, tradesHit = lim.maxTrades > 0 && trades >= lim.maxTrades;
   return { pnl, trades, lossHit, tradesHit, on: lim.maxLoss > 0 || lim.maxTrades > 0 };
