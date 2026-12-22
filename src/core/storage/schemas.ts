@@ -45,7 +45,9 @@ export interface SettingsV2 {
     indicators?: Indicator[]; indDefaults?: Partial<Record<IndKind, Pick<Indicator, 'p' | 's'>>>; indSets?: { id: string; name: string; list: Indicator[] }[];
   };
   paper: { capital: number };
-  sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
+  /** Between two sessions of SIM (15:30 → next 09:15). timer on: the market is closed for breakSec seconds, with a countdown. Off (the default
+   *  since 0.35.1): the next session opens at once and the market runs until the user pauses it. */
+  sim: { breakSec: number; timer?: boolean };
   risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean;
     /** Daily guardrails (0.22.0): max loss and max trades per trading day; missing or 0 = off. */
     day?: { maxLoss?: number; maxTrades?: number; rule?: 'warn' | 'block' } };
@@ -78,6 +80,9 @@ export const SETTINGS: DocDef<SettingsV2> = {
     1: (old) => ({ ...old, sim: { breakSec: 10 } })
   }
 };
+
+/** The break between two sessions in ms. */
+export const breakMsOf = (s: Pick<SettingsV2, 'sim'>) => (s.sim.timer ? s.sim.breakSec * 1000 : 0);
 
 export interface SimWorldV1 { seed: number; steps: number; createdAt: string; engine: string }
 /** v2 (Release 3): every Market Lab change and command with its step, for exact replay. */

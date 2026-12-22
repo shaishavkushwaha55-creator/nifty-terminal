@@ -33,6 +33,8 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 export { MP_HISTORY };
 export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean }
 
+/** Sessions in a row without a break before SIM pauses by itself: a trading year. */
+const ALONE = 250;
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
 
 export class SimSource implements DataSource {
@@ -44,7 +46,14 @@ export class SimSource implements DataSource {
   stepsPerTick = 20;     // 20 engine steps = one 1-minute candle
   tickMs = 100;          // timer interval while playing
   /** Real-time pause between sessions (after 15:30, before the next 09:15). */
-  breakMs = 10_000;
+  /** The break after 15:30 in ms. 0: none, the next session opens at once and the market runs until somebody pauses it (0.35.1). */
+  get breakMs() { return this.brk; }
+  set breakMs(ms: number) { this.brk = ms; if (!ms && this.closedUntil !== null) this.closedUntil = this.clock(); }
+  private brk = 10_000;
+  /** Sessions opened without a break since somebody last pressed Play or changed the speed. After a year of them it pauses by itself: every
+   *  session is worked out again when the terminal opens, so a market left running overnight at 18,000x could not be opened any more. */
+  private alone = 0;
+  onRest: (() => void) | null = null;
   private speed = 1;     // multiple of real time: 1 = one sim minute per real minute
   private acc = 0;       // fractional engine steps not yet run
   private last = 0;      // clock reading at the previous pump
@@ -104,12 +113,12 @@ export class SimSource implements DataSource {
   /** speed = multiple of real time (1 = one sim minute per real minute). Time-based, so a throttled
    *  background tab still keeps the right sim time; the market stops at 15:30 and reopens after breakMs. */
   play(speed = 1) {
-    this.pause();
+    this.pause(); this.alone = 0;
     this.speed = speed; this.last = this.clock();   // acc keeps the part-step progress from before a pause
     if (this.atClose && this.closedUntil === null) this.closedUntil = this.last + this.breakMs;
     this.timer = setInterval(() => this.pump(), this.tickMs);
   }
-  setSpeed(speed: number) { this.speed = speed; }
+  setSpeed(speed: number) { this.speed = speed; this.alone = 0; }
   get currentSpeed() { return this.speed; }
   /** One loop iteration (called by the timer; tests call it directly). */
   pump() {
@@ -122,12 +131,14 @@ export class SimSource implements DataSource {
     }
     this.acc += (now - this.last) * this.speed * this.stepsPerTick / 60_000;
     this.last = now;
-    let n = Math.floor(this.acc);
+    const n = Math.floor(this.acc);
     if (n <= 0) return;
     const toClose = this.daySteps - (this.mk.eng.step % this.daySteps);
-    if (n >= toClose) { n = toClose; this.acc = 0; } else this.acc -= n;
-    this.advance(n);
-    if (this.atClose) this.closedUntil = now + this.breakMs;
+    if (n < toClose) { this.acc -= n; this.advance(n); return; }
+    const over = Math.min(n - toClose, this.daySteps - 1); this.acc = 0; this.advance(toClose);
+    if (this.brk > 0) { this.closedUntil = now + this.brk; return; }
+    if (++this.alone >= ALONE) { this.pause(); this.onRest?.(); return; }
+    this.advance(Math.max(1, over));                      // no break: straight into the next session
   }
   /** Skip the rest of the break and start the next session now. */
   openNextSession() { if (this.atClose) { this.closedUntil = null; this.acc = 0; this.last = this.clock(); this.advance(1); } }

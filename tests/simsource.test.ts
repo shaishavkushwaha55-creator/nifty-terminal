@@ -89,6 +89,16 @@ describe('SimSource (DataSource plug)', () => {
     expect(s.mk.now().d).toBe(d0 + 1);
     expect(s.tick().time).toBe('09:15');
   });
+  it('timer off: the next session opens in the same moment and the market goes on; switched off during a countdown it opens at once', () => {
+    let now = 0; const s = new SimSource(13, () => now), day = 20 * 375, seen: string[] = []; s.advanceTo(Math.ceil(s.steps / day) * day - 40); s.breakMs = 0; s.play(18000); clearInterval((s as any).timer); (s as any).last = 0;
+    const d0 = s.mk.now().d; now = 100; s.pump(); expect(s.atClose).toBe(false); expect(s.mk.now().d).toBe(d0 + 1); expect(s.steps % day).toBe(600 - 40); expect(s.playing).toBe(true);      // 100 ms at 18,000x are 600 steps: 40 to the close, the rest in the next session
+    for (let i = 0; i < 40; i++) { now += 100; s.pump(); seen.push(s.session().market); } expect(seen.every(x => x === 'open')).toBe(true); expect(s.mk.now().d).toBeGreaterThanOrEqual(d0 + 4);
+    s.breakMs = 10_000; for (let i = 0; i < 40 && !s.atClose; i++) { now += 100; s.pump(); } expect(s.atClose).toBe(true); now += 3000; s.pump(); expect(s.atClose).toBe(true); s.breakMs = 0; now += 100; s.pump(); expect(s.atClose).toBe(false); s.pause();
+  });
+  it('left alone it pauses after 250 sessions without a break; Play and a new speed count from zero again', () => {
+    let now = 0, rest = 0; const s = new SimSource(15, () => now); s.breakMs = 0; s.onRest = () => { rest++; }; s.play(18000); clearInterval((s as any).timer); (s as any).alone = 248; const go = () => { const d = s.mk.now().d; for (let i = 0; i < 60 && s.playing && s.mk.now().d === d; i++) { now += 100; s.pump(); } };
+    go(); expect(rest).toBe(0); s.setSpeed(18000); expect((s as any).alone).toBe(0); (s as any).alone = 249; for (let i = 0; i < 60 && s.playing; i++) { now += 100; s.pump(); } expect(rest).toBe(1); expect(s.playing).toBe(false); expect(s.atClose).toBe(true); s.play(1); expect(s.playing).toBe(true); s.pause();
+  });
   it('Open now skips the break', () => {
     let now = 0; const s = new SimSource(14, () => now);
     const day = 20 * 375;

@@ -39,6 +39,8 @@ import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPane
 interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
+  /** A break with a countdown between two sessions of SIM, or none (0.35.1). */
+  timer: boolean; onTimer: (on: boolean) => void;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
   multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
@@ -85,6 +87,10 @@ export interface SavedLayouts { list: { id: string; name: string }[]; now: strin
 export const FULL_FAVS = [...(['fib', 'short', 'long', 'rect', 'trend', 'fibext', 'gann', 'vline', 'hline', 'path', 'circle', 'frvp', 'text', 'hray'] as ToolKind[]).map(favTool), favPreset('p-fvg'), favPreset('p-ob'), favPreset('p-liq')];
 const DEFAULT_FAVS = FULL_FAVS;
 export const magnetModeOf = (c: SettingsV2['chart']): MagnetMode => c.magnetMode ?? (c.magnet ? 'strong' : 'off');
+
+/** Timer on: the market closes at 15:30 and a countdown runs. Off: the next session opens by itself. */
+const TimerSwitch = ({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) => (
+  <button className={'timer-switch' + (on ? ' on' : '')} role="switch" aria-checked={on} onClick={() => onChange(!on)} title={on ? 'The market waits for the countdown. Off: the next session opens by itself' : 'The next session opens by itself. On: the market is closed until the countdown ends'}>Timer <i aria-hidden="true" /><b>{on ? 'On' : 'Off'}</b></button>);
 
 export function ChartPanel(p: Props) {
   const host = useRef<HTMLDivElement>(null), host2 = useRef<HTMLDivElement>(null);
@@ -429,6 +435,9 @@ export function ChartPanel(p: Props) {
           <select aria-label="Simulation speed" title="Simulation speed (1x = real time)" value={p.speed} onChange={e => p.onSpeed(+e.target.value)}>
             {SPEEDS.map(s => <option key={s} value={s}>{s === 1 ? '1x' : speedLabel(s)}</option>)}
           </select>
+          {!narrow && <button className={'icon-btn' + (p.timer ? ' on' : '')} onClick={() => p.onTimer(!p.timer)} aria-pressed={p.timer} aria-label="Timer between sessions" title={p.timer ? 'Timer between sessions: ON. After 15:30 the market is closed and a countdown runs. Click to turn it off' : 'Timer between sessions: OFF. After 15:30 the next session opens by itself, the market runs until you pause it. Click to turn it on'}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5" /><path d="M12 9.5v4l2.5 2M9.5 3h5" />{!p.timer && <path d="M4 4l16 17" />}</svg>
+          </button>}
           {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
         </div>)}
         <div className="view-ctl" role="group" aria-label="Layout">
@@ -525,6 +534,7 @@ export function ChartPanel(p: Props) {
             <b>Market closed</b>
             <span className="muted">{p.session.nextOpen ? 'Next session ' + p.session.nextOpen : 'Next session 09:15'}
               {p.playing && p.session.reopensInMs != null ? ` · opens in ${Math.ceil(p.session.reopensInMs / 1000)} s` : p.playing || p.follow ? '' : ' · paused'}</span>
+            {!p.follow && <TimerSwitch on={p.timer} onChange={p.onTimer} />}
             {!p.follow && <button className="btn primary" onClick={p.onOpenNow}>Open now</button>}
           </div>
         )}

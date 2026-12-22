@@ -23,7 +23,7 @@ import { limitsOf } from '../core/calc/guard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
-import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
+import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
@@ -371,11 +371,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // theme for the whole app
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
 
+  useEffect(() => { if (!multi) src.breakMs = breakMsOf(settings); }, [src, multi, settings.sim.timer, settings.sim.breakSec]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { src.onRest = () => { setPlaying(false); setToast({ text: 'Paused: 250 sessions ran without a break. Press Play to go on.' }); void persistWorld(); }; return () => { src.onRest = null; }; }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
   // live ticks
   useEffect(() => src.subscribe(t => { setTick(t); setTickKey(k => k + 1); }), [src]);
   // the market runs from the moment the terminal opens, at real-time speed, until the user pauses it
   useEffect(() => {
-    src.breakMs = settings.sim.breakSec * 1000;
+    src.breakMs = breakMsOf(settings);
     if (!holding || multi) return;                              // another device runs this market (or the gatekeeper does)
     src.play(1); setSpeedState(1); setPlaying(true);
     return () => src.pause();
@@ -616,7 +618,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
 
   // the capital and the break belong to the own SIM market: in Multiplayer a change of the theme put the SIM capital on the screen (0.30.0)
-  const toMarket = (s: SettingsV2) => { if (multi) return; src.setCapital(s.paper.capital); src.breakMs = s.sim.breakSec * 1000; };
+  const toMarket = (s: SettingsV2) => { if (multi) return; src.setCapital(s.paper.capital); src.breakMs = breakMsOf(s); };
   toMarketRef.current = toMarket;
   // the settings as they are now, also between two changes of the same click: the second one must not undo the first (0.32.0)
   const latest = useRef(settings); latest.current = settings;
@@ -790,7 +792,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
-        <ChartPanel canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
+        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}

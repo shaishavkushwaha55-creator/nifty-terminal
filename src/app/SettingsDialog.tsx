@@ -53,7 +53,7 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
   const mn = Number(minLoss.replace(/[,₹\s]/g, '')), mx = Number(maxLoss.replace(/[,₹\s]/g, '')), rrN = Number(rr);
   const riskOk = Number.isFinite(mn) && Number.isFinite(mx) && mn >= 0 && mx >= 1000 && mn <= mx && rrN > 0 && rrN <= 10;
   const riskSame = mn === settings.risk.minLoss && mx === settings.risk.maxLoss && rrN === settings.risk.rr;
-  const breakOk = breakSec !== '' && Number(breakSec) >= 0 && Number(breakSec) <= 600;
+  const breakOk = breakSec !== '' && Number(breakSec) >= 1 && Number(breakSec) <= 600;
   const dlg = useDialog(onClose);
   // 0.26.3: Enter saves like the button; next to it: "Not saved yet" while something typed is not saved, then "Saved"
   const [savedKey, setSavedKey] = useState(''), savedT = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,14 +143,15 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
             {tab === 'simulation' && (<>
               <h3>SIM market hours</h3>
               <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
-              <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { breakSec: Number(breakSec) } }))}>
-                <label className="field">Pause between sessions (seconds)
+              <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { ...settings.sim, breakSec: Number(breakSec) } }))}>
+                <label className="check"><input type="checkbox" checked={!!settings.sim.timer} onChange={e => onChange({ ...settings, sim: { ...settings.sim, timer: e.target.checked } })} /> Timer between sessions</label>
+                <p className="note">{settings.sim.timer ? 'After 15:30 the market is closed, a countdown runs, then the next session opens at 09:15.' : 'Off: after 15:30 the next session opens at once, and the market runs until you press Pause.'}</p>
+                {settings.sim.timer && <label className="field">Seconds the market stays closed
                   <input inputMode="numeric" value={breakSec} onChange={e => setBreakSec(e.target.value.replace(/\D/g, ''))} aria-invalid={!breakOk} />
-                </label>
-                {!breakOk && <p className="err">Enter 0 to 600 seconds.</p>}
-                {saveRow('break', 'Save pause', breakOk, Number(breakSec) === settings.sim.breakSec, false)}
+                </label>}
+                {settings.sim.timer && !breakOk && <p className="err">Enter 1 to 600 seconds.</p>}
+                {settings.sim.timer && saveRow('break', 'Save seconds', breakOk, Number(breakSec) === settings.sim.breakSec, false)}
               </form>
-              <p className="note">After 15:30 the market shows as closed for this long, then the next session opens at 09:15. Use 0 to open the next session straight away.</p>
               {notSim ? <>
                 <h3>Your SIM market</h3>
                 <p className="note">{notSim === 'multi' ? 'You are in Multiplayer: this market belongs to the competition, and only the Master changes it. To start a new market of your own, switch to SIM first.' : 'A Bar Replay is open. Leave it to start a new market.'}</p>
