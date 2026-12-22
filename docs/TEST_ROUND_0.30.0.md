@@ -68,6 +68,8 @@ Found and changed: 52. A: 13, B: 6, C: 25, D: 8.
 ## What was measured
 
 - 28 trades worked out by hand with Zerodha's rates typed into the test itself (15 in a competition, 13 in SIM): entry, exit, result and balance equal. Part exit, adding to a position, target, stop, NIFTY-level stop, sold option, futures long and short, a stop entry, an order larger than the balance.
+- The competition part again on the released 0.30.1, eight times: 121 closed trades, every closing balance equal to the hand calculation to the rupee. (In one more run the test script read the wrong line, because neither target nor stop was reached in three minutes; worked out by hand, the app's balance was right there too. The script now closes such a trade itself.)
+- The 5-minute checklist of the handover report, step by step on 0.30.1 with a copy of the server version that is live today: 9 checks of 9.
 - 30 minutes of competition with four signed-in users and bots: 432 comparisons, the same price on all four every time; no minute without volume (least 21 lots, middle 150), largest one-minute candle 26 points; the longest wait between two steps on a screen 9.1 seconds; memory steady at 51 to 53 MB.
 - Five years of history: no candle whose high is below its open or close, no low above, no minute without volume; every larger timeframe equals the minutes inside it.
 - Update of the server from version 3 to 4 in the middle of a running competition, and back: the same market and the same money.
