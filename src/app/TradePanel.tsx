@@ -12,6 +12,9 @@ import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
 import { openPnl } from '../core/calc/pnl';
+import { ExitBoxes } from './ExitBoxes';
+import type { Trades } from './tradeLines';
+import type { DrawingSet } from '../chart/drawings';
 
 export interface TicketPreset {
   kind: 'CE' | 'PE' | 'FUT'; strike: number; nonce: number;
@@ -25,6 +28,8 @@ export type OType = 'MKT' | 'LMT' | 'SL';
 
 interface Props {
   src: SimSource; tickKey: number; canTrade: boolean; chargesInPnl: boolean;
+  /** Drawings of this market: the patch of a trade gives its ₹ at target and stop (0.35.0). */
+  ds: DrawingSet; onKind?: (k: Kind) => void; onTraded?: () => void;
   onCharges: (on: boolean) => void; preset: TicketPreset | null;
   /** Risk range for the lots suggestion (0.13.0). */
   risk: RiskPrefs;
@@ -45,13 +50,14 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null }: Props) {
+export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null }: Props) {
   const [sending, setSending] = useState(false);                     // one order at a time: a second click while the first is on its way does nothing
   const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
   const [kind, setKind] = useState<Kind>('CE');
+  useEffect(() => { onKind?.(kind); }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const [exp, setExp] = useState<number>(() => expiries[0]?.d ?? 0);
   const [strike, setStrike] = useState<number>(() => src.getOptionChain(0).atm);
   const [side, setSide] = useState<1 | -1>(1);
@@ -72,7 +78,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   useEffect(() => {
     if (!preset) return;
     setOtype('MKT'); setPrice(''); setBracket(false); setTgt(''); setStop('');          // another contract: the price, target and stop typed for the last one are not for it (0.32.0)
-    setKind(preset.kind); setStrike(preset.strike); setExp(preset.exp ?? expiries[0]?.d ?? exp); setSide(preset.side ?? 1); setMsg(null);
+    setKind(preset.kind); setStrike(preset.strike || src.getOptionChain(0).atm); setExp(preset.exp ?? expiries[0]?.d ?? exp); setSide(preset.side ?? 1); setMsg(null);
     if (preset.lots) setLots(String(preset.lots));
     setPatchEnd(preset.patchEnd ?? null);
     if (preset.type) { setOtype(preset.type); setPrice(preset.price != null ? String(preset.price) : ''); setBracket(false); setMsg({ ok: true, text: 'Filled from the chart: check the lots and place it.' }); }
@@ -157,11 +163,13 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     setMsg(r.ok ? { ok: true, text: `${sideWord(side)} ${lotsWord(lotN)} ${instName}: ${otype === 'MKT' ? 'filled' : 'order placed'}.` } : { ok: false, text: r.message || 'The order was not placed.' });
   };
 
+  const trades: Trades = { src, ds, m: src.patchMarket(), risk, can: canTrade };
   const positions = src.positionsDetailed();
   const orders = src.openOrders();
   const closed = src.closedTrades();
   const net = (c: { gross: number; charges: number | null }) => c.gross - (chargesInPnl && c.charges != null ? c.charges : 0);
   const pnlOf = (p: (typeof positions)[number]) => openPnl(p, chargesInPnl);   // 0.26.0: the same ₹ as the chart line and the monitor
+  const rowPnl = (p: (typeof positions)[number]) => (p.type === 'FUT' ? p.pnl : pnlOf(p));      // futures: (price − entry) × quantity, as it can be worked out by hand (0.35.0)
   const openTotal = positions.reduce((a, p) => a + pnlOf(p), 0);
   const closedPnl = closed.reduce((a, c) => a + net(c), 0);
   const wins = closed.filter(c => net(c) > 0).length;
@@ -247,10 +255,11 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
         {!positions.length ? <p className="note">No open positions.</p> : positions.map(p => (
           <div className="t-row" key={p.key}>
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
-            <div className="t-right"><span className={'mono ' + pnlClass(pnlOf(p))}>{inr(pnlOf(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
+            <div className="t-right" title={p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${chargesInPnl ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + pnlClass(rowPnl(p))}>{inr(rowPnl(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
             <button className="btn small" disabled={!canTrade || sending} onClick={() => {
               if (src.multi) { if (sending) return; setSending(true); setMsg({ ok: true, text: 'Closing…', at: 'pos' }); void src.exitRemote(p.key).then(r => { setSending(false); setMsg(r.ok ? { ok: true, text: arena && r.message ? `${p.name}: ${r.message}` : `${p.name} closed at market.`, at: 'pos' } : { ok: false, text: r.message || 'Not closed.', at: 'pos' }); }); return; }
               const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why, at: 'pos' } : { ok: true, text: `${p.name} closed at market.`, at: 'pos' }); }}>Exit</button>
+            <ExitBoxes key={p.key + (p.n ?? '')} t={trades} x={p} onSay={(text, bad) => setMsg(m => (text ? { ok: !bad, text, at: 'pos' } : m?.at === 'pos' ? null : m))} onChanged={() => onTraded?.()} />
           </div>
         ))}
         {msg?.at === 'pos' && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}

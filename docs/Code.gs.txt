@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 71bb9ffa5d95d79b from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/engine.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
+// build a0d2eb6cc6d5b852 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/engine.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -2528,6 +2528,29 @@ var MAARG_MP = (function (exports) {
             total: brokerage + stt + exchange + sebi + gst + stamp
         };
     }
+    const isTarget = (o) => { var _a; return o.type === "LMT" || o.type === "ULX" && /target/i.test((_a = o.why) !== null && _a !== void 0 ? _a : ""); };
+    const gainsUp = (type, q) => type === "PE" === q < 0;
+    const word = (k) => k === "tp" ? "target" : "stop";
+    function crossed(kind, level, now, up, f) {
+        if (!(level > 0))
+            return `Enter a price for the ${word(kind)}.`;
+        const above = kind === "tp" === up;
+        return (above ? level > now : level < now) ? null : `Price has already crossed ${f(level)}. The ${word(kind)} must be ${above ? "above" : "below"} ${f(now)} now.`;
+    }
+    function crossedPrem(kind, prem, ltp, bought) {
+        if (!(prem > 0))
+            return `Enter a premium for the ${word(kind)}.`;
+        const above = kind === "tp" === bought;
+        return (above ? prem > ltp : prem < ltp) ? null : `The premium has already crossed ₹${prem.toFixed(2)}. The ${word(kind)} must be ${above ? "above" : "below"} ₹${ltp.toFixed(2)} now.`;
+    }
+    function wrongSide(kind, level, price, up, f) {
+        const above = kind === "tp" === up;
+        return (above ? level > price : level < price) ? null : `The ${word(kind)} must be ${above ? "above" : "below"} the order's price (${f(price)}).`;
+    }
+    const levelText = (x) => x.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
     const ikey = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
     const newAccount = (lot = 65, cash0 = 5e5) => ({
         lot,
@@ -2685,49 +2708,115 @@ var MAARG_MP = (function (exports) {
             }
         }
         fill(A, m, ord.inst, ord.side, ord.qty, px, ord.src);
-        const now = ((_c = A.pos[k]) === null || _c === void 0 ? void 0 : _c.q) || 0, opened = Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0;
-        if (!(opened > 0))
+        const now = ((_c = A.pos[k]) === null || _c === void 0 ? void 0 : _c.q) || 0;
+        if (!((Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0) > 0))
             return;
-        const sp = m.spot(), grp = "g" + ord.id, base = {
-            inst: ord.inst,
-            side: -ord.side,
-            qty: opened,
-            lots: opened / A.lot,
+        grow(A, k);
+        const b = bracketOf(ord);
+        if (b)
+            put(A, m, k, b);
+    }
+    function bracketOf(o) {
+        const fut = o.inst.type === "FUT", one = (prem, lvl) => prem ? Object.assign({ v: +prem }, fut ? {} : { prem: true }) : lvl ? { v: +lvl } : void 0, tp = one(o.tgt, o.ulTP), sl = one(o.sl, o.ulSL);
+        return tp || sl ? Object.assign(Object.assign({}, tp ? { tp } : {}), sl ? { sl } : {}) : null;
+    }
+    function grow(A, k) {
+        const p = A.pos[k], want = p ? Math.abs(p.q) : 0;
+        for (const tp of [true, false]) {
+            const L = A.orders.filter((o) => o.exit && ikey(o.inst) === k && isTarget(o) === tp), sum = L.reduce((n, o) => n + o.qty, 0);
+            if (!L.length || sum >= want)
+                continue;
+            const o = L[L.length - 1];
+            o.qty += want - sum;
+            o.lots = o.qty / A.lot;
+        }
+    }
+    function put(A, m, k, e) {
+        const p = A.pos[k], up = gainsUp(p.inst.type, p.q), fut = p.inst.type === "FUT", q = Math.abs(p.q);
+        A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k && (isTarget(o) ? e.tp : e.sl) !== void 0));
+        const base = {
+            inst: p.inst,
+            side: -Math.sign(p.q),
+            qty: q,
+            lots: q / A.lot,
             exit: true,
-            grp,
+            grp: "p" + (p.n || 0),
             t: m.stamp()
         };
-        if (ord.tgt)
-            A.orders.push(Object.assign({
-                id: A.nid++,
+        if (e.tp)
+            A.orders.push(Object.assign(Object.assign({ id: A.nid++ }, e.tp.prem || fut ? {
                 type: "LMT",
-                px: ord.tgt,
+                px: e.tp.v,
                 why: "Target hit"
-            }, base));
-        if (ord.sl)
-            A.orders.push(Object.assign({
-                id: A.nid++,
-                type: "SL",
-                trig: ord.sl,
-                why: "Stop-loss hit"
-            }, base));
-        if (ord.ulTP)
-            A.orders.push(Object.assign({
-                id: A.nid++,
+            } : {
                 type: "ULX",
-                lvl: ord.ulTP,
-                dir: Math.sign(ord.ulTP - sp) || 1,
+                lvl: e.tp.v,
+                dir: up ? 1 : -1,
                 why: "Nifty target level hit"
-            }, base));
-        if (ord.ulSL)
-            A.orders.push(Object.assign({
-                id: A.nid++,
+            }), base));
+        if (e.sl)
+            A.orders.push(Object.assign(Object.assign({ id: A.nid++ }, e.sl.prem || fut ? {
+                type: "SL",
+                trig: e.sl.v,
+                why: "Stop-loss hit"
+            } : {
                 type: "ULX",
-                lvl: ord.ulSL,
-                dir: Math.sign(ord.ulSL - sp) || -1,
+                lvl: e.sl.v,
+                dir: up ? -1 : 1,
                 why: "Nifty stop level hit"
-            }, base));
-        trim(A, k);
+            }), base));
+        A.ver++;
+    }
+    function setExits(A, m, k, e) {
+        const p = A.pos[k];
+        if (!p || !p.q)
+            return "That position is already closed.";
+        const fut = p.inst.type === "FUT", q = m.quote(p.inst), now = fut ? q.ltp : m.spot();
+        for (const kind of ["tp", "sl"]) {
+            const x = e[kind];
+            if (!x)
+                continue;
+            const bad = x.prem && !fut ? crossedPrem(kind, x.v, q.ltp, p.q > 0) : crossed(kind, x.v, now, gainsUp(p.inst.type, p.q), levelText);
+            if (bad)
+                return bad;
+        }
+        put(A, m, k, e);
+        return null;
+    }
+    function moveOrder(A, m, id, e) {
+        var _a;
+        const o = A.orders.find((x) => x.id === id && !x.exit);
+        if (!o)
+            return "That order no longer exists.";
+        const q = m.quote(o.inst), sl = o.type === "SL", price = (_a = e.price) !== null && _a !== void 0 ? _a : (sl ? o.trig : o.px), fut = o.inst.type === "FUT", up = gainsUp(o.inst.type, o.side);
+        if (!(price > 0))
+            return "Enter a price.";
+        if (e.price != null && (sl === o.side > 0 ? price <= (sl ? q.ltp : q.bid) : price >= (sl ? q.ltp : q.ask)))
+            return sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${levelText(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${levelText(q.ltp)}).`;
+        const b = Object.assign(Object.assign(Object.assign({}, bracketOf(o)), e.tp !== void 0 ? { tp: e.tp } : {}), e.sl !== void 0 ? { sl: e.sl } : {});
+        if (fut)
+            for (const kind of ["tp", "sl"]) {
+                const x = b[kind];
+                if (x) {
+                    const bad = wrongSide(kind, x.v, price, up, levelText);
+                    if (bad)
+                        return bad;
+                }
+            }
+        if (sl)
+            o.trig = price;
+        else
+            o.px = price;
+        if (e.tp !== void 0) {
+            o.tgt = e.tp && (e.tp.prem || fut) ? e.tp.v : null;
+            o.ulTP = e.tp && !(e.tp.prem || fut) ? e.tp.v : null;
+        }
+        if (e.sl !== void 0) {
+            o.sl = e.sl && (e.sl.prem || fut) ? e.sl.v : null;
+            o.ulSL = e.sl && !(e.sl.prem || fut) ? e.sl.v : null;
+        }
+        A.ver++;
+        return null;
     }
     function check(A, m, hi, lo) {
         const sp = m.spot(), over = (exp) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
@@ -2738,7 +2827,7 @@ var MAARG_MP = (function (exports) {
                 fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, "Expiry settlement (intrinsic value)");
             }
         }
-        const stopFirst = (o) => o.type === "ULX" && /stop/i.test(o.why || "") ? 0 : 1;
+        const stopFirst = (o) => o.exit && !isTarget(o) ? 0 : 1;
         for (const o of A.orders.slice().sort((a, b) => stopFirst(a) - stopFirst(b))) {
             if (!A.orders.includes(o))
                 continue;
@@ -2755,15 +2844,16 @@ var MAARG_MP = (function (exports) {
                 }
                 continue;
             }
-            const q = m.quote(o.inst);
+            const q = m.quote(o.inst), fut = o.inst.type === "FUT";
             if (o.type === "LMT") {
-                if (o.side > 0 ? q.ask <= o.px : q.bid >= o.px) {
+                const now = o.side > 0 ? q.ask <= o.px : q.bid >= o.px;
+                if (now || fut && (o.side > 0 ? lo <= o.px : hi >= o.px)) {
                     A.orders = A.orders.filter((x) => x !== o);
-                    exec(A, m, o, o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px));
+                    exec(A, m, o, !now ? o.px : o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px));
                 }
             }
             else if (o.type === "SL") {
-                if (o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
+                if (fut ? o.side > 0 ? hi >= o.trig : lo <= o.trig : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
                     A.orders = A.orders.filter((x) => x !== o);
                     exec(A, m, o, o.side > 0 ? q.ask : q.bid);
                 }
@@ -2774,7 +2864,7 @@ var MAARG_MP = (function (exports) {
         const o = A.orders.find((x) => x.id === id);
         if (!o)
             return;
-        A.orders = A.orders.filter((x) => x !== o && !(o.grp && x.grp === o.grp && o.exit));
+        A.orders = A.orders.filter((x) => x !== o);
         A.ver++;
     }
     function closePos(A, m, k) {
@@ -3814,6 +3904,7 @@ var MAARG_MP = (function (exports) {
         }
         const cancelOrder$1 = (id) => cancelOrder(A, id);
         const closePos$1 = (k) => closePos(A, view, k);
+        const setExits$1 = (k, e) => setExits(A, view, k, e), moveOrder$1 = (id, e) => moveOrder(A, view, id, e);
         const mtm$1 = () => mtm(A, view);
         const busy = () => Object.values(A.pos).some((p) => p.q) || A.orders.length > 0;
         const paperState = () => stateOf(A);
@@ -3866,6 +3957,8 @@ var MAARG_MP = (function (exports) {
             check: check$1,
             cancelOrder: cancelOrder$1,
             closePos: closePos$1,
+            setExits: setExits$1,
+            moveOrder: moveOrder$1,
             mtm: mtm$1,
             busy,
             paperState,
@@ -5926,59 +6019,166 @@ var MAARG_MP = (function (exports) {
                 A.orders = A.orders.filter((o) => !(o.exit && o.lots <= 0));
         }
         exits(A, o, lots) {
-            var _a, _b;
-            if (!o.tgt && !o.sl && !o.ulTP && !o.ulSL)
+            const k = keyOf(o.inst), held = A.pos[k];
+            if (!held || !(lots > 0) || Math.sign(held.q) !== o.side)
                 return;
-            const held = A.pos[keyOf(o.inst)];
-            lots = Math.min(lots, held && Math.sign(held.q) === o.side ? Math.abs(held.q) / this.s.conf.lot : 0);
-            if (!(lots > 0))
-                return;
-            const lot = this.s.conf.lot, grp = "g" + o.id, S = this.E.d.last, fut = o.inst.type === "FUT", side = -o.side;
+            const b = o.set ? null : bracketOf(o);
+            if (b) {
+                o.set = 1;
+                this.put(A, k, b);
+            }
+            else
+                this.grow(A, k);
+        }
+        put(A, k, e) {
+            const p = A.pos[k], lot = this.s.conf.lot, fut = p.inst.type === "FUT", side = -Math.sign(p.q), lots = Math.abs(p.q) / lot, up = gainsUp(p.inst.type, p.q), grp = "p" + p.n;
+            A.orders = A.orders.filter((o) => !(o.exit && keyOf(o.inst) === k && (isTarget(o) ? e.tp : e.sl) !== void 0));
+            this.tidy(A);
             const add = (x) => {
-                const old = A.orders.find((y) => y.grp === grp && y.why === x.why);
-                if (old) {
-                    old.lots += lots;
-                    old.qty += lots * lot;
-                    if (fut && old.type === "LMT")
-                        this.E.limit(own(A.uid), side, old.px, lots, { ref: old.id });
-                    return;
-                }
-                const n = Object.assign({ id: A.nid++, inst: o.inst, side, qty: lots * lot, lots, exit: true, grp, t: this.P.stamp() }, x);
+                const n = Object.assign({ id: A.nid++, inst: p.inst, side, qty: lots * lot, lots, exit: true, grp, t: this.P.stamp() }, x);
                 A.orders.push(n);
                 if (fut && n.type === "LMT")
                     this.rest(A, n);
             };
-            const tp = fut ? (_a = o.tgt) !== null && _a !== void 0 ? _a : o.ulTP : o.tgt, sl = fut ? (_b = o.sl) !== null && _b !== void 0 ? _b : o.ulSL : o.sl;
-            if (sl)
-                add({
+            if (e.sl)
+                add(e.sl.prem || fut ? {
                     type: "SL",
-                    trig: sl,
+                    trig: fut ? Math.round(e.sl.v) : r2(e.sl.v),
                     why: "Stop-loss hit"
-                });
-            if (!fut && o.ulSL)
-                add({
+                } : {
                     type: "ULX",
-                    lvl: o.ulSL,
-                    dir: Math.sign(o.ulSL - S) || -1,
+                    lvl: r2(e.sl.v),
+                    dir: up ? -1 : 1,
                     why: "Nifty stop level hit"
                 });
-            if (tp)
-                add({
+            if (e.tp)
+                add(e.tp.prem || fut ? {
                     type: "LMT",
-                    px: tp,
+                    px: fut ? Math.round(e.tp.v) : r2(e.tp.v),
                     why: "Target hit"
-                });
-            if (!fut && o.ulTP)
-                add({
+                } : {
                     type: "ULX",
-                    lvl: o.ulTP,
-                    dir: Math.sign(o.ulTP - S) || 1,
+                    lvl: r2(e.tp.v),
+                    dir: up ? 1 : -1,
                     why: "Nifty target level hit"
                 });
-            this.trim(A, keyOf(o.inst));
+            const mine = A.orders.filter((o) => o.exit && keyOf(o.inst) === k);
+            if (mine.length === 2 && isTarget(mine[0]) !== isTarget(mine[1]))
+                for (const o of mine)
+                    o.grp = grp;
+            this.trim(A, k);
             this.tidy(A);
             A.ver++;
             this.settle();
+        }
+        grow(A, k) {
+            const lot = this.s.conf.lot, want = Math.abs(A.pos[k].q) / lot;
+            for (const tp of [true, false]) {
+                const L = A.orders.filter((o) => o.exit && keyOf(o.inst) === k && isTarget(o) === tp), more = want - L.reduce((n, o) => n + o.lots, 0);
+                if (!L.length || more <= 0)
+                    continue;
+                const o = L[L.length - 1];
+                o.lots += more;
+                o.qty = o.lots * lot;
+                A.ver++;
+                if (o.inst.type === "FUT" && o.type === "LMT")
+                    this.E.limit(own(A.uid), o.side, o.px, more, { ref: o.id });
+            }
+            this.settle();
+        }
+        exitAt(x) {
+            var _a;
+            if (x == null)
+                return x;
+            return Object.assign({ v: (_a = num(typeof x === "object" ? x.v : x)) !== null && _a !== void 0 ? _a : 0 }, typeof x === "object" && x.prem ? { prem: true } : {});
+        }
+        setExits(A, k, m) {
+            const p = A.pos[k];
+            if (!p)
+                return no("That position is already closed.");
+            if (A.shut)
+                return no("Your positions are being closed. Try again in a moment.");
+            const fut = p.inst.type === "FUT", q = this.quoteOf(p.inst), up = gainsUp(p.inst.type, p.q), e = {
+                tp: this.exitAt(m.tp),
+                sl: this.exitAt(m.sl)
+            }, f = (x) => fut ? fmt(x) : levelText(x);
+            if (e.tp === void 0 && e.sl === void 0)
+                return no("Nothing to change.");
+            for (const kind of ["tp", "sl"]) {
+                const x = e[kind];
+                if (!x)
+                    continue;
+                if (fut)
+                    x.v = Math.round(x.v);
+                const bad = x.prem && !fut ? crossedPrem(kind, x.v, q.ltp, p.q > 0) : crossed(kind, x.v, fut && kind === "tp" ? up ? Math.max(q.ltp, q.bid) : Math.min(q.ltp, q.ask) : this.E.d.last, up, f);
+                if (bad)
+                    return no(bad);
+            }
+            this.put(A, k, e);
+            return {
+                ok: true,
+                msg: "Saved."
+            };
+        }
+        move(A, id, m) {
+            var _a;
+            const o = A.orders.find((x) => x.id === id && !x.exit);
+            if (!o)
+                return no("That order no longer exists. It may have been filled.");
+            const fut = o.inst.type === "FUT", q = this.quoteOf(o.inst), sl = o.type === "SL", up = gainsUp(o.inst.type, o.side), f = (x) => fut ? fmt(x) : levelText(x), at = sl ? q.ltp : o.side > 0 ? q.ask : q.bid;
+            let price = m.price == null ? sl ? o.trig : o.px : (_a = num(m.price)) !== null && _a !== void 0 ? _a : 0;
+            if (fut)
+                price = Math.round(price);
+            if (!(price > 0))
+                return no("Enter a price.");
+            if (m.price != null) {
+                if (sl === o.side > 0 ? price <= at : price >= at)
+                    return no(sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${f(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${f(at)}).`);
+                if (fut && Math.abs(price / q.ltp - 1) > .1)
+                    return no("The price is more than 10% away from the market.");
+                const all = A.orders;
+                A.orders = all.filter((x) => x !== o);
+                const bad = this.poor(A, o.inst, o.side, o.qty, price);
+                A.orders = all;
+                if (bad)
+                    return no(bad);
+            }
+            const tp = this.exitAt(m.tp), st = this.exitAt(m.sl), b = Object.assign(Object.assign(Object.assign({}, bracketOf(o)), tp !== void 0 ? { tp } : {}), st !== void 0 ? { sl: st } : {});
+            if (fut)
+                for (const kind of ["tp", "sl"]) {
+                    const x = b[kind];
+                    if (x) {
+                        const bad = wrongSide(kind, x.v, price, up, f);
+                        if (bad)
+                            return no(bad);
+                    }
+                }
+            if (tp !== void 0) {
+                o.tgt = tp && (tp.prem || fut) ? tp.v : null;
+                o.ulTP = tp && !(tp.prem || fut) ? tp.v : null;
+            }
+            if (st !== void 0) {
+                o.sl = st && (st.prem || fut) ? st.v : null;
+                o.ulSL = st && !(st.prem || fut) ? st.v : null;
+            }
+            if (m.price != null) {
+                if (sl)
+                    o.trig = fut ? price : r2(price);
+                else
+                    o.px = fut ? price : r2(price);
+                if (fut && !sl) {
+                    for (const r of this.E.ordersOf(own(A.uid)))
+                        if (!r.tag && r.ref === o.id)
+                            this.E.cancel(r.id);
+                    this.rest(A, o);
+                    this.settle();
+                }
+            }
+            A.ver++;
+            return {
+                ok: true,
+                msg: "Order moved."
+            };
         }
         less(A, o, lots) {
             const lot = this.s.conf.lot;
@@ -6293,7 +6493,7 @@ var MAARG_MP = (function (exports) {
             return out;
         }
         does(w, a, m, now, A, inIt) {
-            var _a, _b, _c;
+            var _a, _b, _c, _d, _e;
             const s = this.s;
             if (s.st === "ended")
                 return no("This competition is over.");
@@ -6334,6 +6534,10 @@ var MAARG_MP = (function (exports) {
                 return this.cancel(A, (_a = int(m.id, 1, 1e9)) !== null && _a !== void 0 ? _a : 0);
             if (s.st === "lobby")
                 return no("The competition has not started yet.");
+            if (a === "exits")
+                return this.setExits(A, String((_b = m.key) !== null && _b !== void 0 ? _b : ""), m);
+            if (a === "move")
+                return this.move(A, (_c = int(m.id, 1, 1e9)) !== null && _c !== void 0 ? _c : 0, m);
             if (s.st === "paused")
                 return no("The Master paused the competition. Orders are possible again when it goes on.");
             if (!this.open)
@@ -6341,9 +6545,9 @@ var MAARG_MP = (function (exports) {
             if (A.shut)
                 return no("Your positions are being closed. Try again in a moment.");
             if (a === "order")
-                return this.order(A, (_b = m.o) !== null && _b !== void 0 ? _b : {});
+                return this.order(A, (_d = m.o) !== null && _d !== void 0 ? _d : {});
             if (a === "exit")
-                return this.exit(A, String((_c = m.key) !== null && _c !== void 0 ? _c : ""));
+                return this.exit(A, String((_e = m.key) !== null && _e !== void 0 ? _e : ""));
             if (a === "exitAll") {
                 const k = Object.keys(A.pos);
                 if (!k.length)
@@ -6829,12 +7033,12 @@ var MAARG_MP = (function (exports) {
             const o = A.orders.find((x) => x.id === id);
             if (!o)
                 return no("That order no longer exists.");
-            A.orders = A.orders.filter((x) => x !== o && !(o.exit && o.grp && x.grp === o.grp));
+            A.orders = A.orders.filter((x) => x !== o);
             this.tidy(A);
             A.ver++;
             return {
                 ok: true,
-                msg: "Cancelled."
+                msg: o.exit ? isTarget(o) ? "Target removed." : "Stop removed." : "Cancelled."
             };
         }
         exit(A, key) {
@@ -7319,6 +7523,7 @@ var MAARG_MP = (function (exports) {
                 now,
                 G,
                 speed: s.clock.speed,
+                can: 5,
                 until: s.clock.until,
                 ivx: this.P.ivx,
                 touch: [this.E.bestBid(), this.E.bestAsk()],

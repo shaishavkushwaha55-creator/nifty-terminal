@@ -246,11 +246,11 @@ describe('money and exits stay right (0.30.0)', () => {
     s.placeOrder({ instrument: inst, side: -1, lots: 3, type: 'MKT', bracket: { target: q.bid - 5, stop: q.bid + 5 } });
     expect(s.positionsDetailed()[0].lots).toBe(-2); expect(s.openOrders().map(o => [o.side, o.qty])).toEqual([[1, 130], [1, 130]]);
   });
-  it('two entries with their own exits: a part sold by hand comes off the older one', () => {
+  it('a second entry with its own target: one target and one stop count for the whole position (0.35.0)', () => {
     const s = live(), inst = atmCE(s), ask = s.quote(inst).ask, far = { target: ask + 60, stop: Math.max(0.05, ask - 60) };
     s.placeOrder({ instrument: inst, side: 1, lots: 2, type: 'MKT', bracket: far }); s.placeOrder({ instrument: inst, side: 1, lots: 3, type: 'MKT', bracket: { target: ask + 61 } });
     s.placeOrder({ instrument: inst, side: -1, lots: 1, type: 'MKT' });
-    expect(s.openOrders().map(o => [o.price ?? o.trigger, o.qty / 65])).toEqual([[ask + 60, 1], [far.stop, 2], [ask + 61, 3]]);      // targets 1 + 3 for 4 lots; the only stop keeps its 2
+    expect(s.openOrders().map(o => [o.price ?? o.trigger, o.qty / 65])).toEqual([[far.stop, 4], [ask + 61, 4]]);      // the newest target and the only stop, for the 4 lots that are left
   });
   it('waiting buy orders keep their money: two of them cannot spend the same cash', () => {
     const s = live(), inst = atmCE(s), q = s.quote(inst), px = Math.round(q.bid * 0.9), lots = Math.floor(300000 / (px * 65));

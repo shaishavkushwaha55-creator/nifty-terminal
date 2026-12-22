@@ -37,7 +37,8 @@ export function ObjectTree({ ds, version, selected, onSelect, currentTf }: Props
     onDragLeave: () => setDropOn(d => (d === folder ? null : d)),
     onDrop: (e: React.DragEvent) => drop(folder, e)
   });
-  const items = ds.list(), folders = ds.folderList();
+  // closed trades leave the chart and this list (0.35.0); their patches stay saved: they give the R in the Journal
+  const [past, setPast] = useState(false), all = ds.list(), gone = all.filter(d => d.patch?.closed && d.patch.pos).length, items = past ? all : all.filter(d => !(d.patch?.closed && d.patch.pos) || selected.includes(d.id)), folders = ds.folderList();
   const groups: { f: Folder | null; list: Drawing[] }[] = [...folders.map(f => ({ f, list: items.filter(d => d.folder === f.id) })), { f: null, list: items.filter(d => !d.folder || !ds.folders[d.folder]) }];
 
   const row = (d: Drawing) => {
@@ -122,6 +123,7 @@ export function ObjectTree({ ds, version, selected, onSelect, currentTf }: Props
           {!(f && f.collapsed) && <ul className="ot-list">{list.map(row)}</ul>}
         </div>
       ) : null)}
+      {gone > 0 && <button className="link-btn note" onClick={() => setPast(p => !p)} title="They stay saved for the Journal (planned stop and R). On the chart: chart settings, Closed trades">{past ? 'Hide closed trades' : `${gone} closed trade${gone === 1 ? '' : 's'} (kept for the Journal)`}</button>}
       {items.length > 0 && (!sureAll
         ? <button className="btn small danger" onClick={() => setSureAll(true)}>Delete all drawings…</button>
         : <div className="confirm" role="alert"><p>Delete all {items.length} drawings of this market? Undo (Ctrl+Z) can bring them back while the terminal stays open.</p>

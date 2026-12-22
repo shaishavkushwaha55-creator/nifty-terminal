@@ -291,6 +291,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [src, setSrc] = useState(boot.src);
   const [world, setWorld] = useState(boot.world);
   const [settings, setSettings] = useState(boot.settings);
+  const [ticketFut, setTicketFut] = useState(false);                                      // the order ticket stands on FUT: a new Long or Short patch plans futures (0.35.0)
   const [picked, setPicked] = useState<{ type: 'CE' | 'PE'; K: number } | null>(null);   // last contract clicked in the chain (patch links to it)
   const [tick, setTick] = useState<Tick>(() => boot.src.tick());
   const [tickKey, setTickKey] = useState(0);
@@ -553,13 +554,14 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => {
     if (!dsReady) return;
     const m = src.patchMarket(), now = m.now, from = alertNow.current ?? now;
-    const items: AlertPatch[] = [];
+    const items: AlertPatch[] = [], open = src.canSetExits ? src.positionsDetailed() : [];
+    const liveOf = (pos: { key: string; n?: number } | undefined, closed: boolean) => { const x = pos && !closed ? open.find(q => q.key === pos.key && (!q.n || !pos.n || q.n === pos.n)) : null; return x ? { live: { tp: !!x.tp, sl: !!x.sl } } : {}; };
     for (const d of ds.list()) {
       if (!d.patch || (d.kind !== 'long' && d.kind !== 'short') || d.pts.length < 3) continue;
       const geo = geoOf(d.kind, d.pts);
-      if (geo.g1 <= from) continue;                             // its time was over before the last check
+      if (geo.g1 <= from && !(d.patch.pos && (!d.patch.closed || (d.patch.pos.out ?? 0) >= from - 2))) continue;      // its time was over before the last check (a trade that is still open, or was closed just now, counts)
       const { c } = contractOf(geo, d.patch, m), held = m.positionLots(c);
-      items.push({ id: d.id, pid: d.patch.pid, geo, linked: held > 0 || !!d.patch.pos, inTrade: d.patch.inTrade, muted: d.patch.alerts === false, closed: !!d.patch.closed, closedBy: d.patch.pos?.how, from: d.patch.pos?.g0,
+      items.push({ id: d.id, pid: d.patch.pid, geo, linked: held > 0 || !!d.patch.pos, ...liveOf(d.patch.pos, !!d.patch.closed), inTrade: d.patch.inTrade, muted: d.patch.alerts === false, closed: !!d.patch.closed, closedBy: d.patch.pos?.how, from: d.patch.pos?.g0,
         label: contractText(c).replace(' · Buy', '').replace(' · Sell', ' sell') + (held > 0 ? ` ×${held}` : '') });
     }
     alertNow.current = now;
@@ -756,6 +758,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const marks: MarkBook = rp.src
     ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => openJournal('replay', id) }
     : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => openJournal('paper', id) };
+  const mayTrade = rp.src ? true : multi ? multi.open && tick.market !== 'closed' && (!arena || !!arena.hello?.me) : holding;
   const livePos = rp.src ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
   const localText = saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
   const sign = sync ? saveSign({ state: syncState, last: inDrive.current, since: sync.since, n: sync.unsaved, keeps: sync.keeps, now: Date.now() }) : { text: localText, tip: localText, tone: saved.ok ? 'ok' as const : 'bad' as const };
@@ -787,7 +790,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
-        <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
+        <ChartPanel canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}
@@ -798,7 +801,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           presets={presets} onPresets={savePresets} picked={picked} onNote={(text, act) => setToast({ text, act })} onChartSettings={() => setShowChart(true)} saved={savedLayouts} keys={settings.keys} onAction={onAction} onActive={setActiveChart} onAlertAt={price => { if (rp.src) setToast({ text: 'Alerts are for the live market. Leave the replay first.' }); else lineAt(price, true); }}
           onTradePatch={(d, r) => {
             if (d.patch) vds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
-            setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
+            setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.type === 'FUT' ? undefined : r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
             if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true });
           }}
           risk={riskPrefs}
@@ -812,7 +815,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
           following={following} marks={marks}
-          canTrade={rp.src ? true : multi ? multi.open && tick.market !== 'closed' && (!arena || !!arena.hello?.me) : holding} arena={arena} onAskRole={() => setShowRole(true)}
+          canTrade={mayTrade} onKind={k => setTicketFut(k === 'FUT')} onTraded={() => setPaperKey(k => k + 1)} arena={arena} onAskRole={() => setShowRole(true)}
           multi={multi ? { name: multi.name, players: multi.kind === 'tape' ? multi.board?.players ?? 0 : multi.view.players, closedText: multi.closedText } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
           risk={riskPrefs} openTab={dockOpenTab} />}

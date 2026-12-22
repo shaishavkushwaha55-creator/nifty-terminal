@@ -70,7 +70,7 @@ export function ChartSettings({ settings, onChange, onClose, second, flow }: Pro
               <div className="cs-row"><span>Above (%)</span><NumBox min={0} max={40} value={look.top} onValue={v => put({ top: v })} aria-label="Room above the candles in percent" /></div><div className="cs-row"><span>Below (%)</span><NumBox min={0} max={40} value={look.bottom} onValue={v => put({ bottom: v })} aria-label="Room below the candles in percent" /></div>
             </>}
             {tab === 'trading' && <><h3>Trades on the chart</h3>
-              {check("positions", "Open positions: entry line with P&L")}{check("pastTrades", "Closed trades: their box and result")}{check("quick", "Buy CE and Buy PE under the chart (they fill the order ticket)")}
+              {check("positions", "Open trades and waiting orders: lines with P&L, TP and SL")}{check("closedBoxes", "Closed trades: their box and result")}{check("quick", "Buy CE and Buy PE under the chart (they fill the order ticket)")}
               <p className="note">Price alerts, risk and P&L after charges are in Settings.</p></>}
           </div>
         </div>

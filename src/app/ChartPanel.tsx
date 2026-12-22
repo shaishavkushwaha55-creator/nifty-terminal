@@ -28,11 +28,12 @@ import { CHART_TYPES, RANGES, lookOf, type ChartType } from '../chart/look';
 import { favPreset, favTool, groupOf, isLocked, lockAll, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
-import { barsBetween, contractText, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
+import { barsBetween, contractText, futuresContract, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
 import { openPnl } from '../core/calc/pnl';
 import type { Drawing } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 import type { PatchView } from '../chart/Chart';
+import { tradeAct, tradeMarks, type Trades } from './tradeLines';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
 interface Props {
@@ -71,6 +72,10 @@ interface Props {
   risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void; picked: { type: 'CE' | 'PE'; K: number } | null;
   /** "Trade this patch": fill the paper order ticket from a patch (0.13.0). */
   onTradePatch: (d: Drawing, r: PatchPlan) => void;
+  /** Orders can be sent from this device; something about a trade was changed on the chart (0.35.0). */
+  canTrade: boolean; onTraded?: () => void;
+  /** New Long and Short patches plan futures, because the order ticket stands on FUT. */
+  futures?: boolean;
   /** A line at the bottom of the screen, with something to undo it (0.31.0). */
   onNote?: (text: string, act?: { label: string; run: () => void }) => void;
 }
@@ -140,18 +145,22 @@ export function ChartPanel(p: Props) {
       if (!d.patch || d.patch.closed) continue;
       const geo = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch(geo, d.patch, m, p.risk), linked = r.mode === 'POSITION';
       if (!d.patch.inTrade && !linked) continue;
-      const pr = patchProgress(geo, barsBetween(m1.bars, m1.n, geo.g0, Math.min(geo.g1, m.now + 1)), linked, m.now < geo.g1 ? m.spot : null);
+      const pr = patchProgress(geo, barsBetween(m1.bars, m1.n, geo.g0, Math.min(geo.g1, m.now + 1)), linked, m.now < geo.g1 ? m.spot : null, linked && p.src.canSetExits);
       let pnl: number | null = null;
       if (linked) {
-        const ps = positions.find(x => x.K === r.c.K && x.type === r.c.type && x.exp === r.c.exp && (x.qty > 0) === (r.c.side === 'buy'));
-        if (ps) pnl = Math.round(openPnl(ps, p.risk.charges));
-      } else if (pr.started) pnl = pnlAt(r, m.prem(r.c, m.spot, m.now), p.risk.charges);
+        const ps = positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
+        if (ps) pnl = Math.round(r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges));
+      } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges);
       out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
         pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr });
     }
     return out;
   }, [mkt, p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a trade was closed while its patch was open: the patch goes with it (0.35.0)
+  const wasOpen = useRef<string | null>(null);
+  useEffect(() => { const id = p.selected.length === 1 ? p.selected[0] : null, d = id ? p.ds.items[id] : null; if (id && d?.patch?.closed && wasOpen.current === id) { wasOpen.current = null; p.onSelect([]); } else wasOpen.current = id && d?.patch?.pos && !d.patch.closed ? id : null; }, [p.dsVersion, p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
@@ -190,6 +199,7 @@ export function ChartPanel(p: Props) {
     setActivePreset(pr.id); p.onTool(pr.kind);
   };
   useEffect(() => { if (!p.tool) setActivePreset(null); }, [p.tool]);
+  const tradesNow = (): Trades => ({ src: cbs.current.src, ds: cbs.current.ds, m: mktRef.current, risk: cbs.current.risk, can: cbs.current.canTrade }), redrawAll = () => { for (const c of allCharts()) c.requestDraw(); cbs.current.onTraded?.(); };
   const makeChart = (el: HTMLElement, i: 0 | 1) => {
     const c = new Chart(el, p.feed, p.pal, {
       onContext: info => cbs.current.onContext(info),
@@ -205,19 +215,8 @@ export function ChartPanel(p: Props) {
       onTextRequest: r => { textChart.current = i; setTextReq(r); },
       sessionSeconds: () => cbs.current.src.sessionSeconds(),
       snapLevels: () => cbs.current.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
-      // open paper positions: a thin line at the NIFTY level of the entry, with NIFTY points and live ₹ (one truth: the position)
-      positionLines: () => {
-        const P = cbs.current, spot = P.src.tick().spot;
-        return P.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => {
-          const opt = x.type === 'CE' || x.type === 'PE', up = x.type === 'PE' ? x.qty < 0 : x.qty > 0;
-          const ptsMove = (spot - (x.spotIn as number)) * (up ? 1 : -1);
-          const pnl = openPnl(x, P.risk.charges);                       // the same ₹ as the Positions card and the monitor (0.26.0)
-          const name = opt ? `${(x.K as number).toLocaleString('en-IN')} ${x.type}` : 'FUT';
-          return { g0: x.g0, p: x.spotIn as number, pnl,
-            text: `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${Math.abs(x.lots)} @${x.avg.toFixed(2)}`,
-            pnlText: `NIFTY ${ptsMove >= 0 ? '+' : '−'}${Math.abs(ptsMove).toFixed(1)} · ${signedRupees(pnl)}` };
-        });
-      }
+      // open trades and waiting futures orders with their lines and buttons (one truth: the account; 0.35.0)
+      trades: () => tradeMarks(tradesNow()), onTrade: a => { void tradeAct(tradesNow(), a, (text, bad) => { cbs.current.onNote?.(text); void bad; }, redrawAll); }, onTradeNote: text => cbs.current.onNote?.(text)
     });
     const P = cbs.current;
     c.set({ ...viewOf(i, P.chart), look: lookOf(P.chart.look), inds: readIndicators(P.chart.indicators), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray && !P.multi, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
@@ -225,7 +224,7 @@ export function ChartPanel(p: Props) {
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.list().map(x => x.patch?.pid)),
-        contract: pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' as const } : null, lots: null, inTrade: false };
+        contract: P.futures ? futuresContract(kind) : pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' as const } : null, lots: null, inTrade: false };
       const pts = newPatchPoints(kind, at, P.risk.rr, m.day);
       const tp = tpForRupeeRR(geoOf(kind, pts), patch, m, P.risk); if (tp != null) pts[1].p = tp;          // RR in ₹, like the panel shows it
       return { pts, patch };
@@ -235,13 +234,15 @@ export function ChartPanel(p: Props) {
       const m = mktRef.current, geo = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch(geo, d.patch, m, cbs.current.risk);
       const w = (g: number) => whenText(m, g, geo.g0);
       const at = (late: boolean, t: number) => (late ? w(geo.g1) : w(geo.g0 + t));
-      const avg = (late: boolean, t: number) => (late ? 'after the patch' : w(geo.g0 + t));
+      const avg = (late: boolean, t: number) => (late ? 'after the patch' : w(geo.g0 + t)), fut = r.c.type === 'FUT', linked = r.mode === 'POSITION';
+      const x = linked && d.patch.pos ? cbs.current.src.positionsDetailed().find(q => q.key === d.patch!.pos!.key) : null, tpSet = !x || !!x.tp, slSet = !x || !!x.sl, slLock = !!x && r.slNet > 0 && slSet;
       return {
+        tpSet, slSet, slLock,
         pid: d.patch.pid, inTrade: d.patch.inTrade || r.mode === 'POSITION', warn: !r.rrOk, isDefault: r.isDefault, linked: r.mode === 'POSITION', closed: !!d.patch.closed,
         result: (() => { const x = d.patch.closed ? d.patch.pos?.res : null; if (!x) return null; const v = x[0] - (cbs.current.risk.charges ? x[1] : 0); return { text: signedRupees(v), up: v >= 0 }; })(),
-        tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedRupees(r.tpNet)} · ${at(r.tpLate, r.tpT)}`, tpPos: r.tpNet >= 0,
-        slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedRupees(r.slNet)} · ${at(r.slLate, r.slT)}`, slPos: r.slNet >= 0,
-        chip: `${d.patch.pid} · ${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
+        tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: tpSet ? `${signedRupees(r.tpNet)}${fut ? '' : ` · ${at(r.tpLate, r.tpT)}`}` : cbs.current.src.canSetExits ? 'not set · drag it or press TP' : 'not set', tpPos: r.tpNet >= 0,
+        slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: slSet ? `${signedRupees(r.slNet)}${fut ? '' : ` · ${at(r.slLate, r.slT)}`}` : cbs.current.src.canSetExits ? 'not set · drag it or press SL' : 'not set', slPos: r.slNet >= 0,
+        chip: `${d.patch.pid} · ${fut ? `FUT ${geo.side === 'long' ? 'long' : 'short'}` : `${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''}`} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
         tpAvgG: r.tpLate ? null : geo.g0 + r.h.tTP, slAvgG: r.slLate ? null : geo.g0 + r.h.tSL,
         ruler: `${w(geo.g0)} → ${w(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
       };
@@ -486,7 +487,8 @@ export function ChartPanel(p: Props) {
             progress={(() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return null; const geo = geoOf(d.kind as 'long' | 'short', d.pts);
               const m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number }, bars = barsBetween(m1.bars, m1.n, geo.g0, geo.g1);
               if (!bars.length) return null; const last = m1.bars[m1.n - 1];
-              return patchProgress(geo, bars, planPatch(geo, d.patch, mkt, p.risk).mode === 'POSITION', last && last.g < geo.g1 ? mkt.spot : null); })()}
+              return patchProgress(geo, bars, planPatch(geo, d.patch, mkt, p.risk).mode === 'POSITION', last && last.g < geo.g1 ? mkt.spot : null, !!d.patch.pos && !d.patch.closed && p.src.canSetExits); })()}
+            trade={(() => { const d = p.ds.items[p.selected[0]], pos = d?.patch?.pos; if (!pos || d.patch!.closed || !p.src.canSetExits) return null; const x = p.src.positionsDetailed().find(q => q.key === pos.key && (!q.n || !pos.n || q.n === pos.n)); return x ? { t: tradesNow(), x, onSay: (text: string) => { if (text) p.onNote?.(text); }, onChanged: redrawAll } : null; })()}
             onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />
         )}
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (

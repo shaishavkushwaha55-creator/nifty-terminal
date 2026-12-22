@@ -6,10 +6,11 @@
 // Since 0.34.0 it can stand inside a minute, tick by tick (ticks.ts): the minute in progress and the candle around it on every timeframe
 // are as unfinished as a live market's, and a finished one is the market's own candle again.
 import type { Bar, Instrument, Market, Quote } from './market';
+import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
 import { expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
-import { cancelOrder, check, closePos, mtm, newAccount, place, setState, stateOf, tidy, type PaperMarket } from './paper';
+import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type ReplayTf = number | 'D' | 'W' | 'M';
@@ -162,6 +163,8 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   /** Minute i is over: it is the market's own candle from now on. */
   function finish() { k = TICKS; way = null; part = null; px = null; }
   let halt = false;                              // stop at once when the market closes a position by itself
+  /** Where on the chart an order waits: a NIFTY level, or the price of a futures order; null for a premium. */
+  const levelOf = (x: any): number | null => (x.type === 'ULX' ? x.lvl : x.inst.type === 'FUT' ? (x.type === 'SL' ? x.trig : x.px) : null);
   const autoExits = () => (A.closed as any[]).filter(t => t.exitWhy !== 'Manual exit').length;
   /** Plays minute i up to tick `to` for the open orders: along its way, exactly on every NIFTY-level exit it crosses, at both extremes and at
    *  every fourth tick. Which moments are looked at depends on the way alone, never on how fast it is played. False: stopped by an exit. */
@@ -172,10 +175,10 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
       if (!A.orders.length) { k = to; break; }
       const p = P[k];
       if (k > 0) {
-        const q = P[k - 1], dir = Math.sign(p - q), hit = (A.orders as any[]).filter(x => x.type === 'ULX' && (x.lvl - q) * dir > 0 && (p - x.lvl) * dir > 0).map(x => x.lvl as number).sort((x, y) => (x - y) * dir);
+        const q = P[k - 1], dir = Math.sign(p - q), hit = (A.orders as any[]).map(levelOf).filter((x): x is number => x != null && (x - q) * dir > 0 && (p - x) * dir > 0).sort((x, y) => (x - y) * dir);
         for (const lvl of hit) if (!at(lvl)) { k++; return false; }
       }
-      const look = k === 0 || k === w.a || k === w.b || (k + 1) % 4 === 0 || (A.orders as any[]).some(x => x.type === 'ULX' && x.lvl === p); k++;
+      const look = k === 0 || k === w.a || k === w.b || (k + 1) % 4 === 0 || (A.orders as any[]).some(x => levelOf(x) === p); k++;
       if (look && A.orders.length && !at(p)) return false;
     }
     return true;
@@ -233,6 +236,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     check: () => lock(() => check(A, view, spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),
     closePos: (k: string) => lock(() => closePos(A, view, k)),
+    setExits: (k: string, e: ExitChange) => lock(() => setExits(A, view, k, e)), moveOrder: (id: number, e: ExitChange & { price?: number }) => lock(() => moveOrder(A, view, id, e)),
     mtm: () => mtm(A, view), busy,
     paperState: () => stateOf(A), setPaperState: (st: any) => setState(A, st),
     // ----- only a replay has these -----

@@ -3,7 +3,9 @@
 // and the gatekeeper's Multiplayer fills use this same code. Moved here unchanged from market.ts.
 // 0.30.0: a target or stop never covers more than what is held, an order that only closes gets no target or stop of its own,
 // charges of futures, and (the private account) cash that waiting buy orders need is not offered twice.
+// 0.35.0: one target and one stop for a whole position (exits.ts): they can be set, moved and taken away while the trade runs, and grow and shrink with it.
 import { futuresCharges, roundTripCharges } from '../calc/charges';
+import { crossed, crossedPrem, exitsOf, gainsUp, isTarget, levelText, wrongSide, type ExitAt, type ExitChange } from '../exits';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface PaperMarket {
@@ -84,12 +86,46 @@ export function exec(A: any, m: PaperMarket, ord: any, px: number) {
   }
   fill(A, m, ord.inst, ord.side, ord.qty, px, ord.src);
   const now = A.pos[k]?.q || 0, opened = Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0; if (!(opened > 0)) return;      // it only closed something: no target or stop needed
-  const sp = m.spot(), grp = 'g' + ord.id, base = { inst: ord.inst, side: -ord.side, qty: opened, lots: opened / A.lot, exit: true, grp, t: m.stamp() };
-  if (ord.tgt) A.orders.push(Object.assign({ id: A.nid++, type: 'LMT', px: ord.tgt, why: 'Target hit' }, base));
-  if (ord.sl) A.orders.push(Object.assign({ id: A.nid++, type: 'SL', trig: ord.sl, why: 'Stop-loss hit' }, base));
-  if (ord.ulTP) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulTP, dir: Math.sign(ord.ulTP - sp) || 1, why: 'Nifty target level hit' }, base));
-  if (ord.ulSL) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulSL, dir: Math.sign(ord.ulSL - sp) || -1, why: 'Nifty stop level hit' }, base));
-  trim(A, k);
+  grow(A, k); const b = bracketOf(ord); if (b) put(A, m, k, b);                                                 // the newest target and stop count for the whole position
+}
+/** The target and stop an order brings along; null: none. */
+export function bracketOf(o: any): ExitChange | null {
+  const fut = o.inst.type === 'FUT', one = (prem: any, lvl: any): ExitAt | undefined => (prem ? { v: +prem, ...(fut ? {} : { prem: true }) } : lvl ? { v: +lvl } : undefined), tp = one(o.tgt, o.ulTP), sl = one(o.sl, o.ulSL);
+  return tp || sl ? { ...(tp ? { tp } : {}), ...(sl ? { sl } : {}) } : null;
+}
+/** Exits cover all of a position that became larger (trim() makes them smaller with it). */
+function grow(A: any, k: string) {
+  const p = A.pos[k], want = p ? Math.abs(p.q) : 0;
+  for (const tp of [true, false]) { const L = A.orders.filter((o: any) => o.exit && ikey(o.inst) === k && isTarget(o) === tp), sum = L.reduce((n: number, o: any) => n + o.qty, 0); if (!L.length || sum >= want) continue; const o = L[L.length - 1]; o.qty += want - sum; o.lots = o.qty / A.lot; }
+}
+/** Puts the target and the stop of a position where `e` says, for all of it; what `e` does not name stays. */
+function put(A: any, m: PaperMarket, k: string, e: ExitChange) {
+  const p = A.pos[k], up = gainsUp(p.inst.type, p.q), fut = p.inst.type === 'FUT', q = Math.abs(p.q);
+  A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k && (isTarget(o) ? e.tp : e.sl) !== undefined));
+  const base = { inst: p.inst, side: -Math.sign(p.q), qty: q, lots: q / A.lot, exit: true, grp: 'p' + (p.n || 0), t: m.stamp() };
+  if (e.tp) A.orders.push({ id: A.nid++, ...(e.tp.prem || fut ? { type: 'LMT', px: e.tp.v, why: 'Target hit' } : { type: 'ULX', lvl: e.tp.v, dir: up ? 1 : -1, why: 'Nifty target level hit' }), ...base });
+  if (e.sl) A.orders.push({ id: A.nid++, ...(e.sl.prem || fut ? { type: 'SL', trig: e.sl.v, why: 'Stop-loss hit' } : { type: 'ULX', lvl: e.sl.v, dir: up ? -1 : 1, why: 'Nifty stop level hit' }), ...base });
+  A.ver++;
+}
+/** The target and the stop of a position now. */
+export const exits = (A: any, k: string) => exitsOf(A.orders.filter((o: any) => o.exit && ikey(o.inst) === k));
+/** Sets, moves or takes away the target or the stop of an open position; null when done, or why not. */
+export function setExits(A: any, m: PaperMarket, k: string, e: ExitChange): string | null {
+  const p = A.pos[k]; if (!p || !p.q) return 'That position is already closed.'; const fut = p.inst.type === 'FUT', q = m.quote(p.inst), now = fut ? q.ltp : m.spot();
+  for (const kind of ['tp', 'sl'] as const) { const x = e[kind]; if (!x) continue; const bad = x.prem && !fut ? crossedPrem(kind, x.v, q.ltp, p.q > 0) : crossed(kind, x.v, now, gainsUp(p.inst.type, p.q), levelText); if (bad) return bad; }
+  put(A, m, k, e); return null;
+}
+/** Moves an order that waits: its price, and the target and stop it will bring along. */
+export function moveOrder(A: any, m: PaperMarket, id: number, e: ExitChange & { price?: number }): string | null {
+  const o = A.orders.find((x: any) => x.id === id && !x.exit); if (!o) return 'That order no longer exists.';
+  const q = m.quote(o.inst), sl = o.type === 'SL', price = e.price ?? (sl ? o.trig : o.px), fut = o.inst.type === 'FUT', up = gainsUp(o.inst.type, o.side);
+  if (!(price > 0)) return 'Enter a price.';
+  if (e.price != null && (sl === o.side > 0 ? price <= (sl ? q.ltp : q.bid) : price >= (sl ? q.ltp : q.ask))) return sl ? `A ${o.side > 0 ? 'buy' : 'sell'} stop order must stay ${o.side > 0 ? 'above' : 'below'} the price (${levelText(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? 'buy' : 'sell'} limit stays ${o.side > 0 ? 'below' : 'above'} the price (${levelText(q.ltp)}).`;
+  const b = { ...bracketOf(o), ...(e.tp !== undefined ? { tp: e.tp } : {}), ...(e.sl !== undefined ? { sl: e.sl } : {}) };
+  if (fut) for (const kind of ['tp', 'sl'] as const) { const x = b[kind]; if (x) { const bad = wrongSide(kind, x.v, price, up, levelText); if (bad) return bad; } }
+  if (sl) o.trig = price; else o.px = price;
+  if (e.tp !== undefined) { o.tgt = e.tp && (e.tp.prem || fut) ? e.tp.v : null; o.ulTP = e.tp && !(e.tp.prem || fut) ? e.tp.v : null; } if (e.sl !== undefined) { o.sl = e.sl && (e.sl.prem || fut) ? e.sl.v : null; o.ulSL = e.sl && !(e.sl.prem || fut) ? e.sl.v : null; }
+  A.ver++; return null;
 }
 
 /** Settles expired options at their intrinsic value and fills every order whose condition is met now. hi/lo: the
@@ -97,7 +133,7 @@ export function exec(A: any, m: PaperMarket, ord: any, px: number) {
 export function check(A: any, m: PaperMarket, hi: number, lo: number) {
   const sp = m.spot(), over = (exp: number) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
   for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && over(p.inst.exp)) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
-  const stopFirst = (o: any) => (o.type === 'ULX' && /stop/i.test(o.why || '') ? 0 : 1);           // target and stop level both inside one step: the stop counts
+  const stopFirst = (o: any) => (o.exit && !isTarget(o) ? 0 : 1);           // target and stop level both inside one step: the stop counts
   for (const o of A.orders.slice().sort((a: any, b: any) => stopFirst(a) - stopFirst(b))) {
     if (!A.orders.includes(o)) continue;
     if (o.inst.type !== 'FUT' && over(o.inst.exp)) { A.orders = A.orders.filter((x: any) => x !== o); A.ver++; continue; }
@@ -105,12 +141,12 @@ export function check(A: any, m: PaperMarket, hi: number, lo: number) {
       if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) { const q = m.quote(o.inst); A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? q.ask : q.bid); }
       continue;
     }
-    const q = m.quote(o.inst);
-    if (o.type === 'LMT') { if (o.side > 0 ? q.ask <= o.px : q.bid >= o.px) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px)); } }
-    else if (o.type === 'SL') { if (o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? q.ask : q.bid); } }
+    const q = m.quote(o.inst), fut = o.inst.type === 'FUT';                     // futures trade at the chart's price: every price of the step counts, not only its last one (0.35.0)
+    if (o.type === 'LMT') { const now = o.side > 0 ? q.ask <= o.px : q.bid >= o.px; if (now || (fut && (o.side > 0 ? lo <= o.px : hi >= o.px))) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, !now ? o.px : o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px)); } }
+    else if (o.type === 'SL') { if (fut ? (o.side > 0 ? hi >= o.trig : lo <= o.trig) : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? q.ask : q.bid); } }
   }
 }
-export function cancelOrder(A: any, id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o && !(o.grp && x.grp === o.grp && o.exit)); A.ver++; }
+export function cancelOrder(A: any, id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o); A.ver++; }      // only this one (0.35.0): a target without a stop is allowed, and the other way round
 export function closePos(A: any, m: PaperMarket, k: string) { const p = A.pos[k]; if (!p || !p.q) return; const q = m.quote(p.inst); A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k)); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
 export function mtm(A: any, m: PaperMarket) { let u = 0; for (const k in A.pos) { const p = A.pos[k]; if (p.q) { const q = m.quote(p.inst); u += (q.ltp - p.avg) * p.q; } } return { real: A.real, unreal: u, total: A.real + u }; }
 /** The account as plain data, and putting it back. */

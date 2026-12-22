@@ -19,7 +19,7 @@ export interface FullLook {
   // Canvas
   vGrid: boolean; hGrid: boolean; breaks: boolean; cross: LineKind; crossWidth: number; top: number; bottom: number;
   // Trading
-  positions: boolean; pastTrades: boolean; /** Buy CE and Buy PE under the chart: they fill the ticket */ quick: boolean;
+  positions: boolean; closedBoxes: boolean; /** Buy CE and Buy PE under the chart: they fill the ticket */ quick: boolean;
 }
 /** Colours that follow the theme until the user picks his own. */
 export interface LookColors { upBorder?: string; dnBorder?: string; upWick?: string; dnWick?: string; line?: string; bg2?: string; crossColor?: string; axisText?: string; breakColor?: string }
@@ -27,7 +27,7 @@ export type ChartLook = Partial<FullLook> & LookColors;
 export const DEFAULT_LOOK: FullLook = {
   body: true, border: true, wick: true, byPrev: false, sTitle: true, sOhlc: true, sChange: true, sVol: false, sFlow: true,
   scale: 'linear', invert: false, lastLine: true, lastTag: true, countdown: true, hiLo: false, plus: true,
-  vGrid: true, hGrid: true, breaks: false, cross: 'dashed', crossWidth: 1, top: 6, bottom: 6, positions: true, pastTrades: true, quick: true
+  vGrid: true, hGrid: true, breaks: false, cross: 'dashed', crossWidth: 1, top: 6, bottom: 6, positions: true, closedBoxes: false, quick: true
 };
 export const lookOf = (l?: ChartLook | null): FullLook & LookColors => ({ ...DEFAULT_LOOK, ...(l ?? {}) });
 export const dashFor = (k: LineKind, w = 1) => (k === 'solid' ? [] : k === 'dotted' ? [w, 3 * w] : [4 * w, 4 * w]);

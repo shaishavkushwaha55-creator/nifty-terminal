@@ -32,6 +32,8 @@ const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega'; label: string; h
 interface Props {
   xray: boolean; tickKey: number; src: SimSource; chain: OptionChain; tick: Tick; seed: number; steps: number; speed: number; playing: boolean;
   canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
+  /** What the order ticket stands on; a target or stop was changed in the Positions card (0.35.0). */
+  onKind?: (k: 'CE' | 'PE' | 'FUT') => void; onTraded?: () => void;
   ds: DrawingSet; dsVersion: number; selDrawing: string[]; onSelDrawing: (ids: string[]) => void; tf: TF;
   onPick: (type: 'CE' | 'PE', K: number) => void;
   /** A ticket filled from a patch ("Trade this patch"). */
@@ -53,7 +55,7 @@ interface Props {
   openTab?: { tab: 'objects' | 'trade'; n: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole }: Props) {
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
@@ -113,7 +115,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
         </section>
       )}
-      {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
+      {tab === 'trade' && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} />}
       {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
       {tab === 'desk' && arena && desk && <DeskTab key={arena.hello!.me!.role} feed={arena} />}

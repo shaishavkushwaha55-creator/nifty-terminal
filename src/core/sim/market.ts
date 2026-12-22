@@ -6,7 +6,8 @@
 import { genRealisticIntraday, type DayInfo } from './history';
 import { NSE_HOLIDAYS } from './nseHolidays';
 import { makeSim, type Candle, type SimState } from './engine';
-import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, mtm as paperMtm, stateOf, setState, tidy, type PaperMarket } from './paper';
+import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, setExits as paperExits, moveOrder as paperMove, mtm as paperMtm, stateOf, setState, tidy, type PaperMarket } from './paper';
+import type { ExitChange } from '../exits';
 import { NIGHT_MIN, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
 export { NIGHT_MIN };
 
@@ -248,6 +249,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   }
   const cancelOrder = (id: number) => paperCancel(A, id);
   const closePos = (k: string) => paperClose(A, view, k);
+  const setExits = (k: string, e: ExitChange) => paperExits(A, view, k, e), moveOrder = (id: number, e: ExitChange & { price?: number }) => paperMove(A, view, id, e);
   const mtm = () => paperMtm(A, view);
   const busy = () => Object.values(A.pos).some((p: any) => p.q) || A.orders.length > 0;
   /** The paper account as plain data (saved with the market), and putting it back after a reload. */
@@ -257,6 +259,6 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
 
   S.gen = 0;
   return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, mtm, busy, paperState, setPaperState, tidyPaper };
+    bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

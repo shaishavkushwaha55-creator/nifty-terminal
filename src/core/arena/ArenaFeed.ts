@@ -20,7 +20,7 @@ export interface MasterPlayer { uid: string; name: string; lid: string; role: Ro
 export interface MasterView { code: string; codeOn: boolean; ask: boolean; days: number; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
 interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
 interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
-export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
+export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
 
 /** The server speaks of a pause; on the screens it is the market that closes and opens (0.33.1). One place for the words. */
@@ -60,8 +60,9 @@ export class ArenaFeed {
   private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private busy = false; private per = 0; private due = 0;
 
   constructor(private gate: Gateway, readonly eng: TapeEngine, readonly src: SimSource, readonly mp: ArenaPublic, readonly device: string, /** this person's own id in the ranking */ readonly uid: string, first: Answer) {
-    this.view = first.view!;
+    this.view = first.view!; src.priceStep = 1;
     src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: key => this.order({ a: 'exit', key: this.serverKey(key) }) };
+    if ((this.view.can ?? 0) >= 5) { src.remote.exits = (key, e) => this.order({ a: 'exits', key: this.serverKey(key), ...e }); src.remote.move = (id, e) => this.order({ a: 'move', id, ...e }); }
     this.take(first, true);
   }
   /** Loads the whole market of the competition this person is in. */

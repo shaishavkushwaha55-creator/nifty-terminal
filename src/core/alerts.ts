@@ -68,6 +68,8 @@ export interface AlertPatch {
    *  the drawings loaded, or sent from the device that runs the market); what happened since the fill still rings,
    *  as long as it happened after this device started watching. */
   from?: number;
+  /** An open trade whose target and stop are orders (0.35.0): only what is set rings, and TP or SL ring when the order was filled. */
+  live?: { tp: boolean; sl: boolean };
   /** Contract and lots, for the message. */
   label: string;
 }
@@ -117,14 +119,14 @@ export class AlertEngine {
       seen.add(p.id);
       const geo = p.geo, sig = sigOf(p), lv = levelsOf(geo), H = rearmPts(geo), up = geo.side === 'long';
       const inWin = (g: number) => g >= geo.g0 && g < geo.g1;
-      const pr = patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, now + 1)), p.linked, now < geo.g1 ? spot : null);
+      const pr = patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, now + 1)), p.linked, now < geo.g1 ? spot : null, !!p.live), hasTp = !p.live || p.live.tp, hasSl = !p.live || p.live.sl;
       let s = this.st.get(p.id);
       if (!s || s.sig !== sig) {
         // first sight: note where things are and ring nothing — except for a patch made for a fill that is seen late:
         // it starts from the fill (or from when this device started watching, if later) and reads on from there
         const late = !s && p.from != null && p.from < now ? Math.max(p.from, this.startG!) : null;
         const at = late ?? now;
-        const ref = late != null ? patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, at + 1)), p.linked, null) : pr;
+        const ref = late != null ? patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, at + 1)), p.linked, null, !!p.live) : pr;
         const cur = barsBetween(bars, n, at, at + 1)[0] ?? null, px = late != null && cur ? cur.c : spot;
         const lvState = (L: number): LevelState => {
           const touchedNow = !!cur && cur.l <= L && cur.h >= L;
@@ -140,7 +142,7 @@ export class AlertEngine {
         if (!prefs.on || p.muted || !prefs.kinds[kind]) return;
         out.push({ key: `${p.id}:${kind}:${g}`, id: p.id, pid: p.pid, kind, tone, g, level, title: `${p.pid} · ${title}`, text: `${p.label} · ${text}` });
       };
-      const finished = s.decided != null || s.timeDone;
+      const finished = s.decided != null || (s.timeDone && !(p.closed && p.closedBy));
       let stopG = Infinity;          // TP or SL decided in this check: the levels are read only up to that minute
       // 1) entry, TP and SL: the same truth as the patch's water levels
       if (!finished) {
@@ -157,7 +159,7 @@ export class AlertEngine {
           stopG = now; s.decided = p.closedBy;
           if (p.closedBy === 'tp') ring('tp', now, geo.tp, 'TP hit', 'the target order was filled'); else ring('sl', now, geo.sl, 'SL hit', 'the stop order was filled');
         }
-        if (!s.decided && pr.started && !s.nearDone && pr.favPct * 100 >= prefs.nearTpPct) {
+        if (!s.decided && hasTp && pr.started && !s.nearDone && pr.favPct * 100 >= prefs.nearTpPct) {
           s.nearDone = true; ring('near-tp', now, geo.en + (geo.tp - geo.en) * prefs.nearTpPct / 100, `${prefs.nearTpPct}% to TP`, `TP ${fmt(geo.tp)} is ${fmt(Math.abs(geo.tp - spot))} pts away`);
         }
       }
@@ -180,10 +182,10 @@ export class AlertEngine {
             const d = touch('en', lv.en);
             if (d) ring('back-entry', b.g, lv.en, 'Back at entry', `NIFTY back at ${fmt(lv.en)}, from the ${towardTp(d) ? 'SL' : 'TP'} side`);
             const h = touch('half', lv.half);
-            if (h && !towardTp(h)) ring('half-sl', b.g, lv.half, 'Halfway to SL', `NIFTY at ${fmt(lv.half)}, 50% of the way to SL ${fmt(geo.sl)}`);
+            if (h && hasSl && !towardTp(h)) ring('half-sl', b.g, lv.half, 'Halfway to SL', `NIFTY at ${fmt(lv.half)}, 50% of the way to SL ${fmt(geo.sl)}`);
           } else { touch('en', lv.en); touch('half', lv.half); }
           const gd = touch('gann', lv.gann);
-          if (gd) {
+          if (gd && hasTp && hasSl) {
             const tt = towardTp(gd);
             ring('gann', b.g, lv.gann, `Gann 0.5 crossed toward ${tt ? 'TP' : 'SL'}`,
               s.started ? `NIFTY at ${fmt(lv.gann)}, the middle of TP and SL`

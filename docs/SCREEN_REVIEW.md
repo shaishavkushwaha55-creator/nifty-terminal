@@ -83,6 +83,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control: Competition | Improve ✓ | Start, pause, speed, end, requests, roles, capital. "Remove?" jaisa sawaal ab screen par hi rehta hai, chahe list kitni lambi ho. |
 | Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
 | Settings: Invite friends (0.33.0) | Naya ✓ | Code jab chaho, link mein code saath jata hai; sirf aapko dikhta hai. |
+| Trade ki entry line: TP, SL, × (0.35.0) | Naya ✓ | Target aur stop chart par hi drag hote hain; panel, patch aur line par hamesha wahi number. |
+| Futures ka patch (0.35.0) | Improve ✓ | Strike, premium, Greeks hata diye; long/short, lots, points, ₹, margin. |
+| Band trade ka dabba chart par (0.35.0) | Remove ✓ | Trade band hote hi chart saaf; Settings se wapas la sakte ho. |
 | Bar Replay: chalti candle (0.34.0) | Improve ✓ | Candle ab tick by tick banti hai; 15m se 4h par jao to 4h ki adhuri candle dikhti hai. |
 | Open market / Close market (0.33.1) | Naya ✓ | Chart ke upar ek button, sabka market ek saath. "Pause" shabd se samajh nahi aata tha. |
 | Upar ka "Saved" nishan (0.33.0) | Improve ✓ | Hara: Drive mein. Peela: is device par, Drive baaki. Laal: kahin nahi. |

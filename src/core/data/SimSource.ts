@@ -6,6 +6,8 @@ import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
 import { available, freeCash } from '../sim/paper';
+import { exitsOf, gainsUp, type ExitChange } from '../exits';
+import { marginOf } from '../arena/margin';
 import type { TapeEngine } from '../mp/TapeEngine';
 import { MP_HISTORY } from '../mp/tape';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
@@ -247,7 +249,7 @@ export class SimSource implements DataSource {
 
   // ----- Multiplayer (0.21.1): the gatekeeper keeps the account and fills the orders -----
   /** Set by MultiFeed: sends orders, cancels and exits to the gatekeeper and puts its answer into this account. */
-  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string): Promise<OrderResult> } | null = null;
+  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string): Promise<OrderResult>; /** 0.35.0; absent on a server that cannot do it yet */ exits?(key: string, e: ExitChange): Promise<OrderResult>; move?(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> } | null = null;
   /** The account as the gatekeeper has it (day numbers already in this market's numbering). */
   applyRemote(state: unknown, lot: number, cash0: number) {
     this.mk.A.lot = lot; this.mk.A.cash0 = cash0;
@@ -306,6 +308,22 @@ export class SimSource implements DataSource {
     if (!this.mk.isLive() || this.atClose) return 'Positions can be closed while the live market is open.';
     this.mk.closePos(key); this.paperChanged(); return null;
   }
+  /** The market's price step: a competition's futures trade in whole points. */
+  priceStep = 0.05;
+  /** The target and the stop of an open position can be changed here (0.35.0). */
+  get canSetExits() { return this.multi ? !!this.remote?.exits : true; }
+  /** Sets, moves or takes away the target or the stop of an open position. One answer for the chart, the patch and the Positions card. */
+  async setExits(key: string, e: ExitChange): Promise<OrderResult> {
+    if (this.multi) return this.remote?.exits ? this.remote.exits(key, e) : { ok: false, message: 'The server of this Multiplayer market cannot change a target or stop yet.' };
+    if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) first.' };
+    const bad = this.mk.setExits(key, e); this.paperChanged(); this.emit(); return { ok: bad === null, message: bad };
+  }
+  /** Moves an order that waits: its price, and the target and stop it brings along. */
+  async moveOrder(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> {
+    if (this.multi) return this.remote?.move ? this.remote.move(id, e) : { ok: false, message: 'The server of this Multiplayer market cannot move an order yet. Cancel it and place a new one.' };
+    if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) first.' };
+    const bad = this.mk.moveOrder(id, e); this.paperChanged(); this.emit(); return { ok: bad === null, message: bad };
+  }
   quote(i: OrderRequest['instrument']) { return this.mk.quote(SimSource.inst(i) as never); }
   /** Strikes around the money for one expiry (day index from expiryList). */
   strikes(expiry: number, width = 10) { return this.mk.chain(expiry, width).rows.map(r => r.K); }
@@ -313,18 +331,22 @@ export class SimSource implements DataSource {
   get lotSize() { return this.mk.A.lot as number; }
   openOrders() {
     return (this.mk.A.orders as any[]).map(o => ({ id: o.id as number, name: this.mk.iname(o.inst), side: o.side as number, qty: o.qty as number, type: o.type as string,
-      price: o.px as number | undefined, trigger: o.trig as number | undefined, level: o.lvl as number | undefined, exit: !!o.exit, why: (o.why || '') as string, placed: o.t as string }));
+      price: o.px as number | undefined, trigger: o.trig as number | undefined, level: o.lvl as number | undefined, exit: !!o.exit, why: (o.why || '') as string, placed: o.t as string,
+      /** for the chart (0.35.0): what it is an order for, and the target and stop it brings along */
+      inst: o.inst.type as string, tgt: (o.tgt ?? o.ulTP ?? null) as number | null, stop: (o.sl ?? o.ulSL ?? null) as number | null }));
   }
   positionsDetailed() {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
-      const p = A.pos[k], q = this.mk.quote(p.inst);
+      const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
       return { key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
         pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
         /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
-        spotIn: (p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits,
+        spotIn: (fut ? p.avg : p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits,
+        /** the target and the stop now (0.35.0), and whether the trade gains when the chart rises */
+        tp: own.tp, sl: own.sl, up: gainsUp(p.inst.type, p.q),
         /** targets and stops on the premium (0.30.0: the patch of the trade shows them as NIFTY levels) */
         premExits: (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && (o.type === 'LMT' || o.type === 'SL')).map(o => (o.type === 'LMT' ? o.px : o.trig) as number) };
     });
@@ -347,7 +369,7 @@ export class SimSource implements DataSource {
     }
     const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
     const T = (exp: number, g: number) => { const left = exp * DAY + DAY - 1 - g; return left <= 0 ? 0 : (left + Math.max(0, exp - Math.floor(g / DAY)) * NIGHT_MIN) / (DAY * 252); };   // nights count too (0.19.1)
-    const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type);
+    const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type as 'CE' | 'PE');
     const prem = (c: PatchContract, S: number, g: number) => r05(raw(c, S, g).p);
     const exps = mk.expiries();
     const bal = this.getBalance().available;
@@ -356,7 +378,7 @@ export class SimSource implements DataSource {
       greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: mk.iv(c.K, S, c.exp) * 100 }; },
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
-      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, sigma: this.sigmaCache.v,
+      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, futMargin: marginOf(null, mk.spot() as number) * (A.lot as number), sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
       dayLabel: g => mk.dlabel(Math.floor(g / DAY)) as string,

@@ -1,7 +1,7 @@
 // The Long/Short patch must give the numbers of the approved design (P1 and P3 in "Patch ki poori jaankari").
 import { describe, expect, it } from 'vitest';
 import { optionPrice, greeks } from '../src/core/calc/options';
-import { contractOf, geoOf, movePatchHandle, newPatchPoints, nextPid, planPatch, sigmaFromBars, type PatchContract, type PatchMarket } from '../src/core/patch';
+import { contractOf, contractText, futuresContract, geoOf, movePatchHandle, movePatchSide, newPatchPoints, nextPid, planPatch, pnlAt, sigmaFromBars, syncTradePatches, tpForRupeeRR, type OpenOption, type PatchAction, type PatchContract, type PatchMarket } from '../src/core/patch';
 
 // The design's market: one day, g = minutes after 09:15, expiry 7.2 days away at 10:45, IV with skew, rate 6.5%.
 const SREF = 25032.4, RATE = 0.065;
@@ -9,9 +9,9 @@ const ivOf = (K: number) => 0.132 + 0.11 * Math.pow((K - SREF) / 1000, 2) - 0.00
 const daysAt = (m: number) => 7.2 + (90 - m) / 1440;
 const hhmm = (m: number) => { const t = 555 + Math.round(m); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
 const design = (held: Record<string, number> = {}): PatchMarket => ({
-  prem: (c, S, g) => optionPrice({ type: c.type, spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }),
-  greeks: (c, S, g) => { const x = greeks({ type: c.type, spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }); return { delta: x.delta, gamma: x.gamma, thetaDay: x.thetaPerDay, vega: x.vega, iv: x.iv }; },
-  expiryFor: () => 7, expiryLabel: () => '21 Mar (W)', strikeStep: 50, lotSize: 65, freezeQty: 1800, balance: 236180, sigma: 3.3,
+  prem: (c, S, g) => optionPrice({ type: c.type as 'CE' | 'PE', spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }),
+  greeks: (c, S, g) => { const x = greeks({ type: c.type as 'CE' | 'PE', spot: S, strike: c.K, days: daysAt(g), iv: ivOf(c.K), rate: RATE }); return { delta: x.delta, gamma: x.gamma, thetaDay: x.thetaPerDay, vega: x.vega, iv: x.iv }; },
+  expiryFor: () => 7, expiryLabel: () => '21 Mar (W)', strikeStep: 50, lotSize: 65, freezeQty: 1800, balance: 236180, futMargin: 195000, sigma: 3.3,
   positionLots: (c: PatchContract) => held[`${c.K}${c.type}`] ?? 0, positionAvg: () => null, dayLabel: () => '14 Mar', day: 375, clock: hhmm, spot: 25032.4, now: 97
 });
 const RISK = { minLoss: 20000, maxLoss: 30000, rr: 2, charges: true };
@@ -128,7 +128,7 @@ describe('Trades and patches share the paper position (0.13.0)', () => {
     expect(tradableNow({ side: 'short', g0: 0, g1: 10, en: 100, tp: 80, sl: 110 }, 111)).toMatch(/past the SL/);
     expect(syncTradePatches([made], [], 2)).toEqual([{ op: 'update', id: 'd1', patch: { ...made.patch, inTrade: false, closed: true } }]);
     expect(syncTradePatches([{ ...made, patch: { ...made.patch, closed: true, inTrade: false } }], [], 2)).toEqual([]);
-    expect(syncTradePatches([], [{ ...pos, type: 'FUT', K: undefined, exp: undefined }], 2)).toEqual([]);           // futures: entry line only
+    expect(syncTradePatches([], [{ ...pos, type: 'FUT', K: undefined, exp: undefined }], 2)).toMatchObject([{ op: 'create', side: 'long', patch: { contract: { type: 'FUT' } } }]);           // futures have a patch of their own since 0.35.0
   });
   it('a closed trade remembers when it ended and what it made; opened again in the same minute it is a new trade (0.30.0)', async () => {
     const { syncTradePatches } = await import('../src/core/patch');
@@ -208,5 +208,31 @@ describe('Where the market got to inside a patch (0.13.1)', () => {
     expect(patchProgress(geo, [{ g: 0, h: 104, l: 102 }], false, 103).started).toBe(false);
     expect(patchProgress(geo, [{ g: 0, h: 104, l: 102 }], true, 103).nowPct).toBeCloseTo(0.15, 10);   // a position starts at once
     expect(patchProgress(geo, [{ g: 7, h: 121, l: 89 }], true, null).decided).toBe('both');
+  });
+});
+
+describe('the futures patch (0.35.0)', () => {
+  const m = design(), F = (side: 'long' | 'short', q: number, avg: number, more: Partial<OpenOption> = {}): OpenOption => ({ key: 'FUT', n: 7, type: 'FUT', qty: q, g0: 100, spotIn: avg, tp: null, sl: null, ...more, niftyExits: [more.tp, more.sl].filter((v): v is number => v != null) });
+  const long = geoOf('long', [{ g: 100, p: 25000 }, { g: 300, p: 25060 }, { g: 300, p: 24970 }]), short = geoOf('short', [{ g: 100, p: 25000 }, { g: 300, p: 24940 }, { g: 300, p: 25030 }]), data = (lots: number | null = null) => ({ pid: 'P9', contract: futuresContract('long'), lots, inTrade: false });
+  it('₹ = points × quantity, by hand; risk:reward from the points; margin in place of a premium; no Greeks, no theta', () => {
+    for (const [geo, side] of [[long, 'buy'], [short, 'sell']] as const) {
+      const r = planPatch(geo, data(3), m, RISK); expect(r.c).toMatchObject({ type: 'FUT', side }); expect(r.q).toBe(195); expect([r.tpNet, r.slNet]).toEqual([60 * 195, -30 * 195]); expect(r.rr).toBe(2); expect(r.need).toBe(3 * 195000); expect([r.theta10, r.flatEnd, r.tpTheta, r.slTheta]).toEqual([0, 0, 0, 0]); expect(r.rows).toEqual([]);
+      expect(pnlAt(r, 25012, true)).toBe((side === 'buy' ? 12 : -12) * 195); expect(contractText(r.c)).toBe(side === 'buy' ? 'NIFTY FUT · Buy' : 'NIFTY FUT · Sell');
+    }
+  });
+  it('lots: the smaller of the risk limit and what the margin allows', () => { const r = planPatch(long, data(), m, RISK); expect(r.lot.riskPerLot).toBe(30 * 65); expect([r.lot.nRisk, r.lot.nFund, r.lots]).toEqual([15, 1, 1]); expect(planPatch(long, data(), { ...m, balance: 5_000_000 }, RISK).lots).toBe(15); expect(tpForRupeeRR(long, data(), m, RISK, 3)).toBe(25090); });
+  it('a futures trade gets its patch: Long or Short, entry at the average, target and stop where the account has them', () => {
+    const [a] = syncTradePatches([], [F('long', 130, 25000.5, { tp: 25100, sl: 24950 })], 2) as Extract<PatchAction, { op: 'create' }>[]; expect(a).toMatchObject({ op: 'create', side: 'long', patch: { contract: { type: 'FUT', side: 'buy' }, inTrade: true, pos: { key: 'FUT', n: 7 } } });
+    const P = [{ id: 'x', kind: 'long', patch: a.patch, pts: a.pts }]; const [b] = syncTradePatches(P, [F('long', 130, 25000.5, { tp: 25100, sl: 24950 })], 2) as Extract<PatchAction, { op: 'update' }>[]; const at = (b?.pts ?? a.pts).map(q => q.p); expect(at).toEqual([25000.5, 25100, 24950]);
+    const done = [{ ...P[0], pts: b?.pts ?? a.pts }]; expect(syncTradePatches(done, [F('long', 130, 25000.5, { tp: 25100, sl: 24950 })], 2)).toEqual([]);                                                                      // again: nothing to do
+    const [c] = syncTradePatches(done, [F('long', 195, 25006.5, { tp: 25100, sl: 25020 })], 2) as Extract<PatchAction, { op: 'update' }>[]; expect(c.pts!.map(q => q.p)).toEqual([25006.5, 25100, 25020]);              // more lots: the average; a stop beyond the entry
+    const [d] = syncTradePatches(done, [], 2) as Extract<PatchAction, { op: 'update' }>[]; expect(d.patch).toMatchObject({ closed: true, inTrade: false }); expect((syncTradePatches([], [F('short', -65, 25000)], 2)[0] as Extract<PatchAction, { op: 'create' }>).side).toBe('short');
+  });
+  it('planned with an option patch, traded as futures in the same direction: that patch becomes the futures patch', () => {
+    const plan = { id: 'y', kind: 'long', patch: { pid: 'P2', contract: { type: 'CE' as const, K: 25000, exp: 7, side: 'buy' as const }, lots: null, inTrade: false, pending: true }, pts: [{ g: 90, p: 25002 }, { g: 300, p: 25080 }, { g: 300, p: 24960 }] };
+    const L = syncTradePatches([plan], [F('long', 65, 25000.5)], 2); expect(L).toHaveLength(1); expect(L[0]).toMatchObject({ op: 'update', id: 'y', patch: { pending: false, inTrade: true, contract: { type: 'FUT' } } }); expect((L[0] as Extract<PatchAction, { op: 'update' }>).pts!.map(q => q.p)).toEqual([25000.5, 25080, 24960]); expect(syncTradePatches([plan], [F('short', -65, 25000)], 2)[0].op).toBe('create');
+  });
+  it('the patch of an open trade: the entry cannot be moved, target and stop may stand on either side of it', () => {
+    const P = [{ g: 100, p: 25000 }, { g: 300, p: 25060 }, { g: 300, p: 24970 }]; expect(movePatchSide('long', P, 'sl', { g: 0, p: 25015 }, true).map(q => q.p)).toEqual([25000, 25060, 25015]); expect(movePatchSide('long', P, 'en', { g: 0, p: 25015 }, true).map(q => q.p)).toEqual([25000, 25060, 24970]); expect(movePatchSide('long', P, 'sl', { g: 0, p: 25015 }).map(q => q.p)[2]).toBeCloseTo(24999.95, 6);
   });
 });
