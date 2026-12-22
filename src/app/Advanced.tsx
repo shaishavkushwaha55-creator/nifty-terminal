@@ -12,7 +12,7 @@ import { ROLES } from '../core/arena/rules';
 import { DeskTab, stepTime } from './Arena';
 import { FillBar } from './Exits';
 import { f2, inrWords } from './format';
-import { PositionsCard } from './Positions';
+import { AutoPatchSwitch, PositionsCard, type AutoPatch } from './Positions';
 import type { Trades } from './tradeLines';
 
 type Side = 1 | -1;
@@ -32,7 +32,7 @@ type Desk = ReturnType<typeof useDesk>;
 const touch = (feed: ArenaFeed): [number, number] => { const s = Math.round(feed.src.tick().spot), t = feed.view.touch; return [t?.[0] ?? s - 1, t?.[1] ?? s + 1]; };
 const heldOf = (feed: ArenaFeed) => { const p = feed.acct?.state.pos.FUT as { q: number; avg: number } | undefined; return p ? { lots: p.q / feed.mp.lot, avg: p.avg } : { lots: 0, avg: 0 }; };
 
-export function AdvancedTab({ feed, trades, charges, onChanged, wide = null }: { feed: ArenaFeed; trades: Trades; charges: boolean; onChanged: () => void; wide?: { on: boolean; toggle: () => void } | null }) {
+export function AdvancedTab({ feed, trades, charges, onChanged, wide = null, autoPatch }: { autoPatch: AutoPatch; feed: ArenaFeed; trades: Trades; charges: boolean; onChanged: () => void; wide?: { on: boolean; toggle: () => void } | null }) {
   const d = useDesk(feed), role = feed.hello!.me!.role, R = ROLES[role], held = heldOf(feed), [pick, setPick] = useState<{ px: number; n: number } | null>(null), off = !feed.open;
   useEffect(() => { feed.eager++; return () => { feed.eager--; }; }, [feed]);
   return (
@@ -41,7 +41,7 @@ export function AdvancedTab({ feed, trades, charges, onChanged, wide = null }: {
         <dl className="kv"><div><dt>Futures held</dt><dd className="mono">{held.lots ? `${held.lots > 0 ? 'long' : 'short'} ${lotsWord(Math.abs(held.lots))} at ${f2(held.avg)}` : 'none'}</dd></div><div><dt>Limit</dt><dd className="mono">{R.maxLots} lots, options {R.maxLots! * 2}</dd></div>{feed.bal && <div><dt>Free margin</dt><dd className="mono">{inrWords(feed.bal.free)}</dd></div>}{feed.bal?.take != null && <div><dt title="A larger order is not refused: it only fills more slowly. Closing a position has no such limit.">Fast lots now</dt><dd className="mono">{feed.bal.take} of {R.burst}, +{R.pace} a second</dd></div>}</dl>
         {off && <p className="note warn-note">{feed.closedText}</p>}{feed.bal?.lock && <p className="note warn-note">{feed.bal.lock}</p>}</section>
       <div className="desk-col"><PriceLadder d={d} off={off} onPrice={px => setPick(p => ({ px, n: (p?.n ?? 0) + 1 }))} /><DeskTab feed={feed} only="role" /></div>
-      <div className="desk-col"><OrderForm d={d} off={off} pick={pick} /><OrderList d={d} /><PositionsCard t={trades} arena={feed} charges={charges} onChanged={onChanged} /></div>
+      <div className="desk-col"><OrderForm d={d} off={off} pick={pick} autoPatch={autoPatch} /><OrderList d={d} /><PositionsCard t={trades} arena={feed} charges={charges} onChanged={onChanged} /></div>
     </div>
   );
 }
@@ -105,7 +105,7 @@ type Kind = 'MKT' | 'LMT' | 'SL' | AdvKind;
 const KINDS: [Kind, string, string][] = [['MKT', 'Market', 'Fills now; what the market cannot give at once follows until it is done.'], ['LMT', 'Limit', 'Waits in the book at its price.'], ['SL', 'Stop', 'Becomes a market order when NIFTY reaches the price.'], ['ice', 'Iceberg', 'Waits at one price and shows only a part. When that is filled, the next part comes.'], ['lad', 'Ladder', 'Several limit orders from one price to another, with one press.'], ['twap', 'TWAP', 'Spreads a large order evenly over a time.'], ['vwap', 'VWAP', 'Spreads it over a time in line with the market\'s volume: more when much is traded.']];
 const Field = ({ label, value, set, hint, holder, most = 6 }: { label: string; value: string; set: (v: string) => void; hint?: string; holder?: string; most?: number }) => <label className="field"><span>{label}{hint && <small> · {hint}</small>}</span><input aria-label={label} inputMode="numeric" value={value} placeholder={holder} onFocus={e => e.target.select()} onChange={e => set(digits(e.target.value, most))} /></label>;
 
-function OrderForm({ d, off, pick }: { d: Desk; off: boolean; pick: { px: number; n: number } | null }) {
+function OrderForm({ d, off, pick, autoPatch }: { autoPatch: AutoPatch; d: Desk; off: boolean; pick: { px: number; n: number } | null }) {
   const { feed } = d, R = ROLES[feed.hello!.me!.role], [bid, ask] = touch(feed), mid = (bid + ask) / 2, held = heldOf(feed).lots;
   const [kind, setKind] = useState<Kind>('MKT'), [side, setSide] = useState<Side>(1), [lots, setLots] = useState('50'), [close, setClose] = useState(false), [px, setPx] = useState(''), [show, setShow] = useState('10'), [vary, setVary] = useState(false), [p1, setP1] = useState(''), [p2, setP2] = useState(''), [n, setN] = useState('10'), [mins, setMins] = useState('20'), [worst, setWorst] = useState('');
   useEffect(() => { if (!pick) return; if (kind === 'lad') { if (!p1 || p2) { setP1(String(pick.px)); setP2(''); } else setP2(String(pick.px)); } else if (kind === 'MKT' || kind === 'twap' || kind === 'vwap') setWorst(String(pick.px)); else setPx(String(pick.px)); }, [pick]);      // eslint-disable-line react-hooks/exhaustive-deps
@@ -126,6 +126,7 @@ function OrderForm({ d, off, pick }: { d: Desk; off: boolean; pick: { px: number
         {kind === 'lad' && <><div className="t-grid"><Field label="First price" value={p1} set={setP1} holder={String(first)} /><Field label="Last price" value={p2} set={setP2} holder={String(end)} /></div><div className="t-grid"><Field label="Orders" value={n} set={setN} most={2} hint={`2 to ${MOST.rungs}`} /><p className="note tight self-end">{steps ? `${orders} × about ${n0(q / orders)} lots, ${pts1((end - first) / Math.max(1, orders - 1))} points apart` : 'Too many orders for these prices or lots'}</p></div></>}
         {(over || kind === 'MKT') && <div className="t-grid">{over && <Field label="Minutes" value={mins} set={setMins} most={3} hint="2 to 240" />}<Field label="Worst price" value={worst} set={setWorst} holder="none" hint="waits beyond it" /></div>}
         {canClose && <label className="check"><input type="checkbox" checked={close} onChange={e => setClose(e.target.checked)} /> Only close my position (never beyond zero)</label>}
+        <AutoPatchSwitch a={autoPatch} />
         {F && <dl className="kv est" aria-label="Estimate"><dt>Average price</dt><dd className="mono">{kind === 'LMT' || kind === 'ice' ? `${n0(price)} or better` : `about ${n0(F.avg)}`}{Math.abs(F.cost) >= 0.5 && kind !== 'SL' ? ` · ${pts1(F.cost)} points ${F.cost > 0 ? 'worse' : 'better'} than now` : ''}</dd>
           <dt title="Measured average of normal markets. News or a trend can move NIFTY much more.">Effect on NIFTY</dt><dd className="mono">{Math.abs(F.move) < 0.5 ? 'hardly any' : `about ${pts1(F.move)} points ${F.move > 0 ? 'up' : 'down'}`}{kind === 'MKT' && F.secs >= 1 ? ` · done in about ${n0(F.secs)} s` : ''}</dd>
           <dt>Margin needed</dt><dd className={'mono' + (margin > free ? ' down' : '')}>{margin ? `about ${inrWords(margin)} · free ${inrWords(free)}` : 'none: it closes'}</dd></dl>}

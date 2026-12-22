@@ -12,7 +12,7 @@ import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
 import { OrderHistory, WorkingOrder } from './Exits';
-import { PositionsCard } from './Positions';
+import { AutoPatchSwitch, PositionsCard, type AutoPatch } from './Positions';
 import type { Trades } from './tradeLines';
 import type { DrawingSet } from '../chart/drawings';
 import { sound } from './sound';
@@ -44,6 +44,8 @@ interface Props {
   replay?: boolean;
   /** Quick marks for the journal next to each closed trade (0.28.0). */
   marks?: MarkBook;
+  /** A trade that fills gets its patch on the chart by itself (0.40.0). */
+  autoPatch: AutoPatch;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -51,7 +53,7 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null }: Props) {
+export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null, autoPatch }: Props) {
   const [sending, setSending] = useState(false);                     // one order at a time: a second click while the first is on its way does nothing
   const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
@@ -84,9 +86,8 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
     if (preset.lots) setLots(String(preset.lots));
     setPatchEnd(preset.patchEnd ?? null);
     if (preset.type) { setOtype(preset.type); setPrice(preset.price != null ? String(preset.price) : ''); setBracket(false); setMsg({ ok: true, text: 'Filled from the chart: check the lots and place it.' }); }
-    if (preset.niftyTarget != null || preset.niftyStop != null) {
-      setOtype('MKT'); setBracket(true); setBmode('nifty');
-      setTgt(preset.niftyTarget != null ? String(preset.niftyTarget) : ''); setStop(preset.niftyStop != null ? String(preset.niftyStop) : '');
+    if (preset.from != null || preset.niftyTarget != null || preset.niftyStop != null) {
+      setOtype('MKT'); if (preset.niftyTarget != null || preset.niftyStop != null) { setBracket(true); setBmode('nifty'); setTgt(preset.niftyTarget != null ? String(preset.niftyTarget) : ''); setStop(preset.niftyStop != null ? String(preset.niftyStop) : ''); }
       setMsg({ ok: true, text: `Filled from patch ${preset.from ?? ''}: check the order and place it. The fill links to that patch.` });
     }
   }, [preset?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -223,6 +224,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
               <label>Stop<input inputMode="decimal" value={stop} onChange={e => setStop(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : word} /></label>
             </div>
           </>)}
+          <AutoPatchSwitch a={autoPatch} />
           {riskLots && (
             <p className={'note tight risk-lots' + (riskLots.inRange ? '' : ' warn-t')}>
               <span>By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>

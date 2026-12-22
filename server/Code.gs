@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 8b0d2f98d814f563 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 1cff26f7c045e38a from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -2921,7 +2921,7 @@ var MAARG_MP = (function (exports) {
             else if (o.type === "SL") {
                 if (fut ? o.side > 0 ? hi >= o.trig : lo <= o.trig : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
                     A.orders = A.orders.filter((x) => x !== o);
-                    exec(A, m, o, o.side > 0 ? q.ask : q.bid);
+                    exec(A, m, o, !fut ? o.side > 0 ? q.ask : q.bid : o.side > 0 ? Math.max(q.ask, o.trig) : Math.min(q.bid, o.trig));
                 }
             }
         }

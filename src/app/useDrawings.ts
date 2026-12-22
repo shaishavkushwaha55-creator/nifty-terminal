@@ -37,7 +37,7 @@ export function useDrawings(store: Store, wk: string) {
   }, [ds, store, wk]);
   /** Live sync: a drawing (or the folders) changed on another device. A drawing this device is still saving wins. */
   const applyRemote = useCallback((id: string, d: Drawing | null) => {
-    if (pending.current[id]) return;
+    if (pending.current[id] || ds.held.includes(id)) return;
     if (d) { if (d.id && d.pts?.length) ds.putRemote(d); } else ds.dropRemote(id);
     setVersion(v => v + 1);
   }, [ds]);

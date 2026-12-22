@@ -7,7 +7,7 @@ import { NumBox } from './inputs';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { ExitBoxes } from './ExitBoxes';
 import { Filling } from './Exits';
-import type { Pos, Trades } from './tradeLines';
+import { liveSides, switchExit, whyNot, type Pos, type Trades } from './tradeLines';
 import { futuresCharges } from '../core/calc/charges';
 import { contractText, futuresContract, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
 
@@ -22,7 +22,7 @@ interface Props {
   /** Width (px) and minimized, kept in settings so the panel opens the same way next time. */
   prefs: { w?: number; min?: boolean }; onPrefs: (p: { w?: number; min?: boolean }) => void;
   /** Fill the paper order ticket from this patch (contract, lots, NIFTY target and stop). */
-  onTrade: () => void;
+  onTrade: (with_: { tp: boolean; sl: boolean }) => void;
   /** Where the market has got to inside the patch (null before its start). */
   progress: PatchProgress | null;
   /** The open trade this patch belongs to (0.35.0): its target and stop are set here too. */
@@ -38,7 +38,8 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const when = (g: number) => whenText(m, g, geo.g0), L = (v: number) => Math.round(v).toLocaleString('en-IN');
   const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked, fut = r.c.type === 'FUT', x = trade?.x ?? null, dir = short ? -1 : 1;
   const nowPts = (m.spot - r.pe) * dir, nowRs = nowPts * r.q, fee = fut ? futuresCharges(short ? m.spot : r.pe, short ? r.pe : m.spot, r.q).total : 0, far = (v: number) => `${v >= 0 ? '+' : '−'}${pts(Math.abs(v))} pts`;
-  const muted = data.alerts === false;
+  const muted = data.alerts === false, L2 = x ? liveSides(x) : null, no = trade ? whyNot(trade.t) : '', state = (k: 'tp' | 'sl') => (!L2 ? '' : L2[k] ? ' · LIVE' : ' · ONLY DRAWN');
+  const [goTp, setGoTp] = useState(false), [goSl, setGoSl] = useState(false);      // "Trade this patch": which sides go into the ticket; none unless the player says so (0.40.0)
   const bell = <button className={'pp-bell' + (muted ? ' off' : '')} aria-pressed={!muted} aria-label={muted ? `Alerts off for ${data.pid}` : `Alerts on for ${data.pid}`}
     title={muted ? 'Alerts are off for this patch. Click to turn them on.' : 'Alerts on: entry, Gann 0.5, halfway to SL, TP, SL, time up (Settings → Alerts). Click to turn them off for this patch.'}
     onClick={() => setData({ alerts: muted ? undefined : false })}>{BellIcon(muted)}</button>;
@@ -89,7 +90,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <button className="sbt" aria-pressed={d.hidden} onClick={() => ds.update(d.id, { hidden: !d.hidden })} title="Hide only the drawing; the trade, its numbers and monitoring stay">{d.hidden ? 'Show' : 'Hide'}</button>
         <button className="sbt" aria-pressed={d.locked} onClick={() => ds.update(d.id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
         {onClone && <button className="sbt" title="A new planned patch a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone</button>}
-        <button className="sbt danger" disabled={locked || linked} title={linked ? 'Close the position first; the patch is its plan' : undefined} onClick={onDelete}>Delete</button>
+        <button className="sbt danger" disabled={locked} title={x ? 'Takes only the patch off the chart: the trade stays, and so does a live TP or SL. "Patch" in Positions brings it back.' : undefined} onClick={onDelete}>{x ? 'Remove' : 'Delete'}</button>
         <button className="pp-x" aria-label="Minimize the patch details" title="Minimize" onClick={() => onPrefs({ ...prefs, min: true })}>–</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
@@ -104,11 +105,15 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         </div>
       )}
       {!linked && !data.closed && (() => { const why = tradableNow(geo, m.spot), far = Math.abs(m.spot - geo.en); return (
-        <div className="pp-row"><button className="btn small primary" disabled={locked || !!why} title={why ?? 'Fills the paper order ticket with this contract, these lots and a NIFTY-level target and stop. You check it and place it.'} onClick={onTrade}>Trade this patch</button>
-          <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c)}, NIFTY target ${pts(geo.tp)}, stop ${pts(geo.sl)}.${far >= 1 ? ` NIFTY is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>
+        <div className="pp-row"><button className="btn small primary" disabled={locked || !!why} title={why ?? 'Fills the paper order ticket with this contract and these lots. You check it and place it.'} onClick={() => onTrade({ tp: goTp, sl: goSl })}>Trade this patch</button>
+          <label className="check small" title="The order gets this target: a real order"><input type="checkbox" checked={goTp} onChange={e => setGoTp(e.target.checked)} /> with TP</label><label className="check small" title="The order gets this stop: a real order"><input type="checkbox" checked={goSl} onChange={e => setGoSl(e.target.checked)} /> with SL</label>
+          <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c)}, ${goTp || goSl ? `${[goTp && `target ${pts(geo.tp)}`, goSl && `stop ${pts(geo.sl)}`].filter(Boolean).join(', ')}.` : 'no target or stop: the patch alone places none.'}${far >= 1 ? ` NIFTY is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>
       ); })()}
 
       {trade && (trade.x.coming || trade.x.leaving) && <div className="pp-exits"><Filling t={trade.t} x={trade.x} onSay={trade.onSay} onChanged={trade.onChanged} /></div>}
+      {trade && L2 && <div className="pp-sides">{(['tp', 'sl'] as const).map(k => { const on = L2[k], busy = k === 'tp' ? L2.busyTp : L2.busySl; return (
+        <button key={k} type="button" role="switch" aria-checked={on} aria-label={`${k.toUpperCase()} live`} disabled={!!no || busy} className={'sw-row ' + k + (on ? ' on' : '')} title={no || (on ? 'Off: the order goes, the drawing stays.' : `On: a real order at ${pts(k === 'tp' ? geo.tp : geo.sl)}, where this side stands now.`)} onClick={() => void switchExit(trade.t, trade.x, k, !on, trade.onSay, trade.onChanged)}>
+          <b>{k.toUpperCase()}</b><small>{busy ? 'sending…' : on ? 'LIVE' : 'only drawn'}</small><span className="sw" aria-hidden="true"><i /></span></button>); })}{no && <p className="tiny muted">{no}</p>}</div>}
       {trade && <div className="pp-exits"><ExitBoxes key={trade.x.key + (trade.x.n ?? '')} t={trade.t} x={trade.x} onSay={trade.onSay} onChanged={trade.onChanged} /></div>}
       <div className="pp-grid">
         <div className="pp-col">
@@ -119,14 +124,14 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
               <div className={'pp-card ' + (nowRs >= 0 ? 'tp' : 'sl')}><b>P&amp;L NOW</b><span className={'mono big ' + (nowRs >= 0 ? 'up' : 'dn')}>{signedRupees(nowRs)}</span><small className="mono" title="net: after Zerodha's charges for buying and selling at this price">{linked ? `net ${signedRupees(nowRs - fee)}` : 'if at the plan'}</small></div>
             </div>
             <div className="pp-3">
-              <div className="pp-card tp"><b>TP{x && !x.tp ? ' · NOT SET' : ''}</b><span className="mono big">{pts(geo.tp)}</span><small className="mono">{far((geo.tp - r.pe) * dir)}</small><small className={'mono ' + (r.tpNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.tpNet)}</small></div>
-              <div className="pp-card sl"><b>SL{x && !x.sl ? ' · NOT SET' : r.slNet > 0 ? ' · PROFIT LOCKED' : ''}</b><span className="mono big">{pts(geo.sl)}</span><small className="mono">{far((geo.sl - r.pe) * dir)}</small><small className={'mono ' + (r.slNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.slNet)}</small></div>
+              <div className="pp-card tp"><b>TP{state('tp')}</b><span className="mono big">{pts(geo.tp)}</span><small className="mono">{far((geo.tp - r.pe) * dir)}</small><small className={'mono ' + (r.tpNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.tpNet)}</small></div>
+              <div className="pp-card sl"><b>SL{r.slNet > 0 && L2?.sl ? ' · PROFIT LOCKED' : state('sl')}</b><span className="mono big">{pts(geo.sl)}</span><small className="mono">{far((geo.sl - r.pe) * dir)}</small><small className={'mono ' + (r.slNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.slNet)}</small></div>
               <div className={'pp-card' + (r.rrOk ? '' : ' warn')}><b>{r.rrOk ? 'RISK : REWARD ✓' : '⚠ RISK : REWARD'}</b><span className="mono big">{r.slNet < 0 ? `1 : ${r.rr.toFixed(2)}` : 'no risk'}</span><small>chosen 1:{risk.rr}</small></div>
             </div>
           </>) : <div className="pp-3">
             <div className="pp-card"><b>ENTRY</b><span className="mono big">{pts(geo.en)}</span><small className="mono" title={r.peFromPosition ? `Your average fill. Model at this level: ₹${r.peModel.toFixed(2)}` : 'Model premium at this NIFTY level and time'}>prem ₹{r.pe.toFixed(2)}{r.peFromPosition ? ' avg' : ''}</small></div>
-            <div className="pp-card tp"><b>TP</b><span className="mono big">{pts(geo.tp)}</span><small className="mono">{pts(r.a)} pts</small></div>
-            <div className="pp-card sl"><b>SL</b><span className="mono big">{pts(geo.sl)}</span><small className="mono">{pts(r.b)} pts</small></div>
+            <div className="pp-card tp"><b>TP{state('tp')}</b><span className="mono big">{pts(geo.tp)}</span><small className="mono">{pts(r.a)} pts</small></div>
+            <div className="pp-card sl"><b>SL{state('sl')}</b><span className="mono big">{pts(geo.sl)}</span><small className="mono">{pts(r.b)} pts</small></div>
           </div>}
 
           <div className="pp-box">
@@ -240,7 +245,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
           </div>
         </div>
       </div>
-      <p className="pp-model">{fut ? `Futures: ₹ = (price − entry) × quantity for a long trade, (entry − price) × quantity for a short one. ${linked ? 'Target and stop here, on the chart and in Positions are the same orders.' : 'A patch is a plan, not an order.'} Times: NIFTY as a random walk without direction, σ ${m.sigma.toFixed(1)} pts per minute (last 20 days). SIM.` : <>Model: the simulator's option model (Black-Scholes, today's IV {r.greeks.iv.toFixed(1)}% with the strike skew), Zerodha charges. Times: NIFTY as a random walk without direction, σ {m.sigma.toFixed(1)} pts per minute (last 20 days). These are estimates, not a guarantee. {trade ? 'Target and stop of this trade are orders: here, on the chart and in Positions they are the same.' : 'A patch is a plan, not an order.'} SIM.</>}</p>
+      <p className="pp-model">{fut ? `Futures: ₹ = (price − entry) × quantity for a long trade, (entry − price) × quantity for a short one. ${x ? 'The patch is a drawing: only a side that says LIVE has an order, the same one as on the chart and in Positions.' : 'A patch is a plan, not an order.'} Times: NIFTY as a random walk without direction, σ ${m.sigma.toFixed(1)} pts per minute (last 20 days). SIM.` : <>Model: the simulator's option model (Black-Scholes, today's IV {r.greeks.iv.toFixed(1)}% with the strike skew), Zerodha charges. Times: NIFTY as a random walk without direction, σ {m.sigma.toFixed(1)} pts per minute (last 20 days). These are estimates, not a guarantee. {trade ? 'The patch is a drawing: only a side that says LIVE has an order, the same one as on the chart and in Positions.' : 'A patch is a plan, not an order.'} SIM.</>}</p>
     </section>
   );
 }

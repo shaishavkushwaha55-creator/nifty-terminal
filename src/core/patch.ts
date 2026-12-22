@@ -24,6 +24,8 @@ export interface PatchData {
   pending?: boolean;
   /** The linked position was closed. */
   closed?: boolean;
+  /** 0.40.0: not on the chart: the player took it away, or "Auto patch" was off when the trade was filled. It is kept while the trade is open, so that no new one is made and it can come back. */
+  off?: boolean;
   /** 0.15.0: false = the bell is off (no alerts for this patch). */
   alerts?: boolean;
 }
@@ -148,6 +150,9 @@ export function whenText(m: Pick<PatchMarket, 'clock' | 'dayLabel' | 'day'>, g: 
   return Math.floor(g / m.day) === Math.floor(ref / m.day) ? m.clock(g) : `${m.clock(g)} · ${m.dayLabel(g)}`;
 }
 
+/** What counts for the patch of a trade is what happened since its fill, wherever the player has slid the drawing (0.40.0). */
+export const sinceFill = (geo: PatchGeo, d: Pick<PatchData, 'pos'> | undefined): PatchGeo => (d?.pos ? { ...geo, g0: d.pos.g0, g1: Math.max(geo.g1, d.pos.g0 + 1) } : geo);
+
 /** Which patch a trade is: gains when NIFTY rises (CE buy, PE sell) = Long; gains when it falls (PE buy, CE sell) = Short. */
 export const sideOfTrade = (type: OptType | 'FUT', buy: boolean): 'long' | 'short' => ((type !== 'PE') === buy ? 'long' : 'short');
 
@@ -257,17 +262,21 @@ export interface OpenOption { key: string; /** the position's number, when the a
 export interface PatchItem { id: string; kind: string; patch?: PatchData; pts?: { g: number; p: number }[] }
 export type PatchAction =
   | { op: 'create'; side: 'long' | 'short'; pts: { g: number; p: number }[]; patch: PatchData }
-  | { op: 'update'; id: string; patch: PatchData; pts?: { g: number; p: number }[] };
+  | { op: 'update'; id: string; patch: PatchData; pts?: { g: number; p: number }[] }
+  | { op: 'remove'; id: string };
 
 /** What to do with patches after the positions changed:
  *  - a new position gets its patch: the one marked by "Trade this patch" in that contract, else a new 1:RR patch from the fill (futures too since 0.35.0);
  *  - a patch whose position is open again is IN; a patch whose position is gone is marked closed and no longer IN.
- *  Hidden patches are treated the same (hiding only hides the drawing). Idempotent: running it again changes nothing. */
+ *  Hidden patches are treated the same (hiding only hides the drawing). Idempotent: running it again changes nothing.
+ *  0.40.0: a patch is only a drawing. Where its trade has a real target or stop, that side stands at the order; the other side stays where the player left it. */
 export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], rr: number, day = 375,
   /** optional: TP for the chosen ₹ RR (see tpForRupeeRR); without it the TP is SL distance × RR in points */
   solveTP?: (side: 'long' | 'short', pts: { g: number; p: number }[], c: PatchContract) => number | null,
   /** optional: when the trade of this position ended and what it made */
-  ended?: (pos: { key: string; g0: number; in?: number; n?: number }) => { out: number; res: [number, number]; how?: 'tp' | 'sl' } | null): PatchAction[] {
+  ended?: (pos: { key: string; g0: number; in?: number; n?: number }) => { out: number; res: [number, number]; how?: 'tp' | 'sl' } | null,
+  /** false: a new trade gets its patch, but not on the chart ("Auto patch" is off) */
+  auto = true): PatchAction[] {
   const out: PatchAction[] = [], used = new Set<string>();
   const pids = patches.map(p => p.patch?.pid);
   const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}), ...(o.n ? { n: o.n } : {}) });
@@ -303,11 +312,11 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
     const pid = nextPid(pids); pids.push(pid);
     const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day), dir = side === 'long' ? 1 : -1;
     if (solveTP && !o.niftyExits.some(l => (l - o.spotIn!) * dir > 0)) { const t = solveTP(side, pts, c); if (t != null) pts[1].p = t; }   // a bracket target is kept as it is
-    out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, pos: link(o, o.niftyExits.find(l => (l - o.spotIn!) * dir < 0)) } });
+    out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, ...(auto ? {} : { off: true }), pos: link(o, o.niftyExits.find(l => (l - o.spotIn!) * dir < 0)) } });
   }
   for (const p of patches) {
     const pos = p.patch?.pos; if (!pos || used.has(p.id) || p.patch!.closed) continue;
-    if (!positions.some(o => o.key === pos.key && (o.n && pos.n ? o.n === pos.n : o.g0 === pos.g0) && o.qty)) { const e = ended?.(pos) ?? null; out.push({ op: 'update', id: p.id, patch: { ...p.patch!, inTrade: false, closed: true, ...(e ? { pos: { ...pos, ...e } } : {}) } }); }
+    if (!positions.some(o => o.key === pos.key && (o.n && pos.n ? o.n === pos.n : o.g0 === pos.g0) && o.qty)) { if (p.patch!.off && pos.sl == null) { out.push({ op: 'remove', id: p.id }); continue; } const e = ended?.(pos) ?? null; out.push({ op: 'update', id: p.id, patch: { ...p.patch!, inTrade: false, closed: true, ...(e ? { pos: { ...pos, ...e } } : {}) } }); }
   }
   return out;
 }
@@ -363,4 +372,6 @@ export interface MonitorRow {
   id: string; pid: string; side: 'long' | 'short'; contract: string; lots: number;
   pending: boolean; away: number; decided: PatchProgress['decided']; favPct: number; advPct: number; nowPct: number | null;
   pnl: number | null; risk: number; warn: boolean; rr: number;
+  /** an open trade whose stop is only drawn: nothing limits its loss (0.40.0) */
+  noSl?: boolean;
 }

@@ -13,6 +13,7 @@ import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
 import type { DayLimits } from '../core/calc/guard';
 import { TradePanel, type TicketPreset } from './TradePanel';
+import type { AutoPatch } from './Positions';
 import type { RiskPrefs } from '../core/patch';
 import { ObjectTree } from './ObjectTree';
 import { DataWindow } from './DataWindow';
@@ -58,11 +59,13 @@ interface Props {
   marks?: MarkBook;
   /** Open this tab now (Object tree… in a drawing's menu, 0.29.0). */
   openTab?: { tab: 'objects' | 'trade'; n: number } | null;
+  /** A trade that fills gets its patch on the chart by itself (0.40.0). */
+  autoPatch: AutoPatch;
 }
 
 /** "09:15 to 15:30 (Kolkata)": the session on the market's day, in the player's time zone (0.39.0). */
 const hours = (src: SimSource) => { const mk = src.mk, g = mk.now().d * mk.DAY; return `${mk.clock(g)} to ${mk.clock(g + mk.DAY - 1, 60)} (${cityOf(shownZone())})`; };
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null, autoPatch }: Props) {
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
@@ -123,9 +126,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} />}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} autoPatch={autoPatch} />}
       {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
-      {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
+      {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} autoPatch={autoPatch} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
       {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
         {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}
       {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}

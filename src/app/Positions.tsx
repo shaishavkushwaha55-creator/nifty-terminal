@@ -6,9 +6,12 @@ import { openPnl } from '../core/calc/pnl';
 import { ExitBoxes } from './ExitBoxes';
 import { ExitAll, ExitControl, Filling } from './Exits';
 import { f2, inr, sgn } from './format';
-import type { Pos, Trades } from './tradeLines';
+import { patchOf, showPatch, type Pos, type Trades } from './tradeLines';
 
 const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+/** "Auto patch" in the trading panel (0.40.0): saved with the player's settings. */
+export interface AutoPatch { on: boolean; set: (on: boolean) => void }
+export const AutoPatchSwitch = ({ a }: { a: AutoPatch }) => <button type="button" role="switch" aria-checked={a.on} className={'sw-row' + (a.on ? ' on' : '')} onClick={() => a.set(!a.on)} title={'On: a trade that fills gets its patch on the chart. Off: it does not.\nA patch is only a drawing and places no order. Add or remove it at any time with "Patch" in Positions.'}><span>Auto patch</span><small>{a.on ? 'drawn when a trade fills' : 'no patch when a trade fills'}</small><span className="sw" aria-hidden="true"><i /></span></button>;
 /** This player may use advanced orders, and the server knows them. */
 export const pro = (feed: ArenaFeed | null | undefined) => !!feed && (feed.view.can ?? 0) >= 7 && !!feed.acct?.adv;
 
@@ -20,7 +23,7 @@ export function PositionsCard({ t, arena, charges, sending = false, onChanged }:
       <div className="head"><h2>Positions</h2>{list.length > 0 && <span className="pos-total"><small className="muted">{charges ? 'after charges' : 'before charges'}</small> <span className={'mono ' + tone(total)}>{inr(total)}</span></span>}</div>
       {!list.length ? <p className="note">No open positions.</p> : list.map(p => (
         <div className="t-row" key={p.key}>
-          <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
+          <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small><br /><PatchToggle t={t} x={p} onSay={say} onChanged={onChanged} /></div>
           <div className="t-right" title={p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span><br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
           <ExitControl key={'e' + p.key + (p.n ?? '')} t={t} x={p} disabled={sending} onSay={say} onChanged={onChanged} />
           <Filling t={t} x={p} onSay={say} onChanged={onChanged} />
@@ -32,6 +35,12 @@ export function PositionsCard({ t, arena, charges, sending = false, onChanged }:
       {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
     </section>
   );
+}
+
+/** The patch of this trade on the chart, or not. The trade, its target and its stop do not change (0.40.0). */
+function PatchToggle({ t, x, onSay, onChanged }: { t: Trades; x: Pos; onSay: (text: string, bad: boolean) => void; onChanged: () => void }) {
+  const d = patchOf(t.ds, x), on = !!d && !d.hidden;
+  return <button type="button" className={'patch-on' + (on ? ' on' : '')} role="switch" aria-checked={on} aria-label={`Patch of ${x.name} on the chart`} title={on ? 'Take its patch off the chart. The trade stays, and so does a live TP or SL.' : 'Draw its patch on the chart. This places no order.'} onClick={() => { if (!showPatch(t, x, !on) && !on) onSay('This trade has no entry on the chart, so it cannot have a patch.', true); onChanged(); }}>Patch <span className="sw" aria-hidden="true"><i /></span></button>;
 }
 
 /** Reverse, and a stop that follows. */

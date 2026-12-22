@@ -74,7 +74,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   // ----- saving -----
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0);
   const docOf = (s: Session): ReplayDoc => { const st = s.src.save(); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, ...(st.k ? { k: st.k } : {}), lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
-    drawings: s.ds.list(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
+    drawings: s.ds.every(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
   const write = useCallback(async (s: Session | null = curRef.current) => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (!s) return;
@@ -147,7 +147,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   const closedNow = cur ? cur.src.closedTrades().length : 0;
   const book = useMemo(() => {
     const s = curRef.current;                                    // the open replay as it is now, not as it was last saved
-    return replayBook(s ? [...all.filter(d => d.id !== s.id), { id: s.id, created: s.created, paper: s.src.save().paper, drawings: s.ds.list() }] : all);
+    return replayBook(s ? [...all.filter(d => d.id !== s.id), { id: s.id, created: s.created, paper: s.src.save().paper, drawings: s.ds.every() }] : all);
   }, [all, cur, closedNow]);
   const openSaved = (id: string) => {
     if (curRef.current?.id === id) { setPicking(false); return true; }

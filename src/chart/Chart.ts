@@ -7,10 +7,10 @@ import { tfMinutes, tfName, type TF } from './timeframes';
 import { INDS, IndCache, showsOn, titleOf, type Indicator } from './indicators';
 import { drawOnPrice, drawPane, lineNear, paneRange, valuesAt, type IndEnv, type LowPane } from './drawInd';
 import type { ChartPalette } from './themes';
-import { drawTrades, hitTrade, type TradeDrag, type TradeHit, type TradeLayout, type TradeMark } from './tradeLines';
+import { drawSwitches, drawTrades, hitSwitch, hitTrade, layoutSwitches, type PatchSwitch, type SwitchBox, type TradeDrag, type TradeHit, type TradeLayout, type TradeMark } from './tradeLines';
 export type { TradeMark } from './tradeLines';
 import { MON as MON_, WD, shownZone, two, wallOf } from '../core/time';
-import { geoOf, movePatchHandle, movePatchSide, patchProgress, pts as ptsText } from '../core/patch';
+import { geoOf, movePatchHandle, movePatchSide, patchProgress, pts as ptsText, sinceFill } from '../core/patch';
 import { boxesOverlap, dashOf, hasTextPos, isBox, isFree, isLiney, isMark, isPatch, isTimeOnly, KIND_STYLE, spanText, textPosOf, constrain45, extendRay, fibPrice, gannPrice, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tickP, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
 
 import { axisValue, dashFor, heikinAshi, lookOf, makeScale, priceOfAxis, RANGES, type ChartType, type FullLook, type LookColors, type OHLC, type Scale } from './look';
@@ -48,13 +48,18 @@ export interface PatchView {
   tpAvgG: number | null; slAvgG: number | null; ruler: string;
   /** an open paper position belongs to this patch: its entry line is drawn by the position, not by the patch */
   linked: boolean; closed: boolean;
-  /** Of an open trade (0.35.0): whether its target and stop are set; the stop stands beyond the entry and locks in profit. */
-  tpSet?: boolean; slSet?: boolean; slLock?: boolean;
+  /** The patch of an open trade (0.40.0): which of its sides have a real order (busy: the server has not answered yet), and why they cannot be
+   *  switched here. Absent: a plan, or a trade that is over. */
+  live?: { key: string; tp: boolean; sl: boolean; busyTp: boolean; busySl: boolean; can: boolean; why: string };
+  /** The stop stands beyond the entry and locks in profit. */
+  slLock?: boolean;
   /** a closed trade: its result in ₹ (0.30.0) */
   result?: { text: string; up: boolean } | null;
 }
 /** What the player did with a trade's line (0.35.0). level absent: a click on the button, the owner chooses the level; null: take it away. */
-export type TradeAction = { op: 'tp' | 'sl'; key: string; level?: number | null } | { op: 'price'; key: string; level: number; tp?: number; sl?: number } | { op: 'close'; key: string };
+export type TradeAction = { op: 'tp' | 'sl'; key: string; level?: number | null } | { op: 'price'; key: string; level: number; tp?: number; sl?: number } | { op: 'close'; key: string }
+  /** a switch of its patch (0.40.0): a real order at that side, or only the drawing; and the patch itself on the chart or not */
+  | { op: 'live'; key: string; kind: 'tp' | 'sl'; on: boolean } | { op: 'patch'; key: string; on: boolean };
 export const TP_COL = '#089981', SL_COL = '#f23645';
 /** Black or white text, whichever can be read on this colour (a white line has a white tag). */
 const inkOn = (col: string) => { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(col); if (!m) return '#fff'; const [r, g, b] = m.slice(1).map(x => parseInt(x, 16)); return r * 0.299 + g * 0.587 + b * 0.114 > 170 ? '#10131a' : '#fff'; };
@@ -88,6 +93,8 @@ export interface ChartCallbacks {
   onAway?: (away: boolean) => void;
   /** Open positions to mark on the chart, and seconds since 09:15 for the candle countdown (null = closed or history). */
   trades?: () => TradeMark[]; onTrade?: (a: TradeAction) => void; onTradeNote?: (text: string) => void;
+  /** A drawing was let go after a drag (0.40.0): what waited for it can go on. */
+  onDropped?: () => void;
   sessionSeconds?: () => number | null;
   /** NIFTY levels a point snaps to while Ctrl is held (0.14.0): the entry levels of open trades. */
   snapLevels?: () => number[];
@@ -167,7 +174,7 @@ export class Chart {
     this.bind();
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(host);
   }
-  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.stopGlide(); this.endPress(); this.offKeys(); this.cv.remove(); }
+  destroy() { this.hold([]); this.ro.disconnect(); cancelAnimationFrame(this.raf); this.stopGlide(); this.endPress(); this.offKeys(); this.cv.remove(); }
   setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
   setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.draw(); }
@@ -196,7 +203,7 @@ export class Chart {
     if (this.zoomBox) { this.zoomBox = null; this.drag = null; this.draw(); return true; }
     if (this.creating) { this.creating = null; this.drag = null; this.draw(); return true; }
     if (this.drag?.k === 'trade') { this.drag = null; this.tradeDrag = null; this.draw(); return true; }
-    const g = this.drag; if (g && (g.k === 'part' || g.k === 'move')) { this.drag = null; if (g.on) this.ds?.cancelStep(); this.draw(); return !!g.on; }
+    const g = this.drag; if (g && (g.k === 'part' || g.k === 'move')) { this.drag = null; this.tradeDrag = null; this.hold([]); if (g.on) this.ds?.cancelStep(); this.draw(); return !!g.on; }
     return false;
   }
   /** Enter, a double-click or a right-click ends a path or polyline (0.31.0). */
@@ -329,7 +336,7 @@ export class Chart {
     const i0 = Math.max(0, Math.floor(this.iOfX(0)) - 1), i1 = Math.min(NB - 1, Math.ceil(this.iOfX(pw)) + 1);
     const showVol = st.vol && st.type !== 'flow', flowFoot = st.type === 'flow' ? 34 : 0;
     G.top = 28 + (st.topPad ?? 0); G.bot = ph - (showVol ? ph * 0.2 : 10) - flowFoot;
-    this.trades = K.positions && this.cb.trades ? this.cb.trades() : [];
+    this.trades = K.positions && this.cb.trades ? this.cb.trades() : []; this.switches = [];
     if (view.autoY) {
       let hi = -Infinity, lo = Infinity;
       const byClose = st.type === 'line' || st.type === 'area'; for (let i = i0; i <= i1; i++) { const b = B[i], h = byClose ? b.c : b.h, l = byClose ? b.c : b.l; if (h > hi) hi = h; if (l < lo) lo = l; }
@@ -499,25 +506,29 @@ export class Chart {
   /** Open trades and waiting orders (tradeLines.ts): painted, and remembered for the pointer. */
   private trades: TradeMark[] = []; private tradeAt: TradeLayout | null = null; private tradeHover: TradeHit | null = null; private tradeDrag: TradeDrag | null = null;
   tradeSel: string | null = null;
+  /** The TP and SL switches of the patches of open trades (0.40.0). */
+  private switches: PatchSwitch[] = []; private swBoxes: SwitchBox[] = []; private swHover: string | null = null;
   private drawTradeLines() {
-    if (!this.trades.length) { this.tradeAt = null; this.tradeHover = null; return; }
+    const { ctx, G } = this; this.swBoxes = this.switches.length ? layoutSwitches(ctx, this.switches, G, this.pointerTouch) : [];
+    if (!this.trades.length) { this.tradeAt = null; this.tradeHover = null; if (this.swBoxes.length) this.paintSwitches(); return; }
     if (this.tradeSel && !this.trades.some(t => t.key === this.tradeSel)) this.tradeSel = null;
-    const { ctx, G } = this; ctx.save(); ctx.beginPath(); ctx.rect(0, 0, G.pw, G.ph); ctx.clip();                      // over everything else, also the price line and the crosshair: they are read and pressed
-    this.tradeAt = drawTrades(ctx, this.trades, G, this.C, { right: this.st.look.plus && !this.pointerTouch ? 26 : 6, yOf: p => this.yOfP(p), xOfG: g => this.px({ g, p: 0 }).x, sel: this.tradeSel, hover: this.drag ? null : this.tradeHover, drag: this.tradeDrag, touch: this.pointerTouch }); ctx.restore();
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, G.pw, G.ph); ctx.clip();                      // over everything else, also the price line and the crosshair: they are read and pressed
+    this.tradeAt = drawTrades(ctx, this.trades, G, this.C, { taken: this.swBoxes, right: this.st.look.plus && !this.pointerTouch ? 26 : 6, yOf: p => this.yOfP(p), xOfG: g => this.px({ g, p: 0 }).x, sel: this.tradeSel, hover: this.drag ? null : this.tradeHover, drag: this.tradeDrag, touch: this.pointerTouch }); ctx.restore(); if (this.swBoxes.length) this.paintSwitches();
   }
+  private paintSwitches() { const { ctx, G } = this; ctx.save(); ctx.beginPath(); ctx.rect(0, 0, G.pw, G.ph); ctx.clip(); drawSwitches(ctx, this.swBoxes, this.C, this.drag ? null : this.swHover); ctx.restore(); }
   /** The price under the pointer for a trade's line: on the market's price step, at a candle's price when the magnet is on. */
   private tradeLevel(p: Pt, step: number) { const v = this.magnetY(p); return Math.round(Math.round(v / step) * step * 100) / 100; }
   private startTrade(p: Pt, h: TradeHit, touch: boolean) { this.drag = { k: 'trade', key: h.key, act: h.act, button: h.button, x0: p.x, y0: p.y, on: false, touch }; }
   private dragTrade(p: Pt) {
     const g = this.drag, t = this.trades.find(x => x.key === g.key); if (!t) { this.drag = null; this.tradeDrag = null; return; }
-    if (!g.on) { if (Math.abs(p.y - g.y0) < (g.touch ? 8 : 4) || g.act === 'close' || g.act === 'tpx' || g.act === 'slx' || g.act === 'none' || !t.can) return; g.on = true; if (!g.touch) this.tradeSel = t.key; }
+    if (!g.on) { if (Math.abs(p.y - g.y0) < (g.touch ? 8 : 4) || g.act === 'close' || g.act === 'tpx' || g.act === 'slx' || g.act === 'patch' || g.act === 'none' || !t.can) return; g.on = true; if (!g.touch) this.tradeSel = t.key; }
     const level = this.tradeLevel(p, t.step), what = g.act === 'entry' ? ((level - t.level) * t.dir > 0 ? 'tp' : 'sl') : g.act as 'tp' | 'sl' | 'price';      // from the entry line: towards profit a target, towards loss a stop
     this.tradeDrag = { key: t.key, what, level, all: what === 'price' && this.mods.shift };
   }
   private dropTrade(lost: boolean) {
     const g = this.drag, d = this.tradeDrag, t = this.trades.find(x => x.key === g.key); this.drag = null; this.tradeDrag = null; if (lost || !t) return;
     if (!g.on) {                                                       // a click: a button does its work, a line is selected
-      if (g.act === 'close') this.cb.onTrade?.({ op: 'close', key: t.key }); else if (g.act === 'tpx' || g.act === 'slx') this.cb.onTrade?.({ op: g.act === 'tpx' ? 'tp' : 'sl', key: t.key, level: null }); else if (g.button && (g.act === 'tp' || g.act === 'sl')) this.cb.onTrade?.({ op: g.act, key: t.key }); else { this.tradeSel = this.tradeSel === t.key ? null : t.key; if (this.sel.length) this.select(null); }
+      if (g.act === 'close') this.cb.onTrade?.({ op: 'close', key: t.key }); else if (g.act === 'patch') this.cb.onTrade?.({ op: 'patch', key: t.key, on: true }); else if (g.act === 'tpx' || g.act === 'slx') this.cb.onTrade?.({ op: g.act === 'tpx' ? 'tp' : 'sl', key: t.key, level: null }); else if (g.button && (g.act === 'tp' || g.act === 'sl')) this.cb.onTrade?.({ op: g.act, key: t.key }); else { this.tradeSel = this.tradeSel === t.key ? null : t.key; if (this.sel.length) this.select(null); }
       return;
     }
     if (g.touch) this.tradeSel = null;                                  // the next swipe scrolls again; a tap takes the line up
@@ -642,7 +653,12 @@ export class Chart {
   // ----- drawings -----
   private visibleDrawings(): Drawing[] {
     if (!this.ds || !this.showDrawings) return [];
-    return this.ds.order().filter(d => visibleOn(d, this.st.tf, this.ds!.folders) && (this.st.look.closedBoxes || !d.patch?.closed || this.sel.includes(d.id)));
+    return this.ds.order().filter(d => visibleOn(d, this.st.tf, this.ds!.folders) && (this.st.look.closedBoxes || !d.patch?.closed || this.sel.includes(d.id))).map(d => this.asDragged(d));
+  }
+  /** While the target or stop of a trade is dragged by its own line, that side of its patch goes along (0.40.0). */
+  private asDragged(d: Drawing): Drawing {
+    const t = this.tradeDrag; if (!t || t.what === 'price' || !this.tradeOf(d) || d.patch!.pos!.key !== t.key) return d;
+    return { ...d, pts: d.pts.map((q, i) => (i === (t.what === 'tp' ? 1 : 2) ? { g: q.g, p: t.level } : q)) };
   }
   private drawDrawings() {
     const list = this.visibleDrawings(); this.tags = []; this.tagPaint = [];
@@ -833,16 +849,19 @@ export class Chart {
     const { ctx, C } = this, b = this.patchBox(d), v = this.patchView?.(d) ?? null, inTrade = !!d.patch?.inTrade;
     const a = inTrade || sel ? 1 : 0.6, w = Math.max(1, b.x1 - b.x0);
     ctx.setLineDash([]);
-    const zone = (y: number, col: string, set = true) => {
-      const top = Math.min(b.yE, y), h = Math.abs(y - b.yE);
-      if (!set) { ctx.globalAlpha = a * 0.05; ctx.fillStyle = col; ctx.fillRect(b.x0, top, w, h); ctx.globalAlpha = 0.55; ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); ctx.setLineDash([]); return; }      // not set yet: only where it could stand
-      ctx.globalAlpha = a * (sel ? 0.24 : 0.13); ctx.fillStyle = col; ctx.fillRect(b.x0, top, w, h);
-      if (sel) { ctx.globalAlpha = 0.85; ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); }
+    // 0.40.0: a side that is only drawn is faded with a dashed edge; one with a real order is solid (and its switch says LIVE); a trade that is over looks as before
+    const zone = (y: number, col: string, live: boolean | null) => {
+      const top = Math.min(b.yE, y), h = Math.abs(y - b.yE); ctx.fillStyle = ctx.strokeStyle = col; ctx.lineWidth = 1;
+      ctx.globalAlpha = live === null ? a * (sel ? 0.24 : 0.13) : live ? (sel ? 0.3 : 0.22) : sel ? 0.12 : 0.075; ctx.fillRect(b.x0, top, w, h);
+      if (live === null) { if (sel) { ctx.globalAlpha = 0.85; ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); } return; }
+      ctx.globalAlpha = live ? 1 : sel ? 0.9 : 0.6; if (!live) ctx.setLineDash([4, 4]); ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); ctx.setLineDash([]);
+      if (live) { ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(b.x0, y); ctx.lineTo(b.x1, y); ctx.stroke(); ctx.lineWidth = 1; }
     };
-    zone(b.yT, TP_COL, v?.tpSet !== false); zone(b.yS, v?.slLock ? '#ffb020' : SL_COL, v?.slSet !== false);
+    const L = v?.live, slCol = v?.slLock ? '#ffb020' : SL_COL, over = !!d.patch?.closed;
+    zone(b.yT, TP_COL, over ? null : !!L?.tp); zone(b.yS, slCol, over ? null : !!L?.sl);
+    if (L) for (const [kind, y] of [['tp', b.yT], ['sl', b.yS]] as const) this.switches.push({ id: d.id, key: L.key, kind, x: b.x0, y, live: L[kind], busy: kind === 'tp' ? L.busyTp : L.busySl, can: L.can, ...(kind === 'sl' && v?.slLock && L.sl ? { lock: true } : {}) });
     const decided = this.patchProgressDraw(d, b, v, sel);
     ctx.globalAlpha = a;
-    if (!inTrade && !sel) { ctx.strokeStyle = C.axis; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(b.x0 + 0.5, b.top + 0.5, w - 1, b.bot - b.top - 1); ctx.setLineDash([]); }
     if (!v?.linked) {                                                                              // entry line (a position draws its own)
       ctx.strokeStyle = sel ? C.ink : C.axis; ctx.lineWidth = sel ? 1.5 : 1;
       ctx.beginPath(); ctx.moveTo(b.x0, b.yE); ctx.lineTo(b.x1, b.yE); ctx.stroke();
@@ -880,7 +899,7 @@ export class Chart {
     }
     label(b.yT, v.tpL1, v.tpL2, v.tpPos, TP_COL); label(b.yS, v.slL1, v.slL2, v.slPos, SL_COL);
     ctx.font = '700 10.5px Manrope, Inter, sans-serif';                                              // contract chip on the entry line
-    const mode = ` ${v.chipMode} `, cw = ctx.measureText(v.chip).width + ctx.measureText(mode).width + 22, cx = b.x0 + 4, cy = b.yE;
+    const mode = ` ${v.chipMode} `, cw = ctx.measureText(v.chip).width + ctx.measureText(mode).width + 22, cx = v.live ? Math.max(4, Math.min(b.x0 + 4, this.G.pw - cw - 4)) : b.x0 + 4, cy = v.live ? Math.max(this.G.top + 12, b.top - 15) : b.yE;      // a trade has its own line and label at the entry: there the chip is a title over the patch
     ctx.fillStyle = C.bg; ctx.fillRect(cx, cy - 10, cw, 20);
     ctx.strokeStyle = '#7c6cff'; ctx.lineWidth = 1; ctx.setLineDash(v.isDefault ? [4, 3] : []); ctx.strokeRect(cx + 0.5, cy - 9.5, cw - 1, 19); ctx.setLineDash([]);
     ctx.fillStyle = C.ink; ctx.fillText(v.chip, cx + 7, cy);
@@ -898,12 +917,12 @@ export class Chart {
    *  - before price trades at the entry of an idea patch: nothing fills, the panel says "entry pending". */
   private patchProgressDraw(d: Drawing, b: { x0: number; x1: number; yE: number; yT: number; yS: number; top: number; bot: number }, v: PatchView | null, sel: boolean): 'tp' | 'sl' | 'both' | null {
     const { ctx, C } = this, feed = this.feed;
-    const geo = geoOf(d.kind as 'long' | 'short', d.pts), up = geo.side === 'long', dir = up ? 1 : -1, out = this.endedAt(d); if (out != null) geo.g1 = Math.min(geo.g1, Math.max(geo.g0 + 1, out + 1));      // what came after the exit does not count
+    const geo = sinceFill(geoOf(d.kind as 'long' | 'short', d.pts), d.patch), up = geo.side === 'long', dir = up ? 1 : -1, out = this.endedAt(d); if (out != null) geo.g1 = Math.min(geo.g1, Math.max(geo.g0 + 1, out + 1));      // what came after the exit does not count
     const m1 = feed.bars(1 as TF), last1 = m1.bars[m1.n - 1]; if (!last1) return null;
     const lo1 = lowerG(m1.bars, m1.n, geo.g0), hi1 = lowerG(m1.bars, m1.n, geo.g1);
     if (lo1 >= m1.n || lo1 >= hi1) return null;                                                // the patch has not started yet
     const running = last1.g >= geo.g0 && last1.g < geo.g1;
-    const pr = patchProgress(geo, m1.bars.slice(lo1, hi1), !!v?.linked || !!d.patch?.pos, running ? feed.spot() : null, this.tradeOf(d) && v?.tpSet !== undefined && !!this.cb.trades);
+    const pr = patchProgress(geo, m1.bars.slice(lo1, hi1), !!v?.linked || !!d.patch?.pos, running ? feed.spot() : null, this.tradeOf(d));
     if (out != null) { pr.decided = d.patch!.pos!.how ?? null; pr.gHit = pr.decided ? Math.min(geo.g1 - 1, out) : null; pr.nowPct = null; }      // a closed trade: what really closed it
     if (!pr.started) {
       if (sel) { ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.fillStyle = C.axis; ctx.textBaseline = 'bottom'; ctx.fillText(`entry pending · ${ptsText(Math.abs(feed.spot() - geo.en))} pts away`, b.x0 + 6, b.yE - 12); }
@@ -931,13 +950,13 @@ export class Chart {
       ctx.beginPath(); ctx.moveTo(steps[0][0], b.yE);
       for (const [xa, xb, r] of steps) { ctx.lineTo(xa, yOf(r)); ctx.lineTo(xb, yOf(r)); }
       ctx.lineTo(steps[steps.length - 1][1], b.yE); ctx.closePath();
-      const yL = this.yOfP(lvl), gr = ctx.createLinearGradient(0, b.yE, 0, yL);
-      gr.addColorStop(0, col + '1f'); gr.addColorStop(1, col + (sel ? 'cc' : '99'));
+      const yL = this.yOfP(lvl), gr = ctx.createLinearGradient(0, b.yE, 0, yL), soft = d.patch?.closed || (toward > 0 ? v?.live?.tp : v?.live?.sl) ? 1 : 0.5;      // softer where nothing happens at the level
+      gr.addColorStop(0, col + '1f'); gr.addColorStop(1, col + (sel ? 'cc' : '99')); ctx.globalAlpha = soft;
       ctx.globalCompositeOperation = dark ? 'screen' : 'source-over'; ctx.fillStyle = gr; ctx.fill();
       ctx.globalCompositeOperation = 'source-over';
       ctx.beginPath(); ctx.moveTo(steps[0][0], b.yE);                                      // the level line itself
       for (const [xa, xb, r] of steps) { ctx.lineTo(xa, yOf(r)); ctx.lineTo(xb, yOf(r)); }
-      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.95; ctx.shadowColor = col; ctx.shadowBlur = dark ? 6 : 0; ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.95 * soft; ctx.shadowColor = col; ctx.shadowBlur = dark ? 6 * soft : 0; ctx.stroke(); ctx.globalAlpha = 0.95;
       if (sel) {                                                                            // how far it got, at the end of the level
         const [, xb, r] = steps[steps.length - 1], t = `max ${Math.round(r / dist * 100)}%`;
         ctx.shadowBlur = 0; ctx.font = '700 10px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = toward > 0 === up ? 'bottom' : 'top';
@@ -1227,7 +1246,7 @@ export class Chart {
     if (dx && ids.every(id => ds.items[id].kind === 'hline')) return false;
     const now = performance.now(), key = ids.join(); if (now - this.nudged.at > 1000 || this.nudged.ids !== key) ds.checkpoint();
     this.nudged = { at: now, ids: key };
-    const step = nudgeStep(1 / this.ppp()); ds.updateMany(ids, d => ({ pts: this.shifted(d, d.pts, dx, dy * step) }), false); this.requestDraw(); return true;
+    const step = nudgeStep(1 / this.ppp()); ds.updateMany(ids, d => ({ pts: this.shifted(d, d.pts, dx, this.tradeOf(d) ? 0 : dy * step) }), false); this.requestDraw(); return true;      // a trade's entry is where it was filled
   }
   /** Points moved by whole candles and by an amount of points. A patch keeps its length in minutes (on 1h and 4h the last candle of
    *  a day is shorter); nothing goes before the first candle. */
@@ -1262,6 +1281,7 @@ export class Chart {
   private setCursor(p: Pt | null) {
     const G = this.G, g = this.drag, h = this.hover; let c = 'crosshair';
     if (p && G && !g && !this.tool && !this.pick && !this.aid && !this.creating && p.x < G.pw && p.y < G.ph) { const t = this.tradeHover = hitTrade(this.tradeAt, p, false); if (t && t.act !== 'none') { c = t.act === 'close' || t.act === 'tpx' || t.act === 'slx' ? 'pointer' : t.button ? 'grab' : 'ns-resize'; if (this.cv.style.cursor !== c) this.cv.style.cursor = c; return; } } else if (!g) this.tradeHover = null;
+    { const s = p && !g && !this.tool && !this.pick && !this.aid && !this.creating && this.swBoxes.length ? hitSwitch(this.swBoxes, p, false) : null; this.swHover = s ? s.id + s.kind : null; if (s || g?.k === 'switch') { c = s && !s.can ? 'not-allowed' : 'pointer'; if (this.cv.style.cursor !== c) this.cv.style.cursor = c; return; } }
     if (g?.k === 'trade') { c = g.on ? 'grabbing' : 'pointer'; if (this.cv.style.cursor !== c) this.cv.style.cursor = c; return; }
     if (g?.k === 'pan') c = g.moved ? 'grabbing' : 'crosshair';
     else if (g?.k === 'move') c = g.on ? 'grabbing' : 'move';
@@ -1289,7 +1309,7 @@ export class Chart {
         if (!ids.length) { this.drag = null; return; }
         this.select(ids); g = this.drag = { k: 'move', ids, x0: g.x0, y0: g.y0, pts: this.pointsOf(ids), copy: true };
       } else ds.checkpoint();
-      g.on = true;
+      g.on = true; this.hold(g.k === 'part' ? [g.id] : g.ids);
     }
     if (g.k === 'move') {
       let dx = p.x - g.x0, dy = p.y - g.y0;
@@ -1300,7 +1320,7 @@ export class Chart {
       const dI = Math.round(dx / this.view.bw);
       ds.updateMany(g.ids, d => ({ pts: this.shifted(d, g.pts[d.id], dI, dP) }), false); return;
     }
-    const d = ds.items[g.id], from = g.pts as Anchor[]; if (!d) { this.drag = null; return; }
+    const d = ds.items[g.id], from = g.pts as Anchor[]; if (!d) { this.drag = null; this.tradeDrag = null; this.hold([]); return; }
     const q = { x: p.x + g.ox, y: p.y + g.oy }, k = d.kind; let pts: Anchor[];
     if (g.e) { const at = this.anchorAt(q.x, q.y); pts = isPatch(k) ? movePatchSide(k, from, g.e, at, this.tradeOf(d)) : moveEdge(from, g.e, at); }
     else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at, this.tradeOf(d)) : movePatchHandle(k, from, g.h, at, this.feed.DAY, this.tradeOf(d)); }
@@ -1312,15 +1332,21 @@ export class Chart {
       pts = from.map(x => ({ ...x }));
       if (k === 'hline') pts[0].p = at.p; else if (k === 'vline') pts[0].g = at.g; else pts = moveGrip(d, from, g.h, at);
     }
+    if (isPatch(k) && this.tradeOf(d)) {                                 // the sides of a trade's patch stand on the market's price step, so an order can stand exactly there; a live one takes the trade's line along (0.40.0)
+      const step = this.trades.find(t => t.key === d.patch!.pos!.key)?.step ?? 0.05, L = this.patchView?.(d)?.live; this.tradeDrag = null;
+      for (const [i, what] of [[1, 'tp'], [2, 'sl']] as const) if (Math.abs(pts[i].p - from[i].p) > 0.004) { pts[i] = { g: pts[i].g, p: Math.round(Math.round(pts[i].p / step) * step * 100) / 100 }; if (L?.[what] && L.can) this.tradeDrag = { key: L.key, what, level: pts[i].p }; }
+    }
     ds.update(d.id, { pts }, false);
   }
-  /** The patch of a trade that is open now: its entry is the fill, and moving its target or stop changes the trade's own (0.35.0). */
+  /** Nobody else moves what is under the pointer (0.40.0): not the account, not another device. */
+  private hold(ids: string[]) { if (this.ds) this.ds.held = [...ids]; }
+  /** The patch of a trade that is open now: its entry is the fill. */
   private tradeOf(d: Drawing) { return !!d.patch?.pos && !d.patch.closed && d.patch.inTrade; }
-  /** A side of such a patch was let go: the trade gets that target or stop, or the patch goes back when the price has already crossed it. */
+  /** A side of such a patch was let go. Only drawn: it stays where the player left it and nothing else happens. Live: its order goes to that level (0.40.0). */
   private patchDropped(id: string, from: Anchor[]) {
-    const d = this.ds?.items[id]; if (!d || !this.tradeOf(d)) return; const t = this.trades.find(x => x.key === d.patch!.pos!.key), back = () => this.ds!.update(id, { pts: d.pts.map((q, i) => ({ g: q.g, p: from[i].p })) }, false);
-    for (const [i, kind] of [[1, 'tp'], [2, 'sl']] as const) if (Math.abs(d.pts[i].p - from[i].p) > 0.004) {
-      if (!t || !t.can) { back(); this.cb.onTradeNote?.('The target and stop of an open trade cannot be changed here now.'); return; } const level = Math.round(Math.round(d.pts[i].p / t.step) * t.step * 100) / 100, x = t.at(kind, level); if (x.bad) { back(); this.cb.onTradeNote?.(x.bad); return; } this.cb.onTrade?.({ op: kind, key: t.key, level });
+    const d = this.ds?.items[id], L = d && this.tradeOf(d) ? this.patchView?.(d)?.live : null; if (!d || !L) return;
+    for (const [i, kind] of [[1, 'tp'], [2, 'sl']] as const) if (L[kind] && Math.abs(d.pts[i].p - from[i].p) > 0.004) {
+      if (L.can) this.cb.onTrade?.({ op: kind, key: L.key, level: d.pts[i].p }); else { this.ds!.update(id, { pts: this.ds!.items[id].pts.map((q, n) => (n === i ? { g: q.g, p: from[i].p } : q)) }, false); this.cb.onTradeNote?.(L.why); }
     }
   }
   private pointsOf(ids: string[]) { return Object.fromEntries(ids.map(id => [id, this.ds!.items[id].pts.map(q => ({ ...q }))])); }
@@ -1415,6 +1441,7 @@ export class Chart {
         if (n === 1) { this.finishCreate(); return; }
         this.drag = { k: 'create' }; this.draw(); return;
       }
+      const sw = this.mods.shift || this.mods.ctrl || !this.swBoxes.length ? null : hitSwitch(this.swBoxes, p, touch); if (sw) { this.endPress(); this.drag = { k: 'switch', sw }; this.draw(); return; }      // TP or SL of a patch: on or off (0.40.0)
       // a trade's button or line, unless a point of the selected drawing is under the pointer; a finger moves a line only after a tap has selected it
       const th = hitTrade(this.tradeAt, p, touch), grip = th && !th.button && this.ds && this.showDrawings ? pickZone(this.candidates().filter(c => c.selected), p, touch ? TOUCH : MOUSE) : null;
       if (th && !this.mods.shift && !this.mods.ctrl && !(grip && grip.z.k === 'grip') || (th && this.mods.shift && th.act === 'price')) {
@@ -1508,13 +1535,14 @@ export class Chart {
         this.draw(); return;                                             // no drag, or a tool with more points: wait for the next click
       }
       if (drag.k === 'trade') { this.drag = drag; this.dropTrade(lost); rest(); return; }
+      if (drag.k === 'switch') { const s = lost ? null : hitSwitch(this.swBoxes, p, !mouse), w = drag.sw as SwitchBox; if (s && s.id === w.id && s.kind === w.kind) { if (s.can) this.cb.onTrade?.({ op: 'live', key: s.key, kind: s.kind, on: !s.live }); else this.cb.onTradeNote?.(this.patchView?.(this.ds!.items[s.id])?.live?.why ?? ''); } rest(); return; }
       if (drag.k === 'plus') { if (!lost) this.cb.onContext?.({ x: e.clientX, y: e.clientY, price: drag.price, g: null, plus: true }); rest(); return; }
       if (drag.k === 'pane') { if (drag.h && !lost) this.cb.onPaneHeight?.(drag.id, Math.round(drag.h * 1000) / 1000); rest(); return; }
       if (drag.k === 'zoom') { const z = this.zoomBox; this.zoomBox = null; if (z && !lost) this.zoomTo(z); this.aid = null; this.cb.onAidDone?.(); rest(); return; }
       if (drag.k === 'part' || drag.k === 'move') {
         if (!drag.on && drag.inside && !lost) { const id = smallestFill(this.candidates(), p); if (id && !this.sel.includes(id)) this.select(id); }   // a click inside: the smallest zone there
         if (!mouse && !drag.on && !lost) this.tapped(p);
-        if (drag.on && !lost && drag.k === 'part') this.patchDropped(drag.id, drag.pts);
+        this.tradeDrag = null; if (drag.on) { this.hold([]); if (drag.k === 'part') { if (!lost) this.patchDropped(drag.id, drag.pts); else if (this.ds?.items[drag.id] && this.tradeOf(this.ds.items[drag.id])) this.ds.cancelStep(); } this.cb.onDropped?.(); }
         rest(); return;
       }
       if (drag.k === 'ctrl') { if (!lost) this.select(this.sel.includes(drag.id) ? this.sel.filter(x => x !== drag.id) : [...this.sel, drag.id]); rest(); return; }

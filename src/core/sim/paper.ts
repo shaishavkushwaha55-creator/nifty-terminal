@@ -145,7 +145,7 @@ export function check(A: any, m: PaperMarket, hi: number, lo: number) {
     }
     const q = m.quote(o.inst), fut = o.inst.type === 'FUT';                     // futures trade at the chart's price: every price of the step counts, not only its last one (0.35.0)
     if (o.type === 'LMT') { const now = o.side > 0 ? q.ask <= o.px : q.bid >= o.px; if (now || (fut && (o.side > 0 ? lo <= o.px : hi >= o.px))) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, !now ? o.px : o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px)); } }
-    else if (o.type === 'SL') { if (fut ? (o.side > 0 ? hi >= o.trig : lo <= o.trig) : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? q.ask : q.bid); } }
+    else if (o.type === 'SL') { if (fut ? (o.side > 0 ? hi >= o.trig : lo <= o.trig) : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) { A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, !fut ? (o.side > 0 ? q.ask : q.bid) : o.side > 0 ? Math.max(q.ask, o.trig) : Math.min(q.bid, o.trig)); } }      // futures: a stop trades when its level trades, so a price that came back inside the step does not make it better than its level (0.40.0)
   }
 }
 export function cancelOrder(A: any, id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o); A.ver++; }      // only this one (0.35.0): a target without a stop is allowed, and the other way round

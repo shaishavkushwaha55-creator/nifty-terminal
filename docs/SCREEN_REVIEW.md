@@ -89,6 +89,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Settings → Sounds (0.38.0) | Naya ✓ | Asli recordings, 3 set. Trade, alert aur button ka alag volume, ek mute (bell ke peeche bhi). Sirf aapke apne trades sunai dete hain. |
 | Settings → Alerts: volume aur 3 test buttons (0.38.0) | Remove ✓ | Sounds tab mein chale gaye; yahan ek button wahan le jaata hai. |
 | Chart ke neeche daayen: time zone (0.39.0) | Naya ✓ | "(UTC+5:30) Kolkata ▾". 6 sheher. Sirf time likhne ka tareeka badalta hai, candle ya price nahi. Phone par kone mein chhota button. |
+| Patch par TP aur SL ke switch (0.40.0) | Naya ✓ | Patch sirf drawing. Switch on = asli order, side solid + LIVE. Off = halki, dashed. |
+| Auto patch: order ticket aur Advanced panel (0.40.0) | Naya ✓ | On: trade bharte hi patch. Off: nahi. Positions mein "Patch" switch se kabhi bhi lagao ya hatao. |
+| Monitor: "no live SL" (0.40.0) | Naya ✓ | Jis trade ka stop sirf drawing hai, wahan yeh amber mein likha aata hai. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |
 | Exit: poora, hissa, sab (0.36.0) | Naya ✓ | Ek click = poora exit. Teer se hissa. "Exit all" ek sawaal ke baad. |

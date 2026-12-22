@@ -11,7 +11,7 @@ interface Props { rows: MonitorRow[]; open: boolean; onOpen: (open: boolean) => 
 export function MiniMonitor({ rows, open, onOpen, onPick, selected, side }: Props) {
   if (!rows.length) return null;
   const live = rows.filter(r => r.pnl != null), total = live.reduce((a, r) => a + (r.pnl as number), 0);
-  const risk = rows.filter(r => !r.pending && !r.decided).reduce((a, r) => a + r.risk, 0), warns = rows.filter(r => r.warn).length;
+  const bare = rows.filter(r => r.noSl).length, risk = rows.filter(r => !r.pending && !r.decided && !r.noSl).reduce((a, r) => a + r.risk, 0), warns = rows.filter(r => r.warn).length;
   if (!open) return (
     <button className={'mm-pill ' + side} onClick={() => onOpen(true)} aria-label={`Open the live monitor: ${rows.length} IN, total ${signedRupees(total)}`}>
       <i className="mm-dot" />{rows.length} IN <b className={'mono ' + (total >= 0 ? 'up' : 'dn')}>{signedRupees(total)}</b>{warns > 0 && <span className="warn-t">⚠ {warns}</span>}<span aria-hidden="true">▴</span>
@@ -22,7 +22,7 @@ export function MiniMonitor({ rows, open, onOpen, onPick, selected, side }: Prop
       <div className="mm-head">
         <span><i className="mm-dot" /><span className="mm-live">LIVE · </span>{rows.length} IN</span>
         <span className="muted">Total <b className={'mono ' + (total >= 0 ? 'up' : 'dn')}>{signedRupees(total)}</b></span>
-        <span className="muted"><span className="mm-or">Open risk</span><span className="mm-r">Risk</span> <b className="mono">{rupees(risk)}</b></span>
+        <span className="muted"><span className="mm-or">Open risk</span><span className="mm-r">Risk</span> {bare < rows.length && <b className="mono">{rupees(risk)}</b>}{bare > 0 && <b className="warn-t" title="The stop of this trade is only drawn: no order limits the loss. Switch SL on, on its patch.">{bare < rows.length ? ` + ${bare} without SL` : 'no live SL'}</b>}</span>
         <button className="mm-x" onClick={() => onOpen(false)} aria-label="Make the live monitor small">▾</button>
       </div>
       {rows.map(r => {

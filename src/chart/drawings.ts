@@ -322,6 +322,8 @@ function baseTitle(d: Drawing): string {
   }
 }
 
+/** The patch of a trade that is open now. */
+export const openTrade = (d: Drawing | undefined): boolean => !!d?.patch?.pos && !d.patch.closed && d.patch.inTrade;
 /** All drawings and folders of one market, with undo/redo. Every change says which drawings changed, for saving. */
 export class DrawingSet {
   items: Record<string, Drawing> = {};
@@ -339,7 +341,13 @@ export class DrawingSet {
   putRemote(d: Drawing) { this.items[d.id] = d; this.version++; }
   dropRemote(id: string) { if (this.items[id]) { delete this.items[id]; this.version++; } }
   foldersRemote(list: Folder[]) { this.folders = {}; for (const f of list) this.folders[f.id] = f; this.version++; }
-  list(): Drawing[] { return Object.values(this.items).sort((a, b) => (a.created ?? '').localeCompare(b.created ?? '')); }
+  /** Everything, also the patches of open trades that the player took off the chart (0.40.0). */
+  every(): Drawing[] { return Object.values(this.items).sort((a, b) => (a.created ?? '').localeCompare(b.created ?? '')); }
+  list(): Drawing[] { return this.every().filter(d => !d.patch?.off); }
+  /** How often an undo or redo has put drawings back. */
+  restored = 0;
+  /** Under the pointer now: nobody else may move these (0.40.0). */
+  held: string[] = [];
   private ord: { v: number; l: Drawing[] } | null = null;
   /** From the back to the front: the order they are drawn in (0.29.0). */
   order(): Drawing[] { if (this.ord?.v !== this.version) this.ord = { v: this.version, l: this.list().sort((a, b) => (a.z ?? 0) - (b.z ?? 0)) }; return this.ord.l; }
@@ -359,7 +367,7 @@ export class DrawingSet {
   private restore(s: string) {
     const before = { i: this.items, f: JSON.stringify(this.folders) };
     const o = JSON.parse(s) as { i: Record<string, Drawing>; f: Record<string, Folder> };
-    this.items = o.i; this.folders = o.f; this.version++;
+    this.items = o.i; this.folders = o.f; this.version++; this.restored++;
     const changed: string[] = [], removed: string[] = [];
     for (const id in this.items) if (JSON.stringify(this.items[id]) !== JSON.stringify(before.i[id])) changed.push(id);
     for (const id in before.i) if (!this.items[id]) removed.push(id);
@@ -394,10 +402,13 @@ export class DrawingSet {
     this.version++; this.onChange(real, [], true); return f;
   }
   remove(ids: string[]) {
-    const real = ids.filter(id => this.items[id]); if (!real.length) return;
-    this.checkpoint(); for (const id of real) delete this.items[id]; this.version++;
-    this.onChange([], real, false);
+    const real = ids.filter(id => this.items[id]); if (!real.length) return; const now = new Date().toISOString();
+    // the patch of an open trade is only taken off the chart: its trade goes on, and no new one is made for it (0.40.0)
+    this.checkpoint(); const off = real.filter(id => openTrade(this.items[id])), gone = real.filter(id => !off.includes(id)); for (const id of gone) delete this.items[id]; for (const id of off) this.items[id] = { ...this.items[id], patch: { ...this.items[id].patch!, off: true }, updated: now }; this.version++;
+    this.onChange(off, gone, false);
   }
+  /** Takes a drawing away for good, without an undo step (a trade's patch that is not on the chart, when the trade is over). */
+  drop(id: string) { if (!this.items[id]) return; delete this.items[id]; this.version++; this.onChange([], [id], false); }
   addFolder(name: string): Folder {
     this.checkpoint(); const f = { id: newId('f'), name, hidden: false, locked: false }; this.folders[f.id] = f; this.version++;
     this.onChange([], [], true); return f;

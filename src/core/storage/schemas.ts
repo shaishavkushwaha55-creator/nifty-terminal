@@ -58,6 +58,8 @@ export interface SettingsV2 {
   chartTemplates?: ChartTemplate[];
   /** Patch alerts (0.15.0); missing fields take the defaults (alertPrefsOf). */
   alerts?: Partial<AlertPrefs>;
+  /** A trade that is filled gets its patch on the chart by itself (0.40.0; on unless set to false). */
+  autoPatch?: boolean;
   /** The time zone of every time on the screen (0.39.0): a name of the time zone database; Kolkata unless set. */
   zone?: string;
   /** Sounds (0.38.0): sets, volumes, mute; missing fields take the defaults (soundPrefsOf). */

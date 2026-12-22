@@ -51,7 +51,7 @@ import { openPnl } from '../core/calc/pnl';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
 import { DEFAULT_STYLE, drawingTitle, newId, drawingsPrefix, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
-import { contractOf, contractText, geoOf, whenText } from '../core/patch';
+import { contractOf, contractText, geoOf, sinceFill, whenText } from '../core/patch';
 import { AlertEngine, alertPrefsOf, type AlertEvent, type AlertPatch } from '../core/alerts';
 import { LineAlerts } from '../core/lineAlerts';
 import { keyText, own as ownKeys } from './keys';
@@ -333,7 +333,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const riskPrefs = useMemo(() => ({ minLoss: settings.risk.minLoss, maxLoss: settings.risk.maxLoss, rr: settings.risk.rr, charges: settings.risk.chargesInPnl }), [settings.risk]);
   // Trades and patches share one truth, the paper position (usePatchSync). Live: only the device that runs the market makes
   // patches; in Multiplayer the device that placed the player's last order does (any device may have placed it, 0.21.1).
-  usePatchSync(src, ds, dsReady && (boot.multi ? boot.multi.dev === deviceId() : holding), tickKey + ':' + paperKey, riskPrefs, settings.chart.tf);
+  usePatchSync(src, ds, dsReady && (boot.multi ? boot.multi.dev === deviceId() : holding), tickKey + ':' + paperKey + ':' + dsVersion, riskPrefs, settings.chart.tf, settings.autoPatch !== false);
   const [ticketReq, setTicketReq] = useState<TicketPreset | null>(null);
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
@@ -368,7 +368,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [book, setBook] = useState<BookId>('paper'), [jSel, setJSel] = useState<number | null>(null);
   const openJournal = (b: BookId, id: number | null) => { setBook(b); setJSel(id); setWs('journal'); };
   const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
-  usePatchSync(view, vds, !!rp.src, rp.key, riskPrefs, settings.chart.tf);
+  usePatchSync(view, vds, !!rp.src, rp.key + ':' + vds.version, riskPrefs, settings.chart.tf, settings.autoPatch !== false);
   const feed = useMemo(() => view.chartFeed(), [view]);
   const pal = useMemo(() => palette(settings.theme, settings.customColors), [settings.theme, settings.customColors]);
 
@@ -565,14 +565,14 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => {
     if (!dsReady) return;
     const m = src.patchMarket(), now = m.now, from = alertNow.current ?? now;
-    const items: AlertPatch[] = [], open = src.canSetExits ? src.positionsDetailed() : [];
+    const items: AlertPatch[] = [], open = src.positionsDetailed();
     const liveOf = (pos: { key: string; n?: number } | undefined, closed: boolean) => { const x = pos && !closed ? open.find(q => q.key === pos.key && (!q.n || !pos.n || q.n === pos.n)) : null; return x ? { live: { tp: !!x.tp, sl: !!x.sl } } : {}; };
     for (const d of ds.list()) {
       if (!d.patch || (d.kind !== 'long' && d.kind !== 'short') || d.pts.length < 3) continue;
-      const geo = geoOf(d.kind, d.pts);
+      const plan = geoOf(d.kind, d.pts), geo = sinceFill(plan, d.patch);
       if (geo.g1 <= from && !(d.patch.pos && (!d.patch.closed || (d.patch.pos.out ?? 0) >= from - 2))) continue;      // its time was over before the last check (a trade that is still open, or was closed just now, counts)
-      const { c } = contractOf(geo, d.patch, m), held = m.positionLots(c);
-      items.push({ id: d.id, pid: d.patch.pid, geo, linked: held > 0 || !!d.patch.pos, ...liveOf(d.patch.pos, !!d.patch.closed), inTrade: d.patch.inTrade, muted: d.patch.alerts === false, closed: !!d.patch.closed, closedBy: d.patch.pos?.how, from: d.patch.pos?.g0,
+      const { c } = contractOf(plan, d.patch, m), held = m.positionLots(c);
+      items.push({ id: d.id, pid: d.patch.pid, geo, linked: held > 0 || !!d.patch.pos, ...(d.patch.pos ? { trade: true } : {}), ...liveOf(d.patch.pos, !!d.patch.closed), inTrade: d.patch.inTrade, muted: d.patch.alerts === false, closed: !!d.patch.closed, closedBy: d.patch.pos?.how, from: d.patch.pos?.g0,
         label: contractText(c).replace(' · Buy', '').replace(' · Sell', ' sell') + (held > 0 ? ` ×${held}` : '') });
     }
     alertNow.current = now;
@@ -765,7 +765,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const prev = view.mk.prevClose(), change = (vTick.spot - prev) / prev * 100;
   const balance = view.getBalance().available;
   const paperTrades = src.closedTrades();
-  const paperStops = useMemo(() => plannedStops(paperTrades, ds.list()), [paperTrades, paperTrades.length, dsVersion, ds]);
+  const paperStops = useMemo(() => plannedStops(paperTrades, ds.every()), [paperTrades, paperTrades.length, dsVersion, ds]);
   const marks: MarkBook = rp.src
     ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => openJournal('replay', id) }
     : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => openJournal('paper', id) };
@@ -810,9 +810,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
           ds={vds} dsVersion={vds.version} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
           presets={presets} onPresets={savePresets} picked={picked} onNote={(text, act) => setToast({ text, act })} onChartSettings={() => setShowChart(true)} saved={savedLayouts} keys={settings.keys} onAction={onAction} onActive={setActiveChart} onAlertAt={price => { if (rp.src) setToast({ text: 'Alerts are for the live market. Leave the replay first.' }); else lineAt(price, true); }}
-          onTradePatch={(d, r) => {
+          onTradePatch={(d, r, w) => {
             if (d.patch) vds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
-            setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.type === 'FUT' ? undefined : r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
+            setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.type === 'FUT' ? undefined : r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, ...(w.tp ? { niftyTarget: d.pts[1].p } : {}), ...(w.sl ? { niftyStop: d.pts[2].p } : {}), from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
             if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true });
           }}
           risk={riskPrefs}
@@ -822,7 +822,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={dockLeft ? 1 : -1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
-        {dockOpen && <Dock key={rp.src ? rp.id : 'live'} wide={narrow || maxDock < 620 ? null : { on: dockWidth >= 600, toggle: () => { const w = dockWidth >= 600 ? DEFAULT_LAYOUT.dockWidth : Math.min(700, maxDock); setDockW(w); setLayout({ dockWidth: w }); } }} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
+        {dockOpen && <Dock key={rp.src ? rp.id : 'live'} autoPatch={{ on: settings.autoPatch !== false, set: on => update({ ...latest.current, autoPatch: on }) }} wide={narrow || maxDock < 620 ? null : { on: dockWidth >= 600, toggle: () => { const w = dockWidth >= 600 ? DEFAULT_LAYOUT.dockWidth : Math.min(700, maxDock); setDockW(w); setLayout({ dockWidth: w }); } }} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
           following={following} marks={marks}

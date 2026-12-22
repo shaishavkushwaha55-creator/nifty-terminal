@@ -70,6 +70,8 @@ export interface AlertPatch {
   from?: number;
   /** An open trade whose target and stop are orders (0.35.0): only what is set rings, and TP or SL ring when the order was filled. */
   live?: { tp: boolean; sl: boolean };
+  /** The patch of a trade in the account, open or closed (0.40.0): only its orders decide it. The price at a side that is only drawn is no hit. */
+  trade?: boolean;
   /** Contract and lots, for the message. */
   label: string;
 }
@@ -119,14 +121,14 @@ export class AlertEngine {
       seen.add(p.id);
       const geo = p.geo, sig = sigOf(p), lv = levelsOf(geo), H = rearmPts(geo), up = geo.side === 'long';
       const inWin = (g: number) => g >= geo.g0 && g < geo.g1;
-      const pr = patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, now + 1)), p.linked, now < geo.g1 ? spot : null, !!p.live), hasTp = !p.live || p.live.tp, hasSl = !p.live || p.live.sl;
+      const pr = patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, now + 1)), p.linked, now < geo.g1 ? spot : null, !!p.live || !!p.trade), hasTp = !p.live || p.live.tp, hasSl = !p.live || p.live.sl;
       let s = this.st.get(p.id);
       if (!s || s.sig !== sig) {
         // first sight: note where things are and ring nothing — except for a patch made for a fill that is seen late:
         // it starts from the fill (or from when this device started watching, if later) and reads on from there
         const late = !s && p.from != null && p.from < now ? Math.max(p.from, this.startG!) : null;
         const at = late ?? now;
-        const ref = late != null ? patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, at + 1)), p.linked, null, !!p.live) : pr;
+        const ref = late != null ? patchProgress(geo, barsBetween(bars, n, geo.g0, Math.min(geo.g1, at + 1)), p.linked, null, !!p.live || !!p.trade) : pr;
         const cur = barsBetween(bars, n, at, at + 1)[0] ?? null, px = late != null && cur ? cur.c : spot;
         const lvState = (L: number): LevelState => {
           const touchedNow = !!cur && cur.l <= L && cur.h >= L;
