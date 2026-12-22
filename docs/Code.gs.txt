@@ -100,7 +100,7 @@ function handle_(req) {
     }
     case 'changes': return changes_(s.uid, Number(req.since), req.seen == null ? null : Number(req.seen));
     case 'put': return withLock_(function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
-    case 'remove': return withLock_(function () { return removeDoc_(s.uid, String(req.path || '')); });
+    case 'remove': return withLock_(function () { return removeDocs_(s.uid, Array.isArray(req.paths) ? req.paths : [req.path]); });      // paths: many at once (app 0.33.0)
     case 'devices': return { ok: true, devices: listSessions_(s) };
     case 'logout': return withLock_(function () { dropSessions_(function (x) { return x.key === s.key; }); activity_(s, 'Signed out', s.label); return { ok: true }; });
     case 'logoutAll': return withLock_(function () { dropSessions_(function (x) { return x.uid === s.uid; }); activity_(s, 'Signed out all devices', ''); return { ok: true }; });
@@ -933,6 +933,10 @@ function lockOf_(uid, sh, paths) {
 }
 
 function putDocs_(uid, docs, device) {
+  var noted = [];
+  try { return writeDocs_(uid, docs, device, noted); } finally { logChanges_(uid, noted, false); }          // also when a later document of the same request is refused
+}
+function writeDocs_(uid, docs, device, noted) {
   var sh = tab_(uid, true), paths = pathsOf_(sh), lock = null, lockRead = false, cache = CacheService.getScriptCache();
   if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; }
   for (var d = 0; d < docs.length; d++) {
@@ -945,7 +949,7 @@ function putDocs_(uid, docs, device) {
     }
     if (path === LIVE_PATH && doc.json.length < 90000) {          // every 2 s while playing: the cache, not the sheet
       cache.put('live:' + uid, doc.json, LOG_TTL);
-      logChange_(uid, path, false);
+      noted.push(path);
       continue;
     }
     var parts = pieces_(doc.json);
@@ -959,23 +963,23 @@ function putDocs_(uid, docs, device) {
     writeRow_(sh, r + 1, vals, width);
     paths[r] = path;
     if (path === LOCK_PATH) { try { lock = JSON.parse(doc.json).data; lockRead = true; cache.put('lock:' + uid, JSON.stringify({ lock: lock }), 21600); } catch (x) { cache.remove('lock:' + uid); } }
-    logChange_(uid, path, false);
+    noted.push(path);
   }
   return { ok: true };
 }
 
-function removeDoc_(uid, path) {
-  var sh = tab_(uid, false), cache = CacheService.getScriptCache();
-  if (path === LIVE_PATH) cache.remove('live:' + uid);
-  if (path === LOCK_PATH) cache.remove('lock:' + uid);
-  if (sh) {
-    var paths = pathsOf_(sh), width = Math.max(3, sh.getLastColumn());
-    for (var i = 1; i < paths.length; i++) if (paths[i] === path) {
-      var blank = []; while (blank.length < width) blank.push('');
-      writeRow_(sh, i + 1, blank, width);
-    }
+/** One document, or many at once ("Remove all drawings"): one look at the sheet for all of them. */
+function removeDocs_(uid, list) {
+  var sh = tab_(uid, false), cache = CacheService.getScriptCache(), want = {}, gone = [];
+  for (var k = 0; k < list.length && k < 3000; k++) { var p = String(list[k] || ''); if (p && !want['p:' + p]) { want['p:' + p] = 1; gone.push(p); } }
+  if (want['p:' + LIVE_PATH]) cache.remove('live:' + uid);
+  if (want['p:' + LOCK_PATH]) cache.remove('lock:' + uid);
+  if (sh && gone.length) {
+    var paths = pathsOf_(sh), width = Math.max(3, sh.getLastColumn()), blank = [];
+    while (blank.length < width) blank.push('');
+    for (var i = 1; i < paths.length; i++) if (want['p:' + paths[i]]) writeRow_(sh, i + 1, blank, width);
   }
-  logChange_(uid, path, true);
+  logChanges_(uid, gone, true);
   return { ok: true };
 }
 
@@ -987,10 +991,11 @@ function readLog_(uid) {
   return null;
 }
 function writeLog_(uid, log) { CacheService.getScriptCache().put(logKey_(uid), JSON.stringify(log), LOG_TTL); }
-/** Called inside the write lock after every write or removal. */
-function logChange_(uid, path, removed) {
+/** Called inside the write lock after every write or removal: one note for all documents of a request. */
+function logChanges_(uid, list, removed) {
+  if (!list.length) return;
   var log = readLog_(uid) || { start: now_(), items: [] };
-  log.items.push({ p: path, t: now_(), r: removed ? 1 : 0 });
+  for (var i = 0; i < list.length; i++) log.items.push({ p: list[i], t: now_(), r: removed ? 1 : 0 });
   while (log.items.length > LOG_MAX) log.start = log.items.shift().t;
   writeLog_(uid, log);
 }
@@ -1047,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 339104d9ff0d66b4 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/engine.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
+// build 71bb9ffa5d95d79b from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/engine.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};

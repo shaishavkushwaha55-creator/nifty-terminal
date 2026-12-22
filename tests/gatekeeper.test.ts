@@ -236,6 +236,23 @@ describe('live sync between devices (gatekeeper v2, 0.14.0)', () => {
     expect(g.post({ op: 'changes', token: g.token, since: c2.now }).items).toEqual([]);
     expect(g.post({ op: 'changes', since: 0 }).code).toBe('signed_out');                                       // no pass, no data
   });
+  it('removes many documents in one request, and notes all of them for the other devices (0.33.0)', () => {
+    const g = ready(), path = (n: number) => 'drawings/sim/w/d' + n, put = (n: number) => g.post({ op: 'put', token: g.token, device: 'pc', docs: [{ path: path(n), savedAt: 'x', json: JSON.stringify(envOf({ n }, 'x')) }] });
+    for (let n = 1; n <= 6; n++) put(n); const t = g.post({ op: 'changes', token: g.token, since: -1 }).now; g.clock.t += 1000;
+    expect(g.post({ op: 'remove', token: g.token, paths: [path(1), path(3), path(3), path(5), 'drawings/sim/w/never', ''] })).toMatchObject({ ok: true });
+    expect(g.post({ op: 'load', token: g.token }).docs.map((d: { path: string }) => d.path).filter((p: string) => p.startsWith('drawings/')).sort()).toEqual([path(2), path(4), path(6)]);
+    expect(g.post({ op: 'changes', token: g.token, since: t }).items.map((i: { path: string; removed?: boolean }) => [i.path, i.removed])).toEqual([[path(1), true], [path(3), true], [path(5), true], ['drawings/sim/w/never', true]]);
+    put(7); expect(g.post({ op: 'load', token: g.token }).docs.filter((d: { path: string }) => d.path.startsWith('drawings/')).length).toBe(4);               // a free row is used again
+    expect(g.post({ op: 'remove', token: g.token, path: path(2) })).toMatchObject({ ok: true });                                                              // one at a time, as before
+    expect(g.post({ op: 'load', token: g.token }).docs.map((d: { path: string }) => d.path)).not.toContain(path(2));
+  });
+  it('many documents in one save: the ones before a refused one are kept and noted (0.33.0)', () => {
+    const g = ready(), doc = (path: string, data: unknown) => ({ path, savedAt: 'x', json: JSON.stringify(envOf(data, 'x')) }), t = g.post({ op: 'changes', token: g.token, since: -1 }).now; g.clock.t += 1000;
+    g.post({ op: 'put', token: g.token, device: 'phone', docs: [doc('sync/lock', { deviceId: 'phone', label: 'Phone', at: new Date(g.clock.t).toISOString() })] }); g.clock.t += 1000;
+    expect(g.post({ op: 'put', token: g.token, device: 'pc', docs: [doc('settings/main', { a: 1 }), doc('drawings/sim/w/d1', { n: 1 }), doc('sim/world', { steps: 5 })] })).toMatchObject({ ok: false, code: 'not_holder' });
+    expect(g.post({ op: 'load', token: g.token }).docs.map((d: { path: string }) => d.path).sort()).toEqual(['drawings/sim/w/d1', 'settings/main', 'sync/lock']);
+    expect(g.post({ op: 'changes', token: g.token, since: t }).items.map((i: { path: string }) => i.path)).toEqual(['sync/lock', 'settings/main', 'drawings/sim/w/d1']);
+  });
   it('asks for a full reload when its short list does not reach back far enough', () => {
     const g = ready();
     const t0 = g.post({ op: 'changes', token: g.token, since: -1 }).now;
