@@ -10,6 +10,7 @@ import type { SimState } from '../sim/engine';
 import { available, freeCash } from '../sim/paper';
 import { WD, clockText, momentOf, shownStamp, shownZone, wallOf } from '../time';
 import { exitsOf, gainsUp, type ExitChange } from '../exits';
+import { NSE_RATES, fillFees, sumFees, type ChargeRates } from '../calc/charges';
 import { marginOf } from '../arena/margin';
 import type { TapeEngine } from '../mp/TapeEngine';
 import { MP_HISTORY } from '../mp/tape';
@@ -18,7 +19,7 @@ import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, 
 /** One closed (or partly closed) paper position. charges = Zerodha option charges for its buy + sell orders; null for futures. */
 export interface ClosedTrade {
   id: number; name: string; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number;
-  charges: number | null; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string;
+  charges: number | null; /** brokerage, STT, exchange, SEBI, stamp duty, GST (0.41.0) */ fees?: number[]; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string;
   /** NIFTY at entry and exit (from app 0.8.0; null for older trades). */
   spotIn?: number | null; spotOut?: number | null;
   inst?: { type: 'FUT' | 'CE' | 'PE'; K?: number; exp?: number };
@@ -43,6 +44,8 @@ const ALONE = 250;
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
 
 export class SimSource implements DataSource {
+  /** What orders cost here: Zerodha's rates, or those of the competition (0.41.0). */
+  rates: ChargeRates = NSE_RATES;
   readonly kind = 'sim' as const;
   readonly env = 'SIM' as const;
   readonly mk: Market;
@@ -385,14 +388,15 @@ export class SimSource implements DataSource {
       inst: o.inst.type as string, tgt: (o.tgt ?? o.ulTP ?? null) as number | null, stop: (o.sl ?? o.ulSL ?? null) as number | null }));
   }
   /** The orders that got something, newest first, each with its single fills [time, quantity, price] (0.36.0). */
-  orderHistory(limit = 40) { return (this.mk.A.trades as any[]).slice(0, limit).map(t => ({ t: t.t as string, name: t.name as string, side: t.side as number, qty: t.qty as number, px: t.px as number, why: (t.why || '') as string, fills: (t.fills ?? [[t.t, t.qty, t.px]]) as [string, number, number][] })); }
+  orderHistory(limit = 40) { return (this.mk.A.trades as any[]).slice(0, limit).map(t => ({ t: t.t as string, name: t.name as string, side: t.side as number, qty: t.qty as number, px: t.px as number, why: (t.why || '') as string, ch: (t.ch ?? null) as number | null, fills: (t.fills ?? [[t.t, t.qty, t.px]]) as [string, number, number][] })); }
   positionsDetailed() {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
       const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && !o.adv && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
       const at = (A.orders as any[]).filter(o => (o.type === 'MKT' || o.hot) && this.mk.ikey(o.inst) === k), part = (o: any) => (o ? { id: o.id as number, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number } : null);
-      return { /** what is still being bought or sold for it, and what is being closed (0.36.0) */ coming: part(at.find(o => !o.exit && o.side === Math.sign(p.q))), leaving: part(at.find(o => o.exit)), key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
+      const paid = p.fee || p.due ? sumFees(p.fee ?? []) + sumFees(p.due ?? []) : sumFees(fillFees(p.inst.type, Math.sign(p.q), p.avg * Math.abs(p.q), 0, this.rates)), toClose = sumFees(fillFees(p.inst.type, -Math.sign(p.q), q.ltp * Math.abs(p.q), 0, this.rates));
+      return { /** charges: of its entry, and what closing it at this price would cost (0.41.0) */ paid, toClose, /** what is still being bought or sold for it, and what is being closed (0.36.0) */ coming: part(at.find(o => !o.exit && o.side === Math.sign(p.q))), leaving: part(at.find(o => o.exit)), key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
         pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
         /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
@@ -430,7 +434,7 @@ export class SimSource implements DataSource {
       greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: mk.iv(c.K, S, c.exp) * 100 }; },
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
-      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, futMargin: marginOf(null, mk.spot() as number) * (A.lot as number), sigma: this.sigmaCache.v,
+      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, futMargin: marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates, sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
       dayLabel: g => mk.date(g),

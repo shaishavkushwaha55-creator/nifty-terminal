@@ -20,7 +20,7 @@ export interface DayInput {
   day: string;
   closed: { gross: number; charges: number | null; openedAt: string; closedAt: string }[];
   /** Open positions; with qty, avg, ltp and type their P&L is after charges when that setting is on (0.26.0), like everywhere else. */
-  open: { pnl: number; openedAt: string; qty?: number; avg?: number; ltp?: number; type?: string }[];
+  open: { pnl: number; openedAt: string; qty?: number; avg?: number; ltp?: number; type?: string; paid?: number; toClose?: number }[];
   chargesInPnl: boolean;
 }
 export interface DayState { pnl: number; trades: number; lossHit: boolean; tradesHit: boolean; on: boolean }
@@ -36,7 +36,7 @@ export function dayState(lim: DayLimits, x: DayInput): DayState {
     if (onDay(c.openedAt, x.day) && onDay(c.closedAt, x.day)) trades++;
   }
   for (const p of x.open) {
-    pnl += p.qty != null && p.avg != null && p.ltp != null ? openPnl({ qty: p.qty, avg: p.avg, ltp: p.ltp, pnl: p.pnl, type: p.type }, x.chargesInPnl) : p.pnl;
+    pnl += p.qty != null && p.avg != null && p.ltp != null ? openPnl({ qty: p.qty, avg: p.avg, ltp: p.ltp, pnl: p.pnl, type: p.type, paid: p.paid, toClose: p.toClose }, x.chargesInPnl) : p.pnl;
     if (onDay(p.openedAt, x.day)) trades++;
   }
   pnl = Math.round(pnl);

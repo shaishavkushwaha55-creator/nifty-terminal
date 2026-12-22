@@ -4,7 +4,7 @@
 // 0.30.0: a target or stop never covers more than what is held, an order that only closes gets no target or stop of its own,
 // charges of futures, and (the private account) cash that waiting buy orders need is not offered twice.
 // 0.35.0: one target and one stop for a whole position (exits.ts): they can be set, moved and taken away while the trade runs, and grow and shrink with it.
-import { futuresCharges, roundTripCharges } from '../calc/charges';
+import { NSE_RATES, addFees, fillFees, noFees, roundFees, sumFees, type ChargeRates, type Fees } from '../calc/charges';
 import { crossed, crossedPrem, exitsOf, gainsUp, isTarget, levelText, wrongSide, type ExitAt, type ExitChange } from '../exits';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -24,17 +24,22 @@ export interface PaperMarket {
   iname(inst: any): string;
   /** The expiry's last trade is over (15:30), 0.30.0. Without it: as soon as T is 0, at the start of the last minute. */
   over?(exp: number): boolean;
+  /** What an order costs here (0.41.0); without it Zerodha's rates. */
+  rates?: ChargeRates;
   /** Money is checked again when a waiting order's price comes (the private account and Bar Replay; 0.30.0). */
   strict?: boolean;
 }
 export const ikey = (i: any) => i.type === 'FUT' ? 'FUT' : `${i.exp}|${i.K}|${i.type}`;
 export const newAccount = (lot = 65, cash0 = 500000): any => ({ lot, cash0, real: 0, ch: 0, pos: {}, orders: [], trades: [], closed: [], nid: 1, cid: 1, ver: 0, log: [] });
 
-/** Zerodha charges for one closed piece (buy + sell orders). Futures trades closed before 0.30.0 have null: not counted then. */
-export function closeCharges(inst: any, dir: number, entry: number, exit: number, qty: number): number {
-  const f = inst.type === 'FUT' ? futuresCharges : roundTripCharges, c = dir > 0 ? f(entry, exit, qty) : f(exit, entry, qty);
-  return Math.round(c.total * 100) / 100;
+/** Charges are booked when an order fills (0.41.0): what the entry cost stays with the position (`fee`) and goes to its closed parts by quantity.
+ *  `due`: the entry of a position from before that, which is booked when it is closed, as it was then. Gives the closed part's charges, entry and exit. */
+export function closeFees(p: { q: number; fee?: number[]; due?: number[] }, cl: number, exit: Fees): { all: Fees; /** to be booked now */ now: Fees } {
+  const k = cl / Math.abs(p.q), a = (p.fee ?? noFees()).map(x => x * k) as Fees, d = (p.due ?? noFees()).map(x => x * k) as Fees; if (p.fee) p.fee = addFees(p.fee, a, -1); if (p.due) p.due = addFees(p.due, d, -1);
+  return { all: addFees(addFees(a, d), exit), now: addFees(d, exit) };
 }
+/** Positions from before 0.41.0 get what their entry cost: one order. */
+export function owed(p: { inst: any; q: number; avg: number; fee?: number[]; due?: number[] }, R: ChargeRates) { if (p.q && !p.fee && !p.due) p.due = fillFees(p.inst.type, Math.sign(p.q), p.avg * Math.abs(p.q), 0, R); }
 /** Targets and stops never cover more than what is held: after a part of the position was closed by hand the newest entries keep
  *  theirs. Without this a target could sell more than was left and open a new position the other way. */
 function trim(A: any, k: string) {
@@ -48,21 +53,20 @@ function trim(A: any, k: string) {
 
 export function fill(A: any, m: PaperMarket, inst: any, side: number, qty: number, px: number, why?: string) {
   const spot = () => m.spot(), stamp = () => m.stamp(), at = m.utc?.();
-  const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q;
+  const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q, R = m.rates ?? NSE_RATES, fees = fillFees(inst.type, side, px * qty, 0, R), part = (n: number) => fees.map(x => x * n / qty) as Fees, pay = (f: Fees) => { A.ch = Math.round(((A.ch || 0) + sumFees(f)) * 1e4) / 1e4; };
   const open = () => { A.pn = (A.pn || 0) + 1; p.n = A.pn; };                   // every position has its own number (0.30.0): the chart tells two trades in one contract apart
-  if (q === 0 || Math.sign(q) === side) { if (q === 0) { open(); p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
+  owed(p, R); if (q === 0 || Math.sign(q) === side) { p.fee = addFees(p.fee ?? noFees(), fees); pay(fees); if (q === 0) { open(); p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
   else {
-    const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir; p.real += r; A.real += r;
+    const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir, ch = closeFees(p, cl, part(cl)); p.real += r; A.real += r; pay(ch.now);
     A.closed.unshift({ id: A.cid++, name: m.iname(inst), inst, dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px,
-      pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl),
+      pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: Math.round(sumFees(ch.all) * 100) / 100, fees: roundFees(ch.all),
       openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot(), ...(p.n ? { pn: p.n } : {}), ...(at != null ? { at0: p.at0, at1: at } : {}) });
-    A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
     if (A.closed.length > 5000) A.closed.pop();
-    if (qty > Math.abs(q)) { open(); p.avg = px; p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
+    if (qty > Math.abs(q)) { p.fee = part(qty - cl); delete p.due; pay(p.fee as Fees); open(); p.avg = px; p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
   }
-  p.q += side * qty; if (p.q === 0) p.avg = 0;
+  p.q += side * qty; if (p.q === 0) { p.avg = 0; delete p.fee; delete p.due; }
   A.ver++;
-  A.trades.unshift({ t: stamp(), name: m.iname(inst), side, qty, px, why: why || '', ...(at != null ? { at } : {}) }); if (A.trades.length > 200) A.trades.pop();
+  A.trades.unshift({ t: stamp(), name: m.iname(inst), side, qty, px, why: why || '', ch: Math.round(sumFees(fees) * 100) / 100, ...(at != null ? { at } : {}) }); if (A.trades.length > 200) A.trades.pop();
   if (A.orders.some((o: any) => o.exit && ikey(o.inst) === k)) trim(A, k);
 }
 
@@ -160,10 +164,10 @@ export function setState(A: any, s: any) {
   A.real = +c.real || 0; A.pos = c.pos || {}; A.orders = c.orders || []; A.trades = c.trades || []; A.closed = c.closed || [];
   A.nid = c.nid || 1; A.cid = c.cid || 1; A.ver++;
   A.pn = c.pn || [...Object.values(A.pos).map((p: any) => p.n || 0), ...A.closed.map((x: any) => x.pn || 0)].reduce((m: number, n: number) => Math.max(m, n), 0);      // saved in between by a device with an older version: go on after the highest number
-  A.ch = c.ch != null ? +c.ch : Math.round(A.closed.reduce((n: number, x: any) => n + (x.charges || 0), 0) * 100) / 100;      // saved before 0.30.0: the charges of its trades
+  A.ch = c.ch != null ? +c.ch : Math.round((A.closed.reduce((n: number, x: any) => n + (x.charges || 0), 0) + Object.values(A.pos).reduce((n: number, p: any) => n + sumFees(p.fee ?? []), 0)) * 100) / 100;      // saved before 0.30.0: the charges of its trades
 }
 /** An account saved before 0.30.0 can hold targets and stops for more lots than are left, or for a position that is gone: put right when it is opened. */
-export function tidy(A: any) { for (const k of new Set<string>(A.orders.filter((o: any) => o.exit).map((o: any) => ikey(o.inst)))) trim(A, k); }
+export function tidy(A: any, R: ChargeRates = NSE_RATES) { for (const p of Object.values(A.pos) as any[]) owed(p, R); for (const k of new Set<string>(A.orders.filter((o: any) => o.exit).map((o: any) => ikey(o.inst)))) trim(A, k); }
 /** Cash: starting capital + booked P&L − premium locked in open option buys (as the terminal shows it). */
 export function available(A: any) {
   let locked = 0;

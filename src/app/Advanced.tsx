@@ -1,6 +1,7 @@
 // The panel of players with a role (0.37.0): price ladder, advanced orders with an estimate before they are sent, one list of all orders, and positions
 // with every way out. Retail traders do not have it, and the server refuses them (host.ts, barred()). Everything here is this player's own business:
 // the others see lots in the order book, without a name and without a mark.
+import { fillFees, sumFees } from '../core/calc/charges';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as Pointer, type ReactNode } from 'react';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { MOST, advName, live, rungs, type Adv, type AdvKind } from '../core/arena/advanced';
@@ -129,6 +130,7 @@ function OrderForm({ d, off, pick, autoPatch }: { autoPatch: AutoPatch; d: Desk;
         <AutoPatchSwitch a={autoPatch} />
         {F && <dl className="kv est" aria-label="Estimate"><dt>Average price</dt><dd className="mono">{kind === 'LMT' || kind === 'ice' ? `${n0(price)} or better` : `about ${n0(F.avg)}`}{Math.abs(F.cost) >= 0.5 && kind !== 'SL' ? ` · ${pts1(F.cost)} points ${F.cost > 0 ? 'worse' : 'better'} than now` : ''}</dd>
           <dt title="Measured average of normal markets. News or a trend can move NIFTY much more.">Effect on NIFTY</dt><dd className="mono">{Math.abs(F.move) < 0.5 ? 'hardly any' : `about ${pts1(F.move)} points ${F.move > 0 ? 'up' : 'down'}`}{kind === 'MKT' && F.secs >= 1 ? ` · done in about ${n0(F.secs)} s` : ''}</dd>
+          <dt title="Of this order alone. Brokerage counts once, however many parts it takes.">Charges</dt><dd className="mono">{feed.src.rates.off ? 'none here' : `about ${inrWords(sumFees(fillFees('FUT', side, q * feed.mp.lot * F.avg, 0, feed.src.rates)))}`}</dd>
           <dt>Margin needed</dt><dd className={'mono' + (margin > free ? ' down' : '')}>{margin ? `about ${inrWords(margin)} · free ${inrWords(free)}` : 'none: it closes'}</dd></dl>}
         <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} type="submit" disabled={off || !!d.busy || bad}>{d.busy === 'new' ? 'Sending…' : `${side > 0 ? 'Buy' : 'Sell'} ${lotsWord(q || 0)} ${what}`}</button>
       </form>{d.say('new')}

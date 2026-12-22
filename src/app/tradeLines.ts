@@ -45,7 +45,7 @@ const nowOf = (t: Trades, x: { type: string }) => (isFut(x) ? t.src.quote({ type
 export const levelOf = (t: Trades, x: Pos, e: ExitAt | null): number | null => (!e ? null : !e.prem ? e.v : x.spotIn == null ? null : levelForPremium(t.m, contract(x), e.v, x.spotIn, x.g0 ?? t.m.now));
 /** ₹ of the whole position at this chart level: futures by points × quantity, options as their patch works it out. */
 function rupeesAt(t: Trades, x: Pos, kind: ExitKind, level: number): number {
-  if (isFut(x)) return (level - x.avg) * x.qty; const d = patchOf(t.ds, x); if (!d) return pnlAt({ c: contract(x), pe: x.avg, q: Math.abs(x.qty) }, t.m.prem(contract(x), level, t.m.now), t.risk.charges);
+  if (isFut(x)) return (level - x.avg) * x.qty; const d = patchOf(t.ds, x); if (!d) return pnlAt({ c: contract(x), pe: x.avg, q: Math.abs(x.qty) }, t.m.prem(contract(x), level, t.m.now), t.risk.charges, t.m.rates);
   const g = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch({ ...g, [kind]: level }, d.patch, t.m, t.risk); return kind === 'tp' ? r.tpNet : r.slNet;
 }
 const mark = (kind: ExitKind, level: number, points: number, rs: number, own?: string): ExitMark => { const K = kind.toUpperCase(); return { level, up: rs >= 0, text: `${K} ${own ?? f(level)} · ${sgn(points)} pts · ${signedRupees(rs)}`, short: `${K} ${signedRupees(rs)}` }; };

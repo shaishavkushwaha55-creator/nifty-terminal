@@ -1,5 +1,6 @@
 // Paper journal (R4): the user's review of each closed trade, and the numbers across trades.
 // Terms are the user's own (PDA, CL1 = ST, CL2 = ST + Re, CL3 = ST + 2Re, HTF Friction, Gann Box...).
+import { FEE_NAMES } from './calc/charges';
 import type { DocDef } from './storage/docs';
 import type { ClosedTrade } from './data/SimSource';
 
@@ -164,13 +165,13 @@ const csvCell = (v: unknown) => { const s = v == null ? '' : String(v); return /
 export function journalCsv(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean, no: (t: ClosedTrade) => number = t => t.id): string {
   const head = ['Trade', 'Opened (sim)', 'Closed (sim)', 'Instrument', 'Side', 'Lots', 'Qty', 'Entry', 'Exit', 'Premium pts', 'Gross Rs', 'Charges Rs',
     withCharges ? 'Net Rs (after charges)' : 'Net Rs (before charges)', 'NIFTY in', 'NIFTY out', 'NIFTY pts', 'Planned SL (NIFTY pts)', 'R',
-    'Rules followed', 'Verdict', 'Loss category', 'Entry CL', 'Psychology', ...ANALYSIS_FIELDS.map(f => f[1]), ...AFTER_FIELDS.map(f => f[1]), 'Notes', 'Exit reason'];
+    'Rules followed', 'Verdict', 'Loss category', 'Entry CL', 'Psychology', ...ANALYSIS_FIELDS.map(f => f[1]), ...AFTER_FIELDS.map(f => f[1]), 'Notes', 'Exit reason', ...FEE_NAMES.map(n => n + ' Rs')];
   const rows = [...trades].reverse().map(t => {
     const e = entries[t.id], n = netOf(t, withCharges);
     return [no(t), t.openedAt, t.closedAt, t.name, t.dir > 0 ? 'Long' : 'Short', t.lots, t.qty, t.entry, t.exit, t.pts, t.gross, t.charges ?? '', Math.round(n * 100) / 100,
       t.spotIn ?? '', t.spotOut ?? '', niftyPts(t) ?? '', e?.plannedSlPts ?? '', rMultiple(t, e) ?? '',
       e?.rulesFollowed == null ? '' : e.rulesFollowed ? 'Yes' : 'No', verdict(n, e?.rulesFollowed ?? null), e?.category ?? '', e?.entryCl ?? '', (e?.psychology ?? []).join('; '),
-      ...ANALYSIS_FIELDS.map(f => e?.[f[0]] ?? ''), ...AFTER_FIELDS.map(f => e?.[f[0]] ?? ''), e?.notes ?? '', t.exitWhy];
+      ...ANALYSIS_FIELDS.map(f => e?.[f[0]] ?? ''), ...AFTER_FIELDS.map(f => e?.[f[0]] ?? ''), e?.notes ?? '', t.exitWhy, ...FEE_NAMES.map((_, i) => (t.fees ? Math.round(t.fees[i] * 100) / 100 : ''))];
   });
   return [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }

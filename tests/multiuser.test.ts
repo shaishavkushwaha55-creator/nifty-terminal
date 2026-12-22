@@ -30,14 +30,14 @@ describe('sign-up with an invite code (0.20.0)', () => {
   it('needs a live invite code when registration is by code only; the code counts its uses', () => {
     const w = world();
     expect(w.post({ op: 'adminReg', token: w.admin, open: false })).toMatchObject({ ok: true, open: false });
-    expect(w.post({ op: 'status' })).toMatchObject({ ok: true, version: 6, ready: true, signup: false });
+    expect(w.post({ op: 'status' })).toMatchObject({ ok: true, version: 7, ready: true, signup: false });
     const code = w.invite(1, 'for Rahul');
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
     expect(w.post({ op: 'status' }).signup).toBe(true);
     expect(w.signup('RAHU0001', 'Rahul', 'AAAA-BBBB')).toMatchObject({ ok: false, code: 'bad_invite', left: 4 });
     const r = w.signup('RAHU0001', 'Rahul', code.toLowerCase().replace('-', ' '));          // any case, any separator
     expect(r.ok).toBe(true);
-    expect(w.post({ op: 'whoami', token: r.token })).toMatchObject({ ok: true, id: 'RAHU0001', name: 'Rahul', role: 'player', version: 6 });
+    expect(w.post({ op: 'whoami', token: r.token })).toMatchObject({ ok: true, id: 'RAHU0001', name: 'Rahul', role: 'player', version: 7 });
     expect(w.signup('RAHU0002', 'Rahul Two', code)).toMatchObject({ ok: false, code: 'bad_invite' });   // used up
     expect(w.post({ op: 'status' }).signup).toBe(false);
     const list = w.post({ op: 'adminInvites', token: w.admin }).invites;
@@ -240,8 +240,8 @@ describe('the terminal and Darbaan 3 (0.20.0)', () => {
   it('the profile: name and role from Darbaan 3; an older gatekeeper means one user, the owner', async () => {
     const w = world();
     const p = w.join('RAHU0001', 'Rahul');
-    expect(await whoAmI(new Gateway(URL, p, w.fetchLike), 'RAHU0001')).toMatchObject({ id: 'RAHU0001', name: 'Rahul', role: 'player', version: 6, mustChange: false });
-    expect(await whoAmI(new Gateway(URL, w.admin, w.fetchLike), OWNER)).toMatchObject({ id: OWNER, role: 'admin', version: 6 });
+    expect(await whoAmI(new Gateway(URL, p, w.fetchLike), 'RAHU0001')).toMatchObject({ id: 'RAHU0001', name: 'Rahul', role: 'player', version: 7, mustChange: false });
+    expect(await whoAmI(new Gateway(URL, w.admin, w.fetchLike), OWNER)).toMatchObject({ id: OWNER, role: 'admin', version: 7 });
     const v2 = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: 'trader01', session: 'abc' }) });
     expect(await whoAmI(new Gateway(URL, 'x'.repeat(72), v2), 'trader01')).toEqual({ id: 'trader01', uid: 'admin', name: 'trader01', role: 'admin', version: 2, mustChange: false, email: '' });       // email: since 0.30.0
   });

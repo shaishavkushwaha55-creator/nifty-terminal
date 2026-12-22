@@ -1,5 +1,6 @@
 // Master Control › Competition (0.30.0): create a competition, start, pause, resume and end it, set its speed, answer requests, give
 // roles and capital, and see every player. The server checks every request again: only the owner's sign-in can use them.
+import { RatesEditor } from './Charges';
 import { useCallback, useEffect, useRef, useState, useId } from 'react';
 import { askArena, sendArena, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
@@ -58,6 +59,7 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
           <label className="check"><input type="checkbox" checked={m.codeOn} disabled={busy} onChange={e => void act({ a: 'conf', codeOn: e.target.checked })} /> Whoever has the code joins at once as a Retail trader</label>
           <label className="check"><input type="checkbox" checked={m.ask} disabled={busy} onChange={e => void act({ a: 'conf', ask: e.target.checked })} /> Players without the code may ask; you approve each one</label>
         </section>
+        {m.rates && <section><h3>Charges</h3><RatesEditor rates={m.rates} busy={busy} onSave={rates => void act({ a: 'conf', rates })} /></section>}
         <Requests m={m} busy={busy} act={act} />
         <Players m={m} busy={busy} act={act} setAsk={setAsk} />
         <AddPlayer users={users.filter(u => !u.disabled && !known.has(u.uid))} me={me} caps={m.caps} busy={busy} act={act} />

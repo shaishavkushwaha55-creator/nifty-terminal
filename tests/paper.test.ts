@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { SimSource } from '../src/core/data/SimSource';
-import { futuresCharges, roundTripCharges } from '../src/core/calc/charges';
+import { fillFees, futuresCharges, roundTripCharges } from '../src/core/calc/charges';
 import { MemoryStore } from '../src/core/storage/Store';
 import { loadDoc, saveDoc } from '../src/core/storage/docs';
 import { PATHS, SIM_WORLD } from '../src/core/storage/schemas';
@@ -21,7 +21,8 @@ describe('paper trading', () => {
     const [p] = s.positionsDetailed();
     expect(p.qty).toBe(130);
     expect(p.avg).toBe(q.ask);
-    expect(Math.abs(before - s.getBalance().available - q.ask * 130)).toBeLessThanOrEqual(1);   // balance is shown in whole rupees
+    expect(Math.abs(before - s.getBalance().available - q.ask * 130 - p.paid)).toBeLessThanOrEqual(1);   // balance is shown in whole rupees; the charges of the buy are paid with it (0.41.0)
+    expect(p.paid).toBeCloseTo(fillFees('CE', 1, q.ask * 130).reduce((a, x) => a + x, 0), 6);
   });
 
   it('closing a position records the trade: points, rupees and Zerodha charges', () => {
@@ -220,7 +221,7 @@ describe('money and exits stay right (0.30.0)', () => {
     s.placeOrder({ instrument: inst, side: -1, lots: 1, type: 'MKT' });            // a part of it is sold
     const [c] = s.closedTrades(), [p] = s.positionsDetailed();
     expect(p.lots).toBe(3);
-    expect(balance(s)).toBe(Math.round(500000 + c.gross - (c.charges as number) - p.avg * p.qty));
+    expect(balance(s)).toBe(Math.round(500000 + c.gross - (c.charges as number) - p.paid - p.avg * p.qty));
     s.exitPosition(p.key);
     const all = s.closedTrades(); expect(all).toHaveLength(2);
     expect(balance(s)).toBe(Math.round(500000 + all.reduce((a, x) => a + x.gross - (x.charges as number), 0)));

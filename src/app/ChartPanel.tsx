@@ -157,7 +157,7 @@ export function ChartPanel(p: Props) {
       if (linked) {
         const ps = positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
         if (ps) pnl = Math.round(r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges));
-      } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges);
+      } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges, m.rates);
       out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
         pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr, ...(d.patch.pos && !positions.find(x => x.key === d.patch!.pos!.key)?.sl ? { noSl: true } : {}) });

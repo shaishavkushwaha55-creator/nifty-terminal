@@ -1,5 +1,6 @@
 // Journal workspace (R4): every closed paper trade, the user's review of it, and the numbers across trades.
 // 0.28.0: two books, the paper (or Multiplayer) account and Bar Replay, with the same review, numbers and breakdown.
+import { FeeTable } from './Charges';
 import { useMemo, useState } from 'react';
 import type { ClosedTrade } from '../core/data/SimSource';
 import {
@@ -169,6 +170,7 @@ function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: {
         <dt>Opened → closed (sim)</dt><dd className="mono">{shownStamp(t.openedAt, HOME_ZONE, null, t.at0)} → {shownStamp(t.closedAt, HOME_ZONE, null, t.at1)}</dd>
         <dt>{t.inst?.type === 'FUT' ? 'Price' : 'Premium'}</dt><dd className="mono">{f2(t.entry)} → {f2(t.exit)} ({sgn(t.pts)} pts)</dd>
         <dt>Gross · charges</dt><dd className="mono">{inr(t.gross)} · {t.charges == null ? 'not counted (futures)' : inr(t.charges)}</dd>
+        {t.fees && <dd className="j-fees"><FeeTable cols={[{ head: 'Entry and exit', fees: t.fees }]} /></dd>}
         <dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd>
         <dt>Exit</dt><dd>{t.exitWhy || '–'}</dd>
       </dl>

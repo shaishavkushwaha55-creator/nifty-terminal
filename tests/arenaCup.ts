@@ -18,5 +18,7 @@ export const ce = (c: ReturnType<typeof cup>, K = Math.round(c.h.E.d.last / 50) 
 export const buy = (inst: any, lots: number, more = {}) => ({ a: 'order', o: { inst, side: 1, lots, type: 'MKT', ...more } }), sell = (inst: any, lots: number, more = {}) => ({ a: 'order', o: { inst, side: -1, lots, type: 'MKT', ...more } });
 export const at = (r: any) => { expect(r.ok, r.msg).toBe(true); return Number(/at (\d+\.\d\d)/.exec(r.msg)![1]); };
 // Zerodha's rates, written here a second time on purpose
+/** What one order costs. */
+export const leg = (kind: 'FUT' | 'OPT', side: 1 | -1, px: number, q: number) => { const v = px * q, F = kind === 'FUT', br = F ? Math.min(20, v * 0.0003) : 20, ex = v * (F ? 0.0000183 : 0.0003553), se = v / 1e6; return br + (side < 0 ? Math.round(v * (F ? 0.0005 : 0.0015)) : 0) + ex + se + 0.18 * (br + ex + se) + (side > 0 ? v * (F ? 0.00002 : 0.00003) : 0); };
 export const optCh = (b: number, s: number, q: number) => { const v = (b + s) * q, br = 40, ex = v * 0.0003553, se = v / 1e6; return br + Math.round(s * q * 0.0015) + ex + se + 0.18 * (br + ex + se) + b * q * 0.00003; };
 export const futCh = (b: number, s: number, q: number) => { const v = (b + s) * q, br = Math.min(20, b * q * 0.0003) + Math.min(20, s * q * 0.0003), ex = v * 0.0000183, se = v / 1e6; return br + Math.round(s * q * 0.0005) + ex + se + 0.18 * (br + ex + se) + b * q * 0.00002; };

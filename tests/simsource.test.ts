@@ -24,7 +24,7 @@ describe('SimSource (DataSource plug)', () => {
     const pos = src.getPositions();
     expect(pos.length).toBe(1);
     expect(pos[0].qty).toBe(65);
-    expect(src.getBalance().available).toBe(Math.round(500000 - pos[0].avg * 65));
+    expect(src.getBalance().available).toBe(Math.round(500000 - pos[0].avg * 65 - src.positionsDetailed()[0].paid));      // the charges of the buy are paid with it (0.41.0)
   });
 
   it('resume: same seed + saved steps gives the exact same market', () => {

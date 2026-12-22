@@ -14,9 +14,9 @@ import {
   TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel
 } from './rules';
 import { decodeSteps, encodeSteps } from '../mp/tape';
-import { futuresCharges, roundTripCharges } from '../calc/charges';
+import { NSE_RATES, addFees, fillFees, noFees, readRates, sameRates, sumFees, type ChargeRates, type Fees } from '../calc/charges';
 import { crossed, crossedPrem, gainsUp, isTarget, levelText, wrongSide, type ExitAt, type ExitChange } from '../exits';
-import { bracketOf } from '../sim/paper';
+import { bracketOf, closeFees, owed } from '../sim/paper';
 
 export interface Who { uid: string; name: string; lid: string; admin: boolean }
 export interface Conf {
@@ -28,6 +28,8 @@ export interface Conf {
   breakMs: number; days: number; created: number; by: string;
   /** How many prices a market order takes at once, from the best one on (0.36.0). */
   range?: number;
+  /** Charges of this competition (0.41.0); absent: Zerodha's. */
+  rates?: ChargeRates;
 }
 export type Status = 'lobby' | 'live' | 'paused' | 'ended';
 export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: number; type: 'MKT' | 'LMT' | 'SL' | 'ULX'; px?: number; trig?: number; lvl?: number; dir?: number; tgt?: number | null; sl?: number | null; ulTP?: number | null; ulSL?: number | null; t: string; src?: string; exit?: boolean; grp?: string; why?: string; /** its target and stop were set with its first fill (0.35.0) */ set?: 1;
@@ -37,10 +39,10 @@ export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: 
   /** For players with a role (0.37.0). adv: the ladder it belongs to. off: paused. worst: a market order waits while the price is beyond it.
    *  trail: a stop that follows the price, d points behind the best one so far. */
   adv?: number; off?: 1; worst?: number; trail?: { d: number; top: number } }
-export interface Pos { inst: Inst; q: number; avg: number; real: number; /** its number in the account */ n: number; t0: string; why0: string; s0: number; g0: number; sAvg: number }
+export interface Pos { inst: Inst; q: number; avg: number; real: number; /** its number in the account */ n: number; t0: string; why0: string; s0: number; g0: number; sAvg: number; /** what its entry cost and is booked; `due`: not booked yet (from before 0.41.0) */ fee?: number[]; due?: number[] }
 /** oid: the order that closed it (all its fills are one line); u: the account's version at the last change of the line. */
-export interface Closed { oid?: number; u?: number; id: number; name: string; inst: Inst; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number; charges: number; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string; spotIn: number | null; spotOut: number; /** the number of the position it belongs to */ pn: number }
-export interface TradeLine { t: string; name: string; side: Side; qty: number; px: number; why: string; /** the order and its single fills [time, quantity, price] (0.36.0) */ oid?: number; fills?: [string, number, number][] }
+export interface Closed { oid?: number; u?: number; id: number; name: string; inst: Inst; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number; charges: number; /** brokerage, STT, exchange, SEBI, stamp duty, GST (0.41.0) */ fees?: number[]; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string; spotIn: number | null; spotOut: number; /** the number of the position it belongs to */ pn: number }
+export interface TradeLine { t: string; name: string; side: Side; qty: number; px: number; why: string; /** the order and its single fills [time, quantity, price] (0.36.0) */ oid?: number; fills?: [string, number, number][]; /** its charges in ₹ (0.41.0) */ ch?: number }
 export interface Quotes { on: boolean; gap: number; size: number; levels: number; max: number; lean: boolean; why: string }
 export interface Tools { mm?: Quotes; vol?: { level: VolLevel; at: number }; ev?: { day: number; n: number; at: number }; lab?: { quiet: number } }
 export interface Acct {
@@ -57,6 +59,8 @@ export interface Acct {
   adv?: Adv[];
   /** The Master took the role back: open positions stay and can only be closed; then the Retail account starts with this capital. */
   wind?: { cap: number };
+  /** What each of the last orders has traded in ₹: brokerage is counted once per order (0.41.0). */
+  brk?: [number, number][];
   /** The device that sent the last request (it keeps the patches of new trades). */
   dev?: string;
 }
@@ -89,7 +93,7 @@ export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: 
 export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
-const inr = (v: number) => (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN'), r2 = (x: number) => Math.round(x * 100) / 100;
+const inr = (v: number) => (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN'), r2 = (x: number) => Math.round(x * 100) / 100, r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`, own = (uid: string) => '@' + uid;
 const int = (v: unknown, a: number, b: number) => { const x = Math.floor(Number(v)); return Number.isFinite(x) && x >= a && x <= b ? x : null; };
 const num = (v: unknown) => { const x = Number(v); return v !== null && v !== '' && Number.isFinite(x) ? x : null; };
@@ -114,7 +118,7 @@ export class ArenaHost {
   constructor(saved: State) {
     this.s = JSON.parse(JSON.stringify(saved)) as State; this.E = new ArenaEngine(this.s.E); this.P = new Prices(this.s.conf.start, this.s.mins);
     this.P.ivx = this.s.ivx; this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
-    for (const A of Object.values(this.s.accts)) this.modern(A);
+    for (const A of Object.values(this.s.accts)) { this.modern(A); for (const p of Object.values(A.pos)) owed(p, this.rates); }
   }
   /** Programs and icebergs from before 0.37.0 go on as advanced orders. */
   private modern(A: Acct) {
@@ -203,6 +207,7 @@ export class ArenaHost {
   private events() { for (const e of this.E.events) if (PUBLIC.has(e.k)) this.say(e.k, e.msg + (/[.!]$/.test(e.msg) ? '' : '.')); this.E.events = []; }
 
   // ================================================================ accounts
+  private get rates() { return this.s.conf.rates ?? NSE_RATES; }
   private live() { return Object.values(this.s.accts).filter(A => !A.out); }
   private quoteOf(i: Inst, spot?: number) {
     if (i.type === 'FUT') { const L = this.E.d.last; return { ltp: L, bid: this.E.bestBid() ?? L - 1, ask: this.E.bestAsk() ?? L + 1, delta: 1 }; }
@@ -264,26 +269,27 @@ export class ArenaHost {
   private book(A: Acct, inst: Inst, side: Side, qty: number, px: number, why: string, tool = false, oid?: number) {
     const k = keyOf(inst), P = this.P, S = this.E.d.last, lot = this.s.conf.lot, p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0, n: 0, t0: '', why0: '', s0: S, g0: 0, sAvg: S }), q = p.q, stamp = P.stamp();
     const start = () => { p.n = ++A.pn; p.t0 = stamp; p.why0 = why; p.s0 = S; p.g0 = P.cursor(); p.sAvg = S; };
-    if (q === 0 || Math.sign(q) === side) { if (q === 0) start(); else p.sAvg = (p.sAvg * Math.abs(q) + S * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
+    // 0.41.0: charges when an order fills, brokerage once per order; quotes of the market maker pay none
+    const val = px * qty, seen = oid == null ? undefined : (A.brk ??= []).find(x => x[0] === oid), was = seen?.[1] ?? 0; if (seen) seen[1] += val; else if (oid != null) { A.brk!.push([oid, val]); if (A.brk!.length > 60) A.brk!.shift(); }
+    const fees = !ROLES[A.role].charges && why === 'Quotes' ? noFees() : fillFees(inst.type, side, val, was, this.rates), part = (n: number) => fees.map(x => x * n / qty) as Fees, pay = (f: Fees) => { const c = r4(sumFees(f)); A.ch += c; this.s.fees += c; };
+    if (q === 0 || Math.sign(q) === side) { p.fee = addFees(p.fee ?? noFees(), fees); pay(fees); if (q === 0) start(); else p.sAvg = (p.sAvg * Math.abs(q) + S * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
     else {
-      const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, buy = dir > 0 ? p.avg : px, sell = dir > 0 ? px : p.avg;
-      const ch = !ROLES[A.role].charges && why === 'Quotes' ? 0 : r2((inst.type === 'FUT' ? futuresCharges(buy, sell, cl) : roundTripCharges(buy, sell, cl)).total);
-      p.real += gross; A.real += gross; A.ch += ch; this.s.fees += ch;
+      const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, c = closeFees(p, cl, part(cl)), all = c.all.map(r4), ch = r2(sumFees(all)); p.real += gross; A.real += gross; pay(c.now);
       const same = oid != null ? A.closed.slice(0, 12).find(c => c.oid === oid && c.pn === p.n) : undefined, c0 = same ?? A.closed[0];
       if (same || (tool && oid == null && c0 && c0.exitWhy === why && c0.dir === dir && keyOf(c0.inst) === k && c0.closedAt.slice(0, 6) === stamp.slice(0, 6))) {      // the fills of one order are one line, and so are a tool's many small fills of a day
-        const n = c0.qty + cl; c0.entry = r2((c0.entry * c0.qty + p.avg * cl) / n); c0.exit = r2((c0.exit * c0.qty + px * cl) / n); c0.qty = n; c0.lots = n / lot; c0.gross = r2(c0.gross + gross); c0.charges = r2(c0.charges + ch); c0.pts = r2(c0.gross / n); c0.closedAt = stamp; c0.spotOut = S; c0.u = A.ver + 1;
+        const n = c0.qty + cl; c0.entry = r2((c0.entry * c0.qty + p.avg * cl) / n); c0.exit = r2((c0.exit * c0.qty + px * cl) / n); c0.qty = n; c0.lots = n / lot; c0.gross = r2(c0.gross + gross); if (c0.fees) { c0.fees = addFees(c0.fees, all).map(r4); c0.charges = r2(sumFees(c0.fees)); } else c0.charges = r2(c0.charges + ch); c0.pts = r2(c0.gross / n); c0.closedAt = stamp; c0.spotOut = S; c0.u = A.ver + 1;
       } else {
-        A.closed.unshift({ ...(oid != null ? { oid } : {}), u: A.ver + 1, id: A.cid++, name: P.name(inst), inst, dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n });
+        A.closed.unshift({ ...(oid != null ? { oid } : {}), u: A.ver + 1, id: A.cid++, name: P.name(inst), inst, dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, fees: all, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n });
         if (this.spill && A.closed.length > 60) this.spill(A.uid, A.closed.splice(40)); else if (A.closed.length > 1000) A.closed.pop();
       }
-      if (qty > Math.abs(q)) { p.avg = px; start(); }
+      if (qty > Math.abs(q)) { p.fee = part(qty - cl); delete p.due; pay(p.fee as Fees); p.avg = px; start(); }
     }
     p.q += side * qty; A.ver++; A.n++; A.last = this.step; if (!tool) this.s.bv++;
     const mine = oid != null ? A.trades.slice(0, 20).find(x => x.oid === oid) : undefined, t0 = mine ?? A.trades[0];
     if (mine || (tool && oid == null && t0 && t0.why === why && t0.side === side && t0.t === stamp)) {
-      t0.px = r2((t0.px * t0.qty + px * qty) / (t0.qty + qty)); t0.qty += qty; const f = mine?.fills, l = f?.[f.length - 1];
+      t0.px = r2((t0.px * t0.qty + px * qty) / (t0.qty + qty)); t0.qty += qty; if (t0.ch != null) t0.ch = r4(t0.ch + sumFees(fees)); const f = mine?.fills, l = f?.[f.length - 1];
       if (f && l) { if (l[0] === this.clock() || f.length > 39) { l[2] = r2((l[2] * l[1] + px * qty) / (l[1] + qty)); l[1] += qty; } else f.push([this.clock(), qty, r2(px)]); }
-    } else { A.trades.unshift({ t: stamp, name: P.name(inst), side, qty, px: r2(px), why, ...(oid != null ? { oid, fills: [[this.clock(), qty, r2(px)]] } : {}) }); if (A.trades.length > 100) A.trades.pop(); }
+    } else { A.trades.unshift({ t: stamp, name: P.name(inst), side, qty, px: r2(px), why, ch: r4(sumFees(fees)), ...(oid != null ? { oid, fills: [[this.clock(), qty, r2(px)]] } : {}) }); if (A.trades.length > 100) A.trades.pop(); }
     if (p.q === 0) delete A.pos[k];
     if (A.orders.some(o => o.exit) || A.adv?.some(x => x.exit && going(x))) this.trim(A, k); this.tidy(A);
   }
@@ -685,6 +691,7 @@ export class ArenaHost {
         if (typeof m.ask === 'boolean') s.conf.ask = m.ask; if (typeof m.codeOn === 'boolean') s.conf.codeOn = m.codeOn; if (typeof m.code === 'string' && /^[A-Z0-9-]{4,20}$/.test(m.code)) s.conf.code = m.code;
         if (m.days != null) { const d = int(m.days, 0, 250); if (d == null) return no('0 to 250 market days.'); if (d > 0 && d <= this.s.days.length) return no(`${this.s.days.length} days are already over.`); s.conf.days = d; }
         if (m.range != null) { const r = int(m.range, 1, 100); if (r == null) return no('The range of a market order: 1 to 100 points.'); s.conf.range = r; }
+        if (m.rates !== undefined) { const r = m.rates === null ? NSE_RATES : readRates(m.rates); if (!r) return no('A charge is not a number in its range.'); const now0 = this.rates; if (!sameRates(r, now0)) { if (sameRates(r, NSE_RATES)) delete s.conf.rates; else s.conf.rates = r; this.say('comp', r.off ? 'The Master switched charges off. Trades from now on cost nothing beside their price.' : now0.off ? 'The Master switched charges on again.' : 'The Master changed the charges. They count for trades from now on.'); } }
         if (typeof m.timer === 'boolean') { s.conf.breakMs = m.timer ? BREAK_MS : 0; if (!m.timer && s.clock.until != null && s.st === 'live') s.clock.until = Math.min(s.clock.until, now); }
         return { ok: true, msg: 'Saved.' };
       }
@@ -960,7 +967,7 @@ export class ArenaHost {
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if (!w.admin && !A) return null;
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 7, range: s.conf.range ?? RANGE, ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(5), players: this.live().length };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 8, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(5), players: this.live().length };
     const dayStart = T ? T.k * DAY_STEPS : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
     else if (cur.G < 0) {
@@ -977,7 +984,7 @@ export class ArenaHost {
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
     const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, rates: this.rates, timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
   private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }

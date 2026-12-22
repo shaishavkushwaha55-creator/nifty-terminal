@@ -1,23 +1,24 @@
 // A competition (0.30.0): accounts, money worked out by hand, roles, tools, the Master, and many players doing senseless things.
 import { describe, expect, it } from 'vitest';
 import { ArenaHost, type Who } from '../src/core/arena/host';
-import { FUT, at, boss, buy, ce, cup, futCh, key, optCh, sell, who } from './arenaCup';
+import { FUT, at, boss, buy, ce, cup, futCh, key, leg, sell, who } from './arenaCup';
 import { DAY_STEPS } from '../src/core/arena/engine';
 import { ROLES, ROLE_LIST } from '../src/core/arena/rules';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 describe('money, worked out by hand', () => {
   it('options: average price of two buys, a part sold, the rest sold; cash after each step', () => {
-    const c = cup(1); c.join(1); const i = ce(c), p1 = at(c.ask(who(1), buy(i, 3))); expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 - p1 * 195, 1);
+    const c = cup(1); c.join(1); const i = ce(c), p1 = at(c.ask(who(1), buy(i, 3))); expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 - p1 * 195 - leg('OPT', 1, p1, 195), 1);      // the charges of the buy are paid with it (0.41.0)
     c.go(40); const p2 = at(c.ask(who(1), buy(i, 2))), avg = (p1 * 3 + p2 * 2) / 5; expect(c.A(1).pos[key(i)].avg).toBeCloseTo(avg, 6); expect(c.A(1).pos[key(i)].q).toBe(325);
-    c.go(40); const s1 = at(c.ask(who(1), sell(i, 2))), g1 = (s1 - avg) * 130, h1 = optCh(avg, s1, 130); expect(c.A(1).closed[0]).toMatchObject({ dir: 1, lots: 2 }); expect(c.A(1).closed[0].gross).toBeCloseTo(g1, 1); expect(c.A(1).closed[0].charges).toBeCloseTo(h1, 2);
-    expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 + g1 - h1 - avg * 195, 0);
-    c.go(40); expect(c.ask(who(1), { a: 'exit', key: key(i) }).ok).toBe(true); const x = c.A(1).closed[0], g2 = (x.exit - avg) * 195, h2 = optCh(avg, x.exit, 195), m = c.h.money(c.A(1));
+    c.go(40); const s1 = at(c.ask(who(1), sell(i, 2))), g1 = (s1 - avg) * 130, e = leg('OPT', 1, p1, 195) + leg('OPT', 1, p2, 130), h1 = e * 2 / 5 + leg('OPT', -1, s1, 130);      // two buys, three orders in all: each pays its brokerage once
+    expect(c.A(1).closed[0]).toMatchObject({ dir: 1, lots: 2 }); expect(c.A(1).closed[0].gross).toBeCloseTo(g1, 1); expect(c.A(1).closed[0].charges).toBeCloseTo(h1, 2);
+    expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 + g1 - e - leg('OPT', -1, s1, 130) - avg * 195, 0);
+    c.go(40); expect(c.ask(who(1), { a: 'exit', key: key(i) }).ok).toBe(true); const x = c.A(1).closed[0], g2 = (x.exit - avg) * 195, h2 = e * 3 / 5 + leg('OPT', -1, x.exit, 195), m = c.h.money(c.A(1));
     expect(m.cash).toBeCloseTo(500000 + g1 + g2 - h1 - h2, 0); expect(m.equity).toBe(m.cash); expect(m.free).toBe(m.cash); expect(m.need).toBe(0); expect(c.h.leak()).toBeCloseTo(0, 5);
   });
   it('futures: long and short, margin 12% of the value, equity follows NIFTY point by point', () => {
-    const c = cup(2); c.join(1); const p = at(c.ask(who(1), buy(FUT, 2))), S = c.h.E.d.last, m = c.h.money(c.A(1)); expect(m.equity).toBeCloseTo(500000 + (S - p) * 130, 1);
-    expect(m.need).toBeCloseTo(S * 130 * 0.12, 0); expect(m.free).toBeCloseTo(500000 + (S - p) * 130 - S * 130 * 0.12, 0);
+    const c = cup(2); c.join(1); const p = at(c.ask(who(1), buy(FUT, 2))), S = c.h.E.d.last, m = c.h.money(c.A(1)); expect(m.equity).toBeCloseTo(500000 + (S - p) * 130 - leg('FUT', 1, p, 130), 1);
+    expect(m.need).toBeCloseTo(S * 130 * 0.12, 0); expect(m.free).toBeCloseTo(500000 + (S - p) * 130 - leg('FUT', 1, p, 130) - S * 130 * 0.12, 0);
     c.go(60); c.ask(who(1), { a: 'exit', key: 'FUT' }); const x = c.A(1).closed[0]; expect(x.gross).toBeCloseTo((x.exit - p) * 130, 0); expect(x.charges).toBeCloseTo(futCh(p, x.exit, 130), 1);
     const s = at(c.ask(who(1), sell(FUT, 1))); c.go(60); c.ask(who(1), { a: 'exit', key: 'FUT' }); const y = c.A(1).closed[0]; expect(y.dir).toBe(-1); expect(y.gross).toBeCloseTo((s - y.exit) * 65, 0); expect(y.charges).toBeCloseTo(futCh(y.exit, s, 65), 1);
     expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 + x.gross + y.gross - x.charges - y.charges, 1); expect(c.h.leak()).toBeCloseTo(0, 5);
@@ -30,7 +31,7 @@ describe('money, worked out by hand', () => {
     for (const lots of [0, -5, 1.5e9, 'x', null, 0.4]) expect(c.ask(who(1), buy(i, lots as number)).ok).toBe(false); expect(c.ask(who(1), { a: 'order', o: { inst: { ...i, K: i.K + 10 }, side: 1, lots: 1, type: 'MKT' } }).ok).toBe(false); expect(c.ask(who(1), { a: 'order', o: { inst: i, side: 3, lots: 1, type: 'MKT' } }).ok).toBe(false);
   });
   it('a sold option needs margin, a hedge lowers it, and buying it back frees it', () => {
-    const c = cup(5); c.join(1); const i = ce(c), s = at(c.ask(who(1), sell(i, 1))), alone = c.h.money(c.A(1)); expect(alone.cash).toBeCloseTo(500000 + s * 65, 1); expect(alone.free).toBeLessThan(500000 - 24000 * 65 * 0.1);
+    const c = cup(5); c.join(1); const i = ce(c), s = at(c.ask(who(1), sell(i, 1))), alone = c.h.money(c.A(1)); expect(alone.cash).toBeCloseTo(500000 + s * 65 - leg('OPT', -1, s, 65), 1); expect(alone.free).toBeLessThan(500000 - 24000 * 65 * 0.1);
     at(c.ask(who(1), buy({ ...i, K: i.K + 200 }, 1))); const hedged = c.h.money(c.A(1)); expect(hedged.free).toBeGreaterThan(alone.free + 100000); c.ask(who(1), { a: 'exitAll' }); const m = c.h.money(c.A(1)); expect(m.need).toBe(0); expect(m.free).toBe(m.cash);
   });
   it('a stop on the premium: it sells at the bid of the moment it triggers, the target is gone; and only once', () => {

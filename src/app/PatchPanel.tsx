@@ -37,7 +37,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const setContract = (c: Partial<PatchContract>) => setData({ contract: { ...r.c, ...c } });
   const when = (g: number) => whenText(m, g, geo.g0), L = (v: number) => Math.round(v).toLocaleString('en-IN');
   const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked, fut = r.c.type === 'FUT', x = trade?.x ?? null, dir = short ? -1 : 1;
-  const nowPts = (m.spot - r.pe) * dir, nowRs = nowPts * r.q, fee = fut ? futuresCharges(short ? m.spot : r.pe, short ? r.pe : m.spot, r.q).total : 0, far = (v: number) => `${v >= 0 ? '+' : '−'}${pts(Math.abs(v))} pts`;
+  const nowPts = (m.spot - r.pe) * dir, nowRs = nowPts * r.q, fee = fut ? futuresCharges(short ? m.spot : r.pe, short ? r.pe : m.spot, r.q, m.rates).total : 0, far = (v: number) => `${v >= 0 ? '+' : '−'}${pts(Math.abs(v))} pts`;
   const muted = data.alerts === false, L2 = x ? liveSides(x) : null, no = trade ? whyNot(trade.t) : '', state = (k: 'tp' | 'sl') => (!L2 ? '' : L2[k] ? ' · LIVE' : ' · ONLY DRAWN');
   const [goTp, setGoTp] = useState(false), [goSl, setGoSl] = useState(false);      // "Trade this patch": which sides go into the ticket; none unless the player says so (0.40.0)
   const bell = <button className={'pp-bell' + (muted ? ' off' : '')} aria-pressed={!muted} aria-label={muted ? `Alerts off for ${data.pid}` : `Alerts on for ${data.pid}`}

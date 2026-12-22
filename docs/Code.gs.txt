@@ -32,7 +32,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 6;
+var GATE_VERSION = 7;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 1cff26f7c045e38a from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 03f6e716fa4bd7a0 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -2542,58 +2542,118 @@ var MAARG_MP = (function (exports) {
         out.sort((a, b) => a.d - b.d);
         return out;
     }
-    const ZERODHA_OPTIONS = {
-        brokeragePerOrder: 20,
-        sttSell: .0015,
-        exchangeTxn: 3553e-7,
-        sebiPerRupee: 1e-6,
-        gst: .18,
-        stampBuy: 3e-5,
-        asOf: "2026-12-20"
+    const NSE_RATES = {
+        fut: {
+            flat: 20,
+            pct: 3e-4,
+            stt: 5e-4,
+            ex: 183e-7,
+            sebi: 1e-6,
+            stamp: 2e-5,
+            gst: .18
+        },
+        opt: {
+            flat: 20,
+            pct: 0,
+            stt: .0015,
+            ex: 3553e-7,
+            sebi: 1e-6,
+            stamp: 3e-5,
+            gst: .18
+        }
     };
-    function roundTripCharges(buyPrem, sellPrem, qty, orders = 2, r = ZERODHA_OPTIONS) {
-        const bv = buyPrem * qty, sv = sellPrem * qty;
-        const brokerage = r.brokeragePerOrder * orders;
-        const stt = Math.round(sv * r.sttSell);
-        const exchange = (bv + sv) * r.exchangeTxn;
-        const sebi = (bv + sv) * r.sebiPerRupee;
-        const gst = r.gst * (brokerage + exchange + sebi);
-        const stamp = bv * r.stampBuy;
-        return {
-            brokerage,
-            stt,
-            exchange,
-            sebi,
-            gst,
-            stamp,
-            total: brokerage + stt + exchange + sebi + gst + stamp
-        };
+    const noFees = () => [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+    ];
+    const sumFees = (f) => f.reduce((a, b) => a + b, 0);
+    const addFees = (a, b, k = 1) => a.map((x, i) => x + b[i] * k);
+    const roundFees = (f) => f.map((x) => Math.round(x * 100) / 100);
+    const brokerage = (value, r) => !(value > 0) ? 0 : r.pct > 0 ? Math.min(r.flat, value * r.pct) : r.flat;
+    function fillFees(kind, side, value, before = 0, R = NSE_RATES) {
+        if (R.off || !(value > 0))
+            return noFees();
+        const r = kind === "FUT" ? R.fut : R.opt, b = brokerage(before + value, r) - brokerage(before, r), ex = value * r.ex, se = value * r.sebi;
+        return [
+            b,
+            side < 0 ? Math.round((before + value) * r.stt) - Math.round(before * r.stt) : 0,
+            ex,
+            se,
+            side > 0 ? value * r.stamp : 0,
+            (b + ex + se) * r.gst
+        ];
     }
-    const ZERODHA_FUTURES = {
-        brokeragePct: 3e-4,
-        brokerageMax: 20,
-        sttSell: 5e-4,
-        exchangeTxn: 183e-7,
-        sebiPerRupee: 1e-6,
-        gst: .18,
-        stampBuy: 2e-5,
-        asOf: "2026-12-22"
+    const RATE_FIELDS = [
+        [
+            "flat",
+            "Brokerage per order, at most",
+            "₹"
+        ],
+        [
+            "pct",
+            "Brokerage of the order’s value, if less",
+            "%"
+        ],
+        [
+            "stt",
+            "STT, sell side",
+            "%"
+        ],
+        [
+            "ex",
+            "Exchange charge, both sides",
+            "%"
+        ],
+        [
+            "sebi",
+            "SEBI fee, both sides",
+            "%"
+        ],
+        [
+            "stamp",
+            "Stamp duty, buy side",
+            "%"
+        ],
+        [
+            "gst",
+            "GST on brokerage + exchange + SEBI",
+            "%"
+        ]
+    ];
+    const MOST$1 = {
+        flat: 1e3,
+        pct: .02,
+        stt: .02,
+        ex: .02,
+        sebi: .02,
+        stamp: .02,
+        gst: .5
     };
-    function futuresCharges(buyPx, sellPx, qty, r = ZERODHA_FUTURES) {
-        const bv = buyPx * qty, sv = sellPx * qty;
-        const brokerage = Math.min(r.brokerageMax, bv * r.brokeragePct) + Math.min(r.brokerageMax, sv * r.brokeragePct);
-        const stt = Math.round(sv * r.sttSell), exchange = (bv + sv) * r.exchangeTxn, sebi = (bv + sv) * r.sebiPerRupee;
-        const gst = r.gst * (brokerage + exchange + sebi), stamp = bv * r.stampBuy;
-        return {
-            brokerage,
-            stt,
-            exchange,
-            sebi,
-            gst,
-            stamp,
-            total: brokerage + stt + exchange + sebi + gst + stamp
+    function readRates(x) {
+        const o = x;
+        if (!o || typeof o !== "object")
+            return null;
+        const one = (r) => {
+            if (!r)
+                return null;
+            const out = {};
+            for (const [k] of RATE_FIELDS) {
+                const v = r[k];
+                if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > MOST$1[k])
+                    return null;
+                out[k] = Math.round(v * 1e10) / 1e10;
+            }
+            return out;
         };
+        const fut = one(o.fut), opt = one(o.opt);
+        return fut && opt ? Object.assign({ fut,
+            opt }, o.off ? { off: true } : {}) : null;
     }
+    const sameRates = (a, b) => !!a.off === !!b.off && RATE_FIELDS.every(([k]) => a.fut[k] === b.fut[k] && a.opt[k] === b.opt[k]);
     const isTarget = (o) => { var _a; return o.type === "LMT" || o.type === "ULX" && /target/i.test((_a = o.why) !== null && _a !== void 0 ? _a : ""); };
     const gainsUp = (type, q) => type === "PE" === q < 0;
     const word = (k) => k === "tp" ? "target" : "stop";
@@ -2632,9 +2692,21 @@ var MAARG_MP = (function (exports) {
         ver: 0,
         log: []
     });
-    function closeCharges(inst, dir, entry, exit, qty) {
-        const f = inst.type === "FUT" ? futuresCharges : roundTripCharges, c = dir > 0 ? f(entry, exit, qty) : f(exit, entry, qty);
-        return Math.round(c.total * 100) / 100;
+    function closeFees(p, cl, exit) {
+        var _a, _b;
+        const k = cl / Math.abs(p.q), a = ((_a = p.fee) !== null && _a !== void 0 ? _a : noFees()).map((x) => x * k), d = ((_b = p.due) !== null && _b !== void 0 ? _b : noFees()).map((x) => x * k);
+        if (p.fee)
+            p.fee = addFees(p.fee, a, -1);
+        if (p.due)
+            p.due = addFees(p.due, d, -1);
+        return {
+            all: addFees(addFees(a, d), exit),
+            now: addFees(d, exit)
+        };
+    }
+    function owed(p, R) {
+        if (p.q && !p.fee && !p.due)
+            p.due = fillFees(p.inst.type, Math.sign(p.q), p.avg * Math.abs(p.q), 0, R);
     }
     function trim(A, k) {
         const p = A.pos[k], side = p && p.q ? -Math.sign(p.q) : 0, over = (o) => o.type === "LMT" ? 0 : o.type === "SL" ? 1 : /target/i.test(o.why || "") ? 2 : 3;
@@ -2652,19 +2724,24 @@ var MAARG_MP = (function (exports) {
         A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k && o.qty <= 0));
     }
     function fill(A, m, inst, side, qty, px, why) {
-        var _a, _b, _c, _d;
+        var _a, _b, _c, _d, _e, _f;
         const spot = () => m.spot(), stamp = () => m.stamp(), at = (_a = m.utc) === null || _a === void 0 ? void 0 : _a.call(m);
         const k = ikey(inst), p = A.pos[k] || (A.pos[k] = {
             inst,
             q: 0,
             avg: 0,
             real: 0
-        }), q = p.q;
+        }), q = p.q, R = (_b = m.rates) !== null && _b !== void 0 ? _b : NSE_RATES, fees = fillFees(inst.type, side, px * qty, 0, R), part = (n) => fees.map((x) => x * n / qty), pay = (f) => {
+            A.ch = Math.round(((A.ch || 0) + sumFees(f)) * 1e4) / 1e4;
+        };
         const open = () => {
             A.pn = (A.pn || 0) + 1;
             p.n = A.pn;
         };
+        owed(p, R);
         if (q === 0 || Math.sign(q) === side) {
+            p.fee = addFees((_c = p.fee) !== null && _c !== void 0 ? _c : noFees(), fees);
+            pay(fees);
             if (q === 0) {
                 open();
                 p.t0 = stamp();
@@ -2675,22 +2752,25 @@ var MAARG_MP = (function (exports) {
                 p.sAvg = spot();
             }
             else
-                p.sAvg = (((_c = (_b = p.sAvg) !== null && _b !== void 0 ? _b : p.s0) !== null && _c !== void 0 ? _c : spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty);
+                p.sAvg = (((_e = (_d = p.sAvg) !== null && _d !== void 0 ? _d : p.s0) !== null && _e !== void 0 ? _e : spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty);
             p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
         }
         else {
-            const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir;
+            const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir, ch = closeFees(p, cl, part(cl));
             p.real += r;
             A.real += r;
+            pay(ch.now);
             A.closed.unshift(Object.assign(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
-                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_d = p.s0) !== null && _d !== void 0 ? _d : null, spotOut: spot() }, p.n ? { pn: p.n } : {}), at != null ? {
+                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: Math.round(sumFees(ch.all) * 100) / 100, fees: roundFees(ch.all), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_f = p.s0) !== null && _f !== void 0 ? _f : null, spotOut: spot() }, p.n ? { pn: p.n } : {}), at != null ? {
                 at0: p.at0,
                 at1: at
             } : {}));
-            A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
             if (A.closed.length > 5e3)
                 A.closed.pop();
             if (qty > Math.abs(q)) {
+                p.fee = part(qty - cl);
+                delete p.due;
+                pay(p.fee);
                 open();
                 p.avg = px;
                 p.t0 = stamp();
@@ -2702,12 +2782,15 @@ var MAARG_MP = (function (exports) {
             }
         }
         p.q += side * qty;
-        if (p.q === 0)
+        if (p.q === 0) {
             p.avg = 0;
+            delete p.fee;
+            delete p.due;
+        }
         A.ver++;
         A.trades.unshift(Object.assign({ t: stamp(), name: m.iname(inst), side,
             qty,
-            px, why: why || "" }, at != null ? { at } : {}));
+            px, why: why || "", ch: Math.round(sumFees(fees) * 100) / 100 }, at != null ? { at } : {}));
         if (A.trades.length > 200)
             A.trades.pop();
         if (A.orders.some((o) => o.exit && ikey(o.inst) === k))
@@ -2983,9 +3066,11 @@ var MAARG_MP = (function (exports) {
         A.cid = c.cid || 1;
         A.ver++;
         A.pn = c.pn || [...Object.values(A.pos).map((p) => p.n || 0), ...A.closed.map((x) => x.pn || 0)].reduce((m, n) => Math.max(m, n), 0);
-        A.ch = c.ch != null ? +c.ch : Math.round(A.closed.reduce((n, x) => n + (x.charges || 0), 0) * 100) / 100;
+        A.ch = c.ch != null ? +c.ch : Math.round((A.closed.reduce((n, x) => n + (x.charges || 0), 0) + Object.values(A.pos).reduce((n, p) => { var _a; return n + sumFees((_a = p.fee) !== null && _a !== void 0 ? _a : []); }, 0)) * 100) / 100;
     }
-    function tidy(A) {
+    function tidy(A, R = NSE_RATES) {
+        for (const p of Object.values(A.pos))
+            owed(p, R);
         for (const k of new Set(A.orders.filter((o) => o.exit).map((o) => ikey(o.inst))))
             trim(A, k);
     }
@@ -6030,6 +6115,7 @@ var MAARG_MP = (function (exports) {
     });
     const inr = (v) => (v < 0 ? "−" : "") + "₹" + Math.abs(Math.round(v)).toLocaleString("en-IN");
     const r2 = (x) => Math.round(x * 100) / 100;
+    const r4 = (x) => Math.round(x * 1e4) / 1e4;
     const lotsWord = (n) => `${n.toLocaleString("en-IN")} lot${n === 1 ? "" : "s"}`;
     const own = (uid) => "@" + uid;
     const int = (v, a, b) => {
@@ -6068,8 +6154,11 @@ var MAARG_MP = (function (exports) {
             this.P = new Prices(this.s.conf.start, this.s.mins);
             this.P.ivx = this.s.ivx;
             this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
-            for (const A of Object.values(this.s.accts))
+            for (const A of Object.values(this.s.accts)) {
                 this.modern(A);
+                for (const p of Object.values(A.pos))
+                    owed(p, this.rates);
+            }
         }
         modern(A) {
             var _a, _b;
@@ -6328,6 +6417,10 @@ var MAARG_MP = (function (exports) {
                     this.say(e.k, e.msg + (/[.!]$/.test(e.msg) ? "" : "."));
             this.E.events = [];
         }
+        get rates() {
+            var _a;
+            return (_a = this.s.conf.rates) !== null && _a !== void 0 ? _a : NSE_RATES;
+        }
         live() {
             return Object.values(this.s.accts).filter((A) => !A.out);
         }
@@ -6497,7 +6590,7 @@ var MAARG_MP = (function (exports) {
             A.ver++;
         }
         book(A, inst, side, qty, px, why, tool = false, oid) {
-            var _a;
+            var _a, _b, _c, _d;
             const k = keyOf(inst), P = this.P, S = this.E.d.last, lot = this.s.conf.lot, p = A.pos[k] || (A.pos[k] = {
                 inst,
                 q: 0,
@@ -6518,7 +6611,22 @@ var MAARG_MP = (function (exports) {
                 p.g0 = P.cursor();
                 p.sAvg = S;
             };
+            const val = px * qty, seen = oid == null ? void 0 : ((_a = A.brk) !== null && _a !== void 0 ? _a : (A.brk = [])).find((x) => x[0] === oid), was = (_b = seen === null || seen === void 0 ? void 0 : seen[1]) !== null && _b !== void 0 ? _b : 0;
+            if (seen)
+                seen[1] += val;
+            else if (oid != null) {
+                A.brk.push([oid, val]);
+                if (A.brk.length > 60)
+                    A.brk.shift();
+            }
+            const fees = !ROLES[A.role].charges && why === "Quotes" ? noFees() : fillFees(inst.type, side, val, was, this.rates), part = (n) => fees.map((x) => x * n / qty), pay = (f) => {
+                const c = r4(sumFees(f));
+                A.ch += c;
+                this.s.fees += c;
+            };
             if (q === 0 || Math.sign(q) === side) {
+                p.fee = addFees((_c = p.fee) !== null && _c !== void 0 ? _c : noFees(), fees);
+                pay(fees);
                 if (q === 0)
                     start();
                 else
@@ -6526,12 +6634,10 @@ var MAARG_MP = (function (exports) {
                 p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
             }
             else {
-                const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, buy = dir > 0 ? p.avg : px, sell = dir > 0 ? px : p.avg;
-                const ch = !ROLES[A.role].charges && why === "Quotes" ? 0 : r2((inst.type === "FUT" ? futuresCharges(buy, sell, cl) : roundTripCharges(buy, sell, cl)).total);
+                const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, c = closeFees(p, cl, part(cl)), all = c.all.map(r4), ch = r2(sumFees(all));
                 p.real += gross;
                 A.real += gross;
-                A.ch += ch;
-                this.s.fees += ch;
+                pay(c.now);
                 const same = oid != null ? A.closed.slice(0, 12).find((c) => c.oid === oid && c.pn === p.n) : void 0, c0 = same !== null && same !== void 0 ? same : A.closed[0];
                 if (same || tool && oid == null && c0 && c0.exitWhy === why && c0.dir === dir && keyOf(c0.inst) === k && c0.closedAt.slice(0, 6) === stamp.slice(0, 6)) {
                     const n = c0.qty + cl;
@@ -6540,7 +6646,12 @@ var MAARG_MP = (function (exports) {
                     c0.qty = n;
                     c0.lots = n / lot;
                     c0.gross = r2(c0.gross + gross);
-                    c0.charges = r2(c0.charges + ch);
+                    if (c0.fees) {
+                        c0.fees = addFees(c0.fees, all).map(r4);
+                        c0.charges = r2(sumFees(c0.fees));
+                    }
+                    else
+                        c0.charges = r2(c0.charges + ch);
                     c0.pts = r2(c0.gross / n);
                     c0.closedAt = stamp;
                     c0.spotOut = S;
@@ -6548,13 +6659,16 @@ var MAARG_MP = (function (exports) {
                 }
                 else {
                     A.closed.unshift(Object.assign(Object.assign({}, oid != null ? { oid } : {}), { u: A.ver + 1, id: A.cid++, name: P.name(inst), inst,
-                        dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n }));
+                        dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, fees: all, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n }));
                     if (this.spill && A.closed.length > 60)
                         this.spill(A.uid, A.closed.splice(40));
                     else if (A.closed.length > 1e3)
                         A.closed.pop();
                 }
                 if (qty > Math.abs(q)) {
+                    p.fee = part(qty - cl);
+                    delete p.due;
+                    pay(p.fee);
                     p.avg = px;
                     start();
                 }
@@ -6569,6 +6683,8 @@ var MAARG_MP = (function (exports) {
             if (mine || tool && oid == null && t0 && t0.why === why && t0.side === side && t0.t === stamp) {
                 t0.px = r2((t0.px * t0.qty + px * qty) / (t0.qty + qty));
                 t0.qty += qty;
+                if (t0.ch != null)
+                    t0.ch = r4(t0.ch + sumFees(fees));
                 const f = mine === null || mine === void 0 ? void 0 : mine.fills, l = f === null || f === void 0 ? void 0 : f[f.length - 1];
                 if (f && l) {
                     if (l[0] === this.clock() || f.length > 39) {
@@ -6585,7 +6701,7 @@ var MAARG_MP = (function (exports) {
             }
             else {
                 A.trades.unshift(Object.assign({ t: stamp, name: P.name(inst), side,
-                    qty, px: r2(px), why }, oid != null ? {
+                    qty, px: r2(px), why, ch: r4(sumFees(fees)) }, oid != null ? {
                     oid,
                     fills: [[
                             this.clock(),
@@ -6598,7 +6714,7 @@ var MAARG_MP = (function (exports) {
             }
             if (p.q === 0)
                 delete A.pos[k];
-            if (A.orders.some((o) => o.exit) || ((_a = A.adv) === null || _a === void 0 ? void 0 : _a.some((x) => x.exit && live(x))))
+            if (A.orders.some((o) => o.exit) || ((_d = A.adv) === null || _d === void 0 ? void 0 : _d.some((x) => x.exit && live(x))))
                 this.trim(A, k);
             this.tidy(A);
         }
@@ -7937,6 +8053,19 @@ var MAARG_MP = (function (exports) {
                             return no("The range of a market order: 1 to 100 points.");
                         s.conf.range = r;
                     }
+                    if (m.rates !== void 0) {
+                        const r = m.rates === null ? NSE_RATES : readRates(m.rates);
+                        if (!r)
+                            return no("A charge is not a number in its range.");
+                        const now0 = this.rates;
+                        if (!sameRates(r, now0)) {
+                            if (sameRates(r, NSE_RATES))
+                                delete s.conf.rates;
+                            else
+                                s.conf.rates = r;
+                            this.say("comp", r.off ? "The Master switched charges off. Trades from now on cost nothing beside their price." : now0.off ? "The Master switched charges on again." : "The Master changed the charges. They count for trades from now on.");
+                        }
+                    }
                     if (typeof m.timer === "boolean") {
                         s.conf.breakMs = m.timer ? BREAK_MS : 0;
                         if (!m.timer && s.clock.until != null && s.st === "live")
@@ -9049,12 +9178,12 @@ var MAARG_MP = (function (exports) {
             };
         }
         view(w, cur, now) {
-            var _a, _b, _c, _d, _e;
+            var _a, _b, _c, _d, _e, _f;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
             if (!w.admin && !A)
                 return null;
             const out = Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
-                G, speed: s.clock.speed, can: 7, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 3 }, this.E.d.bt ? { part: [
+                G, speed: s.clock.speed, can: 8, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 3, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
@@ -9104,7 +9233,7 @@ var MAARG_MP = (function (exports) {
             else if (cur.G > G)
                 out.again = true;
             if (cur.F != null && T && s.days.length <= T.k) {
-                const n = T.bars.length, from = Math.max(0, n - 240, Math.min(n, cur.F - T.k * 375)), F = (_b = T.flow) !== null && _b !== void 0 ? _b : [], H = (_c = T.heat) !== null && _c !== void 0 ? _c : [], lo = this.E.d.last - 40;
+                const n = T.bars.length, from = Math.max(0, n - 240, Math.min(n, cur.F - T.k * 375)), F = (_c = T.flow) !== null && _c !== void 0 ? _c : [], H = (_d = T.heat) !== null && _d !== void 0 ? _d : [], lo = this.E.d.last - 40;
                 out.flow = {
                     k: T.k,
                     from,
@@ -9144,7 +9273,7 @@ var MAARG_MP = (function (exports) {
                     lock: ROLES[A.role].group === "control" ? this.asleep(A) : null
                 };
                 if (A.ver !== cur.ver && cur.ver !== -2)
-                    out.acct = this.acctView(A, (_d = cur.cid) !== null && _d !== void 0 ? _d : 0, cur.ver);
+                    out.acct = this.acctView(A, (_e = cur.cid) !== null && _e !== void 0 ? _e : 0, cur.ver);
             }
             if (w.admin)
                 out.master = {
@@ -9152,7 +9281,8 @@ var MAARG_MP = (function (exports) {
                     codeOn: s.conf.codeOn,
                     ask: s.conf.ask,
                     days: s.conf.days,
-                    range: (_e = s.conf.range) !== null && _e !== void 0 ? _e : 3,
+                    range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 3,
+                    rates: this.rates,
                     timer: s.conf.breakMs > 0,
                     caps: s.conf.caps,
                     asks: Object.values(s.asks),

@@ -8,10 +8,12 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
 import { f2, inr, sgn } from './format';
+import { NSE_RATES } from '../core/calc/charges';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
 import { OrderHistory, WorkingOrder } from './Exits';
+import { FeeEstimate, TradeFees } from './Charges';
 import { AutoPatchSwitch, PositionsCard, type AutoPatch } from './Positions';
 import type { Trades } from './tradeLines';
 import type { DrawingSet } from '../chart/drawings';
@@ -168,6 +170,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
 
   const trades: Trades = { src, ds, m: src.patchMarket(), risk, can: canTrade };
   const positions = src.positionsDetailed();
+  const held = positions.find(p => (kind === 'FUT' ? p.type === 'FUT' : p.type === kind && p.K === strike && p.exp === exp)), closes = !!held && Math.sign(held.qty) === -side && qty <= Math.abs(held.qty);      // this order only makes a position smaller
   const orders = src.openOrders();
   const closed = src.closedTrades();
   const net = (c: { gross: number; charges: number | null }) => c.gross - (chargesInPnl && c.charges != null ? c.charges : 0);
@@ -233,6 +236,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
           )}
           {arena && kind === 'FUT' && <Depth dep={arena.view.dep} mine={myPrices(arena)} />}
           <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : arena && need > 0 ? <>Margin about <b className="mono">{inr(need)}</b> · </> : ''}Available {inr(bal)}{arena?.bal?.take != null && (src.canExitPart ? <> · <span title="A larger order is not refused: the lots beyond this number fill more slowly">{arena.bal.take} lots fill at once, more a little slower</span></> : <> · at market up to {arena.bal.take} futures lots now</>)}</p>
+          <FeeEstimate kind={kind} side={side} value={(Number.isFinite(entryRef) ? entryRef : q.ltp) * qty} rates={src.rates} closing={closes} />
           {day.on && (
             <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">
               Today: <b className={'mono ' + pnlClass(day.pnl)}>{inr(day.pnl)}</b>{dayLimits.maxLoss > 0 && <> of −{inr(dayLimits.maxLoss)}</>}
@@ -279,13 +283,14 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
               <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
                 {r != null && <><br /><small className={'mono ' + pnlClass(r)} title="NIFTY points ÷ the stop planned at entry">{sgn(r)}R</small></>}</div>
+              <div className="t-fees"><TradeFees charges={c.charges} fees={c.fees} /></div>
               {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
                 : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
                     {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}</span>)}
             </div>); })}
           {anyFut && chargesInPnl && <p className="note">Older futures trades are listed without charges: they are counted since version 0.30.0.</p>}
         </>)}
-        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} Charges follow Zerodha's rates. Results here do not prove an edge in the real market.</p>
+        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} {src.rates.off ? 'This competition has no charges.' : src.rates === NSE_RATES ? 'Charges follow Zerodha’s rates (December 2026).' : 'Charges follow the rates of this competition.'} Results here do not prove an edge in the real market.</p>
       </section>
     </div>
   );

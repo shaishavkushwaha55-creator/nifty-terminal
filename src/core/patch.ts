@@ -3,7 +3,7 @@
 // It is linked to one option contract and shows that contract's premium and ₹ P&L. It is a calculation, not an order.
 // One formula for the chart labels, the panel and (later) the dock planner: everything goes through PatchMarket.
 // 0.35.0: a futures trade has a futures patch: its price is the chart's price, ₹ = (price − entry) × quantity, no strike, premium, theta or Greeks.
-import { futuresCharges, roundTripCharges } from './calc/charges';
+import { futuresCharges, roundTripCharges, type ChargeRates } from './calc/charges';
 import { hitTimes, pDecided, type HitTimes } from './calc/timeModel';
 import { suggestLots, type LotResult } from './calc/lots';
 
@@ -43,6 +43,8 @@ export interface PatchMarket {
   strikeStep: number; lotSize: number; freezeQty: number;
   /** ₹ of margin for one lot of futures now (0.35.0). */
   futMargin: number;
+  /** What orders cost here (0.41.0); absent: Zerodha's rates. */
+  rates?: ChargeRates;
   /** Available balance (paper now, Kite later); null = not known. */
   balance: number | null;
   /** NIFTY 1-minute sigma in points (last 20 days). */
@@ -104,7 +106,7 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const lots = Math.max(1, held > 0 ? held : data?.lots ?? (lot.lots || 1));
   const q = lots * m.lotSize;
   const gross = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q) + 0;
-  const net = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q - (buy ? fees(p0, p1, q).total : fees(p1, p0, q).total));
+  const net = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q - (buy ? fees(p0, p1, q, m.rates).total : fees(p1, p0, q, m.rates).total));
   const pnl = (p0: number, p1: number) => (risk.charges && !fut ? net(p0, p1) : gross(p0, p1));      // futures: points × quantity, as it can be worked out by hand; the charges stand beside it
   const tpT = Math.min(h.tTP, dur), slT = Math.min(h.tSL, dur);
   const tpPrem = pAt(geo.tp, tpT), slPrem = pAt(geo.sl, slT);
@@ -362,9 +364,9 @@ export function barsBetween<T extends { g: number }>(bars: T[], n: number, g0: n
   return bars.slice(lower(g0), lower(g1));
 }
 /** ₹ P&L of a patch's contract if its premium is `prem` now (sign by Buy/Sell, charges if on). */
-export function pnlAt(r: Pick<PatchPlan, 'c' | 'pe' | 'q'>, prem: number, charges: boolean): number {
+export function pnlAt(r: Pick<PatchPlan, 'c' | 'pe' | 'q'>, prem: number, charges: boolean, rates?: ChargeRates): number {
   const buy = r.c.side === 'buy', gross = (buy ? 1 : -1) * (prem - r.pe) * r.q; if (r.c.type === 'FUT') return Math.round(gross);
-  return Math.round(charges ? gross - (buy ? roundTripCharges(r.pe, prem, r.q).total : roundTripCharges(prem, r.pe, r.q).total) : gross);
+  return Math.round(charges ? gross - (buy ? roundTripCharges(r.pe, prem, r.q, rates).total : roundTripCharges(prem, r.pe, r.q, rates).total) : gross);
 }
 
 /** One row of the mini monitor (design "Panel: mini live monitor"). */
