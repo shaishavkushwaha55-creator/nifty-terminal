@@ -2,15 +2,16 @@
 // Pure code without a clock, a network or storage of its own: a server calls tick(now), req(who, message) and view(who), and keeps
 // what dump() returns. Same saved state + same requests = same result, so a server that restarts goes on exactly where it was.
 //
-// Money: every rupee belongs to somebody. A futures trade moves money between two traders in the book. An option is bought from
-// and sold to the option market maker, who covers himself in the same futures book, so option trades reach NIFTY too.
+// Money: every rupee belongs to somebody. A futures trade moves money between two traders in the book, an option trade between two traders in
+// the option's own book (optionMarket.ts, 0.42.0; before, one market maker sold and bought every option and covered himself in futures).
 // Charges go to the exchange. New money comes in only when the Master gives somebody capital (`issued`).
-import { ArenaEngine, BEATS, BOTS, DAY, DAY_STEPS, NORMAL, SPC, fmt, type Controls, type EngineData, type Fill, type Side } from './engine';
+import { ArenaEngine, BASE_LOTS, BEATS, BOTS, DAY, DAY_STEPS, NORMAL, SPC, fmt, type Bot, type Controls, type EngineData, type Fill, type Side } from './engine';
+import { DESKS, OptionMarket, type Desk, type OptData } from './optionMarket';
 import { ADV_NAMES, MOST, advName, live as going, nextPart, planned, rungs, type Adv, type AdvKind } from './advanced';
 import { FLOW_MINUTES, HEAT_REACH, packFoot, packHeat, type Heat } from './flow';
 import { Prices, hhmm, keyOf, type Inst, type Minutes } from './prices';
 import {
-  BREAK_MS, BOT_CAPITAL, BOT_NAMES, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, FREE_LOTS, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, RANGE, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS,
+  BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS,
   TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel
 } from './rules';
 import { decodeSteps, encodeSteps } from '../mp/tape';
@@ -30,6 +31,8 @@ export interface Conf {
   range?: number;
   /** Charges of this competition (0.41.0); absent: Zerodha's. */
   rates?: ChargeRates;
+  /** ₹ crore that trade on an average day in futures and in options (0.42.0); absent: TURNOVER. */
+  vol?: { fut: number; opt: number };
 }
 export type Status = 'lobby' | 'live' | 'paused' | 'ended';
 export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: number; type: 'MKT' | 'LMT' | 'SL' | 'ULX'; px?: number; trig?: number; lvl?: number; dir?: number; tgt?: number | null; sl?: number | null; ulTP?: number | null; ulSL?: number | null; t: string; src?: string; exit?: boolean; grp?: string; why?: string; /** its target and stop were set with its first fill (0.35.0) */ set?: 1;
@@ -69,13 +72,14 @@ export interface Ask { uid: string; name: string; lid: string; role: Role; at: n
 export interface Feed { n: number; step: number; k: string; text: string; full?: string }
 interface Plan { at: number; kind: 'vol' | 'ctl' | 'event' | 'cmd'; ctl?: Partial<Controls>; ev?: EventKind; dir?: Side | 0; cmd?: 'hunt' | 'program'; by: string; text: string }
 export interface DayRec { k: number; date: string; prev: number; open: number; close: number; bars: string }
-interface Today { k: number; date: string; prev: number; open: number; bars: number[][]; steps: string[]; /** order flow and the book of each minute (0.36.0) */ flow?: string[]; heat?: string[] }
+interface Today { k: number; date: string; prev: number; open: number; bars: number[][]; steps: string[]; /** order flow and the book of each minute (0.36.0) */ flow?: string[]; heat?: string[]; /** futures traded today: lots, and points × lots (0.42.0) */ fut?: [number, number] }
 /** One line of the ranking. rank: inside the own group. Roles and capital of others stay hidden until the end (null; 0.36.0), then `rank` is the
  *  place among all players. place: among all. */
 export interface Row { uid: string; name: string; role: Role | null; group: Group | null; ret: number; eq: number | null; cap: number | null; n: number; rank: number; place?: number; out?: string }
 export interface State {
   v: 1; conf: Conf; st: Status; clock: { at: number; speed: number; until: number | null }; E: EngineData; mins: Minutes; ivx: number;
-  om: { cash: number; pos: Record<string, { inst: Inst; q: number }> }; fees: number; cover: number; issued: number;
+  /** The option market (0.42.0). `om`: the one market maker from before, empty now. */
+  opt?: OptData; om: { cash: number; pos: Record<string, { inst: Inst; q: number }> }; fees: number; cover: number; issued: number;
   accts: Record<string, Acct>; asks: Record<string, Ask>; days: DayRec[]; today: Today | null; cur: number[][]; feed: Feed[]; fn: number; plan: Plan[];
   results: Row[] | null; endedAt: number | null;
   /** Orders so far: who came first is served first. look: something new waits for a price, the next beat looks at it. */
@@ -90,7 +94,8 @@ export interface State {
 export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: string };
 /** What a screen already has: G steps of the market (−1: nothing yet; −2: it does not want the market), the account's version (−2: not
  *  wanted), the newest feed line, the ranking's version. */
-export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number }
+export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number;
+  /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
 const inr = (v: number) => (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN'), r2 = (x: number) => Math.round(x * 100) / 100, r4 = (x: number) => Math.round(x * 1e4) / 1e4;
@@ -108,7 +113,7 @@ const p2 = (v: number) => v.toFixed(2);
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ArenaHost {
-  s: State; E: ArenaEngine; P: Prices;
+  s: State; E: ArenaEngine; P: Prices; O: OptionMarket;
   /** When somebody was last connected, by player; not saved: after a restart everybody is new. */
   seen: Record<string, number> = {};
   /** Requests so far (the server's own count) and where an account's older closed trades go. */
@@ -118,7 +123,18 @@ export class ArenaHost {
   constructor(saved: State) {
     this.s = JSON.parse(JSON.stringify(saved)) as State; this.E = new ArenaEngine(this.s.E); this.P = new Prices(this.s.conf.start, this.s.mins);
     this.P.ivx = this.s.ivx; this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
+    const P = this.P, w = { spot: () => P.last, iv: () => P.atm(), quote: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => P.option(i), expiries: (m: number) => P.expiries(m) }, c = this.s.conf, first = !this.s.opt;
+    this.O = new OptionMarket(this.s.opt ?? { seed: (c.seed ^ 0x9E3779B9) >>> 0, want: this.vol.opt }, w, c.lot); this.s.opt = this.O.d; if (first) this.newMarket();
     for (const A of Object.values(this.s.accts)) { this.modern(A); for (const p of Object.values(A.pos)) owed(p, this.rates); }
+  }
+  /** ₹ crore a day that this market aims at. */
+  get vol() { return this.s.conf.vol ?? TURNOVER; }
+  /** The size of the futures market against the normal one, from its ₹ crore and the price now. */
+  private resize() { this.E.d.z = Math.max(0.1, Math.min(6, Math.round(this.vol.fut * 1e7 / (this.E.d.last * this.s.conf.lot) / BASE_LOTS * 1000) / 1000)); this.O.resize(this.vol.opt); }
+  /** A competition that began before 0.42.0: what its option market maker held goes to the new option market, which starts in the middle of the day. */
+  private newMarket() {
+    const om = this.s.om, lot = this.s.conf.lot; this.resize(); if (this.step % DAY_STEPS || this.E.d.bt) this.O.begin(this.P.k, (this.step % DAY_STEPS) * BEATS + this.E.d.bt);
+    for (const p of Object.values(om.pos)) if (p.inst.type !== 'FUT') this.O.hand('om', p.inst, Math.sign(p.q) as Side, Math.abs(p.q) / lot, 0); this.O.d.cash.om += om.cash / lot * 20; this.s.om = { cash: 0, pos: {} };
   }
   /** Programs and icebergs from before 0.37.0 go on as advanced orders. */
   private modern(A: Acct) {
@@ -172,14 +188,14 @@ export class ArenaHost {
       if (s.plan.length) for (const p of s.plan.filter(x => at >= x.at)) { s.plan = s.plan.filter(x => x !== p); this.happen(p); }
     }
     const rec = E.beat(this.hooks), end = !!rec && this.step % DAY_STEPS === 0;
-    this.settle(); P.last = E.d.last;
-    if (rec) { s.cur.push([rec.last, rec.hi, rec.lo, rec.v]); if (this.step % 5 === 0) this.lookAtBook(); if (this.step % SPC === 0) this.minuteDone(); }
+    this.settle(); P.last = E.d.last; this.O.run(1, 1);
+    if (rec) { const F = s.today!.fut ?? (s.today!.fut = [0, 0]); F[0] += rec.v; F[1] += rec.val; s.cur.push([rec.last, rec.hi, rec.lo, rec.v]); if (this.step % 5 === 0) this.lookAtBook(); if (this.step % SPC === 0) this.minuteDone(); }
     if (E.events.length) this.events();
     this.after(!!rec, end); P.last = E.d.last;
   }
   private openDay() {
     const s = this.s, d = this.E.d; this.P.last = d.last;
-    s.today = { k: this.P.k, date: this.P.date(this.P.k), prev: d.prevClose, open: d.open, bars: [], steps: [] }; s.cur = [];
+    s.today = { k: this.P.k, date: this.P.date(this.P.k), prev: d.prevClose, open: d.open, bars: [], steps: [], fut: [0, 0] }; s.cur = []; this.resize(); this.O.begin(this.P.k);
     for (const A of Object.values(s.accts)) for (const o of A.orders.slice()) if (o.inst.type === 'FUT' && o.type === 'LMT' && !o.off) this.rest(A, o);
   }
   /** Four times a minute: what stands in the book around the price. The heatmap shows the average of the minute. */
@@ -293,26 +309,9 @@ export class ArenaHost {
     if (p.q === 0) delete A.pos[k];
     if (A.orders.some(o => o.exit) || A.adv?.some(x => x.exit && going(x))) this.trim(A, k); this.tidy(A);
   }
-  /** The option market maker takes the other side of every option trade. Up to 20 lots a minute he deals at the price shown; for
-   *  more he covers himself in futures first, and the price he gets there counts. He covers the rest right after the trade. */
-  private optionFill(A: Acct, inst: Extract<Inst, { K: number }>, side: Side, lots: number, why: string, limit?: number, oid?: number) {
-    const lot = this.s.conf.lot, q0 = this.quoteOf(inst); A.easy = (A.easy ?? []).filter(x => this.step - x[0] < SPC);
-    const free = Math.min(lots, Math.max(0, FREE_LOTS - A.easy.reduce((n, x) => n + x[1], 0))), rest = lots - free; let px = side > 0 ? q0.ask : q0.bid;
-    if (rest > 0) {
-      const n = Math.round(Math.abs(q0.delta) * lots), r = n > 0 ? this.E.market('om', (Math.sign(q0.delta) * side) as Side, n) : { f: 0, val: 0 };
-      if (r.f) { const q = this.quoteOf(inst, r.val / r.f), p2 = side > 0 ? Math.max(px, q.ask) : Math.min(px, q.bid); px = Math.max(0.05, Math.round((px * free + p2 * rest) / lots * 20) / 20); }
-    }
-    if (free) A.easy.push([this.step, free]); if (limit != null) px = side > 0 ? Math.min(px, limit) : Math.max(px, limit);
-    this.omTakes(inst, -side as Side, lots * lot, px); this.book(A, inst, side, lots * lot, px, why, false, oid); this.cover(); this.settle(); return px;
-  }
-  /** The option market maker keeps himself neutral: he trades the difference in the futures book. Returns the volatility he has sold. */
-  private cover(most = 200) {
-    let delta = this.E.lots('om'), vega = 0; const om = this.s.om;
-    for (const p of Object.values(om.pos)) if (p.inst.type !== 'FUT') { const q = this.P.option(p.inst); delta += p.q / this.s.conf.lot * (q.delta ?? 0); vega += p.q * (q.vega ?? 0); }
-    if (Math.abs(delta) >= 1) this.E.market('om', -Math.sign(delta) as Side, Math.min(most, Math.floor(Math.abs(delta)))); return vega;
-  }
-  private omTakes(inst: Inst, side: Side, qty: number, px: number) {
-    const om = this.s.om, k = keyOf(inst), p = om.pos[k] || (om.pos[k] = { inst, q: 0 }); p.q += side * qty; om.cash -= side * qty * px; if (!p.q) delete om.pos[k];
+  /** Takes option lots from the contract's book: the best price and the few behind it, up to the order's own price. Gives the lots and their average price. */
+  private optionFill(A: Acct, inst: Extract<Inst, { K: number }>, side: Side, lots: number, why: string, limit?: number, oid?: number, levels = OPTION_RANGE) {
+    const r = this.O.take(own(A.uid), inst, side, lots, levels, limit); if (r.f) this.book(A, inst, side, r.f * this.s.conf.lot, r.val / r.f, why, false, oid); return { f: r.f, px: r.f ? r.val / r.f : 0 };
   }
   /** Takes lots from the futures book, booked as one fill at their average price: up to the price `lim`, or (a forced close) within `band`. */
   private futuresFill(A: Acct, side: Side, lots: number, why: string, x: { lim?: number; band?: number; oid?: number; /** so many of the lots only make a position smaller */ out?: number }) {
@@ -337,11 +336,11 @@ export class ArenaHost {
     if (o.exit) { const h = A.pos[k]?.q ?? 0, most = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0; if (o.lots > most) { o.lots = most; o.qty = most * lot; } if (o.lots <= 0) { this.end(A, o); return; } }
     const q = this.quoteOf(o.inst), d = fut ? 1 : Math.max(0.02, Math.abs(q.delta)), way = (fut ? o.side : Math.sign(q.delta || 1) * o.side) as Side, R = this.s.conf.range ?? RANGE, best = way > 0 ? E.bestAsk() : E.bestBid(), far = fut && o.type === 'LMT' ? Math.round(o.px!) : (best ?? E.d.last) + way * (R - 1), lim = fut && o.worst != null ? (way > 0 ? Math.min(far, o.worst) : Math.max(far, o.worst)) : far, own1 = o.type === 'LMT' ? o.px : o.worst;
     if (!fut && own1 != null && (o.side > 0 ? q.ask > own1 : q.bid < own1)) return;
-    const h = A.pos[k]?.q ?? 0, out = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0, fast = this.takeLeft(A), there = E.lotsTo(way, lim), free = fut ? 0 : Math.max(0, FREE_LOTS - (A.easy ?? []).reduce((n, x) => n + (this.step - x[0] < SPC ? x[1] : 0), 0));
-    let n = Math.min(o.lots, fut ? there : free + Math.floor(there / d)); if (fast != null) n = Math.min(n, out + Math.floor(fast / d));
+    const h = A.pos[k]?.q ?? 0, out = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0, fast = this.takeLeft(A);
+    let n = Math.min(o.lots, o.inst.type === 'FUT' ? E.lotsTo(way, lim) : this.O.lotsTo(o.inst, o.side, OPTION_RANGE, own1)); if (fast != null) n = Math.min(n, out + Math.floor(fast / d));
     if (n >= 1 && !o.exit) { const at = fut ? E.estimate(o.side, n) ?? q.ltp : o.side > 0 ? q.ask : q.bid, bad = this.poor(A, o.inst, o.side, n * lot, at) ?? this.tooMany(A, o.inst, o.side, n); if (bad) { this.end(A, o, bad); return; } }
     if (n >= 1) {
-      const had = o.lots; let f = n, px: number; if (fut) { const r = this.futuresFill(A, o.side, n, why, { lim, oid: o.id, out }); f = r.f; px = r.px; } else { px = this.optionFill(A, o.inst as Extract<Inst, { K: number }>, o.side, n, why, own1, o.id); this.took(A, Math.max(0, n - out) * d); }
+      const had = o.lots; let f = n, px: number; if (fut) { const r = this.futuresFill(A, o.side, n, why, { lim, oid: o.id, out }); f = r.f; px = r.px; } else { const r = this.optionFill(A, o.inst as Extract<Inst, { K: number }>, o.side, n, why, own1, o.id); f = r.f; px = r.px; this.took(A, Math.max(0, f - out) * d); }
       if (f) { o.lots = Math.min(had - f, o.exit ? Math.abs(A.pos[k]?.q ?? 0) / lot : had); o.qty = o.lots * lot;      // booking an exit has already made it smaller with the position: counted once
         o.done = (o.done ?? 0) + f; o.val = (o.val ?? 0) + f * px; if (o.adv) this.rung(A, o.adv, f, px); A.ver++; if (!o.exit) this.exits(A, o, f); }
     }
@@ -472,7 +471,7 @@ export class ArenaHost {
     const s = this.s, E = this.E, hi = E.d.bh, lo = E.d.bl, moved = hi !== lo || s.look; E.d.bh = E.d.bl = E.d.last; if (!step && !moved) return; s.look = 0;
     for (const A of Object.values(s.accts)) {
       const keys = Object.keys(A.pos); if (A.wind && !keys.length) { this.unwound(A); continue; } if (!keys.length && !A.orders.length && !A.shut) continue;
-      for (const k of keys) { const p = A.pos[k]; if (p && p.inst.type !== 'FUT' && this.over(p.inst.exp, atClose)) { const i = p.inst, v = Math.max(0, i.type === 'CE' ? E.d.last - i.K : i.K - E.d.last), q = p.q; this.omTakes(i, Math.sign(q) as Side, Math.abs(q), v); this.book(A, i, -Math.sign(q) as Side, Math.abs(q), v, 'Expiry settlement (intrinsic value)'); } }
+      for (const k of keys) { const p = A.pos[k]; if (p && p.inst.type !== 'FUT' && this.over(p.inst.exp, atClose)) { const i = p.inst, v = Math.max(0, i.type === 'CE' ? E.d.last - i.K : i.K - E.d.last), q = p.q; this.book(A, i, -Math.sign(q) as Side, Math.abs(q), v, 'Expiry settlement (intrinsic value)'); } }
       if (A.orders.some(o => o.inst.type !== 'FUT' && this.over(o.inst.exp, atClose))) { A.orders = A.orders.filter(o => !(o.inst.type !== 'FUT' && this.over(o.inst.exp, atClose))); A.ver++; }
       if (atClose) continue;                                                              // after the last trade of the day: orders wait for the next morning
       const hit: Order[] = [];
@@ -486,11 +485,10 @@ export class ArenaHost {
       for (const o of hit) this.fire(A, o);
       if ((step && this.step % 5 === 0) || A.shut) this.risk(A);
     }
+    if (atClose) for (const e of this.O.held()) if (this.over(e, true)) this.O.expire(e, E.d.last);      // the other side of every option that was settled just now
     if (atClose || !step) return;
-    // the option market maker keeps himself neutral; the more volatility he has sold, the more he asks for it
-    const om = s.om, vega = this.cover(40);
-    if (Object.keys(om.pos).length || this.P.ivx) this.P.ivx = Math.round(Math.max(-0.04, Math.min(0.04, -vega / 4e6 * 0.04)) * 1e5) / 1e5;
-    this.settle(); for (const k of Object.keys(om.pos)) { const p = om.pos[k]; if (p.inst.type !== 'FUT' && this.over(p.inst.exp, false)) delete om.pos[k]; }
+    // what is left from the option market maker of versions before 0.42.0: the futures he covered himself with, and his shift of volatility
+    const om = E.lots('om'); if (om) { E.market('om', -Math.sign(om) as Side, Math.min(5, Math.abs(om))); this.settle(); } if (this.P.ivx) this.P.ivx = Math.abs(this.P.ivx) < 2e-4 ? 0 : Math.round(this.P.ivx * 0.98 * 1e5) / 1e5;
   }
   /** All positions of a role that was taken back are closed: the Retail account starts. */
   private unwound(A: Acct) { const cap = A.wind!.cap; A.orders = []; this.tidy(A); this.enter(A, 'retail', cap); this.tell(A, `All positions of your former role are closed. You are a Retail trader with ${inr(cap)} now.`, false); }
@@ -654,13 +652,13 @@ export class ArenaHost {
     const why = how === 'left' ? 'Left the competition' : 'Removed'; if (this.open) this.closeAll(A, why); else this.squareAtLast(A, why); if (Object.keys(A.pos).length) this.squareAtLast(A, why);
     const eq = A.cap + A.real - A.ch - A.base; A.gone += eq - A.cap; this.s.issued -= eq; A.out = how; A.shut = false; delete A.want; A.ver++; this.s.bv++;
   }
-  /** Closes at the last price without a trade in the book (after the close, or at the end of the competition): the other side is
-   *  the option market maker, or for futures whoever holds the opposite position (all futures settle at the same price). */
+  /** Closes at the last price without a trade in the book (after the close, or at the end of the competition): the other side are
+   *  the option market makers (all futures settle at the same price). */
   private squareAtLast(A: Acct, why: string) {
     A.orders = []; this.stopTools(A, why); this.tidy(A); const L = this.E.d.last;
     for (const k of Object.keys(A.pos)) { const p = A.pos[k]; if (!p) continue; const side = -Math.sign(p.q) as Side, qty = Math.abs(p.q);
       if (p.inst.type === 'FUT') { const n = side * qty / this.s.conf.lot, me = this.E.d.P[own(A.uid)], om = this.E.d.P.om; me[0] += n; me[1] -= n * L; om[0] -= n; om[1] += n * L; this.book(A, p.inst, side, qty, L, why); }
-      else { const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === 'CE' ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp; this.omTakes(p.inst, -side as Side, qty, v); this.book(A, p.inst, side, qty, v, why); } }
+      else { const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === 'CE' ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp; this.O.hand('om', p.inst, -side as Side, qty / this.s.conf.lot, v); this.book(A, p.inst, side, qty, v, why); } }
   }
 
   // ---------------------------------------------------------------- the Master
@@ -692,6 +690,10 @@ export class ArenaHost {
         if (m.days != null) { const d = int(m.days, 0, 250); if (d == null) return no('0 to 250 market days.'); if (d > 0 && d <= this.s.days.length) return no(`${this.s.days.length} days are already over.`); s.conf.days = d; }
         if (m.range != null) { const r = int(m.range, 1, 100); if (r == null) return no('The range of a market order: 1 to 100 points.'); s.conf.range = r; }
         if (m.rates !== undefined) { const r = m.rates === null ? NSE_RATES : readRates(m.rates); if (!r) return no('A charge is not a number in its range.'); const now0 = this.rates; if (!sameRates(r, now0)) { if (sameRates(r, NSE_RATES)) delete s.conf.rates; else s.conf.rates = r; this.say('comp', r.off ? 'The Master switched charges off. Trades from now on cost nothing beside their price.' : now0.off ? 'The Master switched charges on again.' : 'The Master changed the charges. They count for trades from now on.'); } }
+        if (m.vol !== undefined) {
+          const f = m.vol === null ? TURNOVER.fut : num(m.vol?.fut), o = m.vol === null ? TURNOVER.opt : num(m.vol?.opt); if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1000 || o > TURNOVER_MOST.opt) return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString('en-IN')} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString('en-IN')} crore.`);
+          if (f !== this.vol.fut || o !== this.vol.opt) { if (f === TURNOVER.fut && o === TURNOVER.opt) delete s.conf.vol; else s.conf.vol = { fut: Math.round(f), opt: Math.round(o) }; this.resize(); this.say('comp', `The Master set the size of the market: about ${inr(this.vol.fut)} crore a day in futures and ${inr(this.vol.opt)} crore in options.`); }
+        }
         if (typeof m.timer === 'boolean') { s.conf.breakMs = m.timer ? BREAK_MS : 0; if (!m.timer && s.clock.until != null && s.st === 'live') s.clock.until = Math.min(s.clock.until, now); }
         return { ok: true, msg: 'Saved.' };
       }
@@ -728,8 +730,7 @@ export class ArenaHost {
     if (fut && ((type === 'LMT' && Math.abs(px! / q.ltp - 1) > 0.1) || (type === 'SL' && Math.abs(trig! / q.ltp - 1) > 0.1))) return no('The price is more than 10% away from the market.');
     let ref = type === 'LMT' ? px! : type === 'SL' ? trig! : side > 0 ? q.ask : q.bid; const qty = lots * lot;
     if (type === 'MKT') {                                       // a large order gets a worse price than the first one shown: the money check uses that price
-      const n = fut ? lots : lots > FREE_LOTS ? Math.round(Math.abs(q.delta) * lots) : 0, at = n ? this.E.estimate((fut ? side : Math.sign(q.delta) * side) as Side, Math.min(n, 300)) : null;
-      if (at != null) { if (fut) ref = at; else { const y = this.quoteOf(inst, at); ref = side > 0 ? Math.max(ref, y.ask) : Math.min(ref, y.bid); } }
+      const at = inst.type === 'FUT' ? this.E.estimate(side, Math.min(lots, 300)) : this.O.estimate(inst, side, lots); if (at != null) ref = at;
     }
     const bad = this.poor(A, inst, side, qty, ref) ?? this.tooMany(A, inst, side, lots); if (bad) return no(bad);
     // resting futures orders can all be filled at once: together they must fit the margin and the limits too
@@ -943,13 +944,15 @@ export class ArenaHost {
   flows(open = true) {
     const lot = this.s.conf.lot, d = this.E.d, by: Record<Group, { n: number; v: number }> = { retail: { n: 0, v: 0 }, inst: { n: 0, v: 0 }, control: { n: 0, v: 0 } };
     for (const A of Object.values(this.s.accts)) { const g = by[ROLES[A.role].group]; g.n++; g.v += A.gone + (A.out ? 0 : this.equity(A) - A.cap); }
-    let om = this.s.om.cash + this.E.pnl('om') * lot; for (const p of Object.values(this.s.om.pos)) om += p.q * this.quoteOf(p.inst).ltp;
+    const W = this.O.worth(), opt = (b: Bot) => (DESKS as string[]).includes(b) ? W[b as Desk] : 0;
     const rows = open ? (Object.keys(by) as Group[]).filter(g => by[g].n).map(g => ({ k: g as string, name: `${GROUPS[g]} (players)`, v: r2(by[g].v) })) : [{ k: 'players', name: 'Players', v: r2(by.retail.v + by.inst.v + by.control.v) }];
-    for (const b of BOTS) rows.push({ k: b, name: BOT_NAMES[b], v: r2(b === 'om' ? om : (d.P[b][1] + d.P[b][0] * d.last) * lot) });
+    for (const b of BOTS) rows.push({ k: b, name: BOT_NAMES[b], v: r2((d.P[b][1] + d.P[b][0] * d.last) * lot + opt(b)) });
     rows.push({ k: 'ex', name: 'Exchange (charges)', v: r2(this.s.fees - this.s.cover) }); return rows;
   }
+  /** The money that is in the market, ₹: the bots' capital (as large as the market they keep going) and the players'. */
+  pot(open = true): [number, number | null] { const sum = (o: Record<string, number>) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol; return [Math.round(sum(BOT_CAPITAL) * v.fut / TURNOVER.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER.opt), open ? this.live().reduce((a, A) => a + A.cap, 0) : null]; }
   /** All the money there is minus what was put in: 0, always. (Checked by the tests after every step.) */
-  leak() { let v = this.s.fees - this.s.cover - this.s.issued; const lot = this.s.conf.lot; for (const A of Object.values(this.s.accts)) if (!A.out) v += this.equity(A); for (const b of BOTS) v += this.E.pnl(b) * lot; v += this.s.om.cash; for (const p of Object.values(this.s.om.pos)) v += p.q * this.quoteOf(p.inst).ltp; return v; }
+  leak() { let v = this.s.fees - this.s.cover - this.s.issued; const lot = this.s.conf.lot, W = this.O.worth(); for (const A of Object.values(this.s.accts)) if (!A.out) v += this.equity(A); for (const b of BOTS) v += this.E.pnl(b) * lot; for (const g of DESKS) v += W[g]; return v; }
 
   /** For everybody who is signed in: is there a competition, and what am I in it. */
   hello(w: Who) {
@@ -964,10 +967,13 @@ export class ArenaHost {
     for (const x of this.s.cur.slice(skip)) { out.last.push(x[0]); out.hi.push(x[1]); out.lo.push(x[2]); out.v.push(x[3]); }
     return { steps: out.last.length ? encodeSteps(before, out) : '', ok: true };
   }
+  /** Traded today: futures lots and ₹ crore, option lots and ₹ crore (premium); then what an average day should bring, ₹ crore. */
+  turnover(): number[] { const F = this.s.today?.fut ?? [0, 0], o = this.O.today; return [F[0], r2(F[1] * this.s.conf.lot / 1e7), o.lots, r2(o.crore), this.vol.fut, this.vol.opt]; }
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if (!w.admin && !A) return null;
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 8, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(5), players: this.live().length };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 9, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
+    if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * DAY_STEPS : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
     else if (cur.G < 0) {
@@ -982,9 +988,9 @@ export class ArenaHost {
       out.flow = { k: T.k, from, f: Array.from({ length: n - from }, (_, i) => F[from + i] ?? ''), h: Array.from({ length: n - from }, (_, i) => H[from + i] ?? ''), now: packFoot(this.E.d.fp), book: packHeat({ lo, q: this.E.bookAt(lo, 2 * HEAT_REACH + 1) }) };
     }
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
-    const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); }
+    const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, rates: this.rates, timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, rates: this.rates, vol: this.vol, timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
   private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }

@@ -11,7 +11,7 @@ const look = (c: ReturnType<typeof cup>, w: any, F: number | undefined = -1) => 
 
 describe('hidden roles', () => {
   for (const old of [false, true]) it(`nothing that another player receives gives a role away until the end${old ? ' (a screen from before 0.36.0)' : ''}`, () => {
-    const c = cup(old ? 32 : 31); c.join(1); big.forEach((r, i) => { c.join(i + 2, r); }); c.go(60); const F = old ? undefined : -1, seen: string[] = [], keep = () => { seen.push(JSON.stringify(look(c, who(1), F)), JSON.stringify(c.h.hello(who(1)))); };
+    const c = cup(old ? 32 : 31, { seed: 918_273_645 }); c.join(1); big.forEach((r, i) => { c.join(i + 2, r); }); c.go(60); const F = old ? undefined : -1, seen: string[] = [], keep = () => { seen.push(JSON.stringify(look(c, who(1), F)), JSON.stringify(c.h.hello(who(1)))); };
     const L = () => c.h.E.d.last, ok = (r: any) => expect(r.ok, r.msg).toBe(true);
     ok(c.ask(who(2), { a: 'adv', k: 'vwap', side: 1, lots: 60, mins: 10 })); ok(c.ask(who(2), { a: 'adv', k: 'lad', side: 1, lots: 40, p1: L() - 5, p2: L() - 30, n: 8 })); ok(c.ask(who(3), { a: 'adv', k: 'ice', side: 1, lots: 90, show: 15, px: L() - 2 })); ok(c.ask(who(4), { a: 'tool', t: 'quotes', gap: 2, size: 8, levels: 2, max: 60 })); keep();
     ok(c.ask(who(3), buy(FUT, 220))); c.beat(3); keep(); ok(c.ask(who(5), buy(FUT, 1))); ok(c.ask(who(5), { a: 'tool', t: 'vol', level: 'active' })); ok(c.ask(who(6), { a: 'tool', t: 'event', ev: 'news' })); ok(c.ask(who(7), { a: 'tool', t: 'lab', ctl: { fomo: 1.4 } })); keep(); ok(c.ask(who(1), buy(FUT, 1)));

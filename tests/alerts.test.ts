@@ -182,5 +182,6 @@ describe('the terminal opened before its drawings arrived (0.15.0)', () => {
   it('a stop filled inside one minute rings although the candle ended above it; a trade closed by hand rings nothing (0.30.0)', () => {
     const bars = [{ g: 10, h: 101, l: 99, c: 100 }, { g: 11, h: 101, l: 99, c: 100 }];
     for (const [by, want] of [['sl', ['11:sl']], ['tp', ['11:tp']], [undefined, []]] as const) { const eng = new AlertEngine(9); eng.check([patch({ linked: true })], bars, 1, 10, 100, DEFAULT_ALERTS); expect(eng.check([patch({ linked: true, closed: true, closedBy: by })], bars, 2, 11, 100, DEFAULT_ALERTS).map(e => `${e.g}:${e.kind}`)).toEqual(want); expect(eng.check([patch({ linked: true, closed: true, closedBy: by })], bars, 2, 11, 100, DEFAULT_ALERTS)).toEqual([]); }
+    { const eng = new AlertEngine(9), A = { ...DEFAULT_ALERTS }; eng.check([patch({ linked: true })], bars, 1, 10, 100, A); expect(eng.check([patch({ linked: true, closed: true, closedBy: 'sl' })], bars, 2, 11, 100, A)).toHaveLength(1); const p = patch({ linked: true, closed: true, closedBy: 'sl' }); expect(eng.check([{ ...p, geo: { ...p.geo, g1: p.geo.g1 - 3 } }], bars, 2, 11, 100, A)).toEqual([]); expect(eng.check([{ ...p, geo: { ...p.geo, g1: p.geo.g1 - 3, sl: p.geo.sl - 1 } }], bars, 2, 12, 100, A)).toEqual([]); }      // its shape changes after that: not a second time
   });
 });

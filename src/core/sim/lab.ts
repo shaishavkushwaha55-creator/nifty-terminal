@@ -1,11 +1,15 @@
 // Market Lab: the user's controls over the simulated market (Release 3).
 // Every change is stored with the engine step it happened at, so a saved market replays exactly.
 import type { Controls } from './engine';
+import { TURNOVER } from '../arena/rules';
 
-export type LabControls = Required<Pick<Controls, 'fomo' | 'mm' | 'hfAgg' | 'vol' | 'hfOn' | 'smart' | 'bp' | 'news' | 'events'>>;
+export type LabControls = Required<Pick<Controls, 'fomo' | 'mm' | 'hfAgg' | 'vol' | 'hfOn' | 'smart' | 'bp' | 'news' | 'events'>> & Pick<Controls, 'fut' | 'opt'>;
 
 /** Smart bots and real-like event frequencies, everything at normal strength. */
 export const SMART_DEFAULTS: LabControls = { smart: true, bp: 1, news: 1, events: 1, fomo: 1, mm: 1, hfAgg: 1, vol: 1, hfOn: true };
+
+/** The size of the real NIFTY market, ₹ crore a day (0.42.0): a private market gets it from the step on at which it is first opened with it. */
+export const REAL_SIZE = { fut: TURNOVER.fut, opt: TURNOVER.opt };
 
 export type WorldAction =
   | { step: number; kind: 'ctl'; data: Partial<LabControls> }

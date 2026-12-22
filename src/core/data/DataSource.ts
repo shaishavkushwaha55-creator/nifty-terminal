@@ -14,7 +14,7 @@ export interface Tick {
   market?: MarketState;    // 'closed' after 15:30 until the next session starts
 }
 export interface OptionRow { K: number; ce: OptionQuote; pe: OptionQuote }
-export interface OptionQuote { ltp: number; bid: number; ask: number; iv?: number; delta?: number; gamma?: number; theta?: number; vega?: number; /** time to expiry in years (0.19.0) */ T?: number }
+export interface OptionQuote { ltp: number; bid: number; ask: number; iv?: number; delta?: number; gamma?: number; theta?: number; vega?: number; /** time to expiry in years (0.19.0) */ T?: number; /** lots traded today (0.42.0) */ v?: number }
 export interface OptionChain { spot: number; atm: number; expiry: string; rows: OptionRow[] }
 export interface OrderRequest {
   instrument: { type: 'FUT' } | { type: 'CE' | 'PE'; strike: number; expiry: number };

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
-import { PUBLIC_EVENTS, SMART_DEFAULTS, type LabControls } from '../core/sim/lab';
+import { PUBLIC_EVENTS, REAL_SIZE, SMART_DEFAULTS, type LabControls } from '../core/sim/lab';
+import { SizeEditor, Turnover } from './Market';
 
 const KIND: Record<string, string> = {
   open: 'Open', news: 'News', bignews: 'Big news', flash: 'Flash move', cascade: 'Stop cascade', liq: 'Liquidity',
@@ -69,6 +70,9 @@ export function MarketLab({ src, xray, tickKey, locked }: Props) {
         </div>
       ))}
 
+      {ctl.fut != null && <><h3>Size of the market</h3>
+        <SizeEditor value={{ fut: ctl.fut, opt: ctl.opt ?? REAL_SIZE.opt }} live="A change counts from now on: what has happened stays." onSave={v => { flush(); src.setControls(v ?? { ...REAL_SIZE }); setCtl(src.controls()); setMsg('The size of the market is changed.'); }} /></>}
+
       <h3>Random events</h3>
       <div className="lab-freq">
         <label>News<select value={ctl.news} onChange={e => commit({ news: +e.target.value })}>{FREQ.map(f => <option key={f.v} value={f.v}>{f.label}</option>)}</select></label>
@@ -91,6 +95,7 @@ export function MarketLab({ src, xray, tickKey, locked }: Props) {
       {msg && <p className="note" role="status">{msg}</p>}
       </fieldset>
 
+      <Turnover src={src} />
       <h3>Market events</h3>
       {!xray && <p className="note">Hidden moves (stop hunts, icebergs, Big Player programs) appear here only when X-ray is on.</p>}
       <ol className="lab-events">

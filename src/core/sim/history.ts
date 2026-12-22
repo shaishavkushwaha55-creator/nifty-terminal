@@ -9,6 +9,8 @@
 //   - expiry days: more movement and volume in the last 90 minutes, more on monthly expiry
 // Every number below is a model choice, not measured NIFTY data. Synthetic data is always shown as SIM.
 
+/** Lots on an average day of the five years below, as they are made (measured over 40 seeds). */
+export const HISTORY_LOTS = 44_000;
 export type Regime = 'up' | 'down' | 'range' | 'volatile';
 export type DayType = 'trend' | 'range' | 'reversal' | 'news' | 'normal';
 export interface MinuteBar { d: number; m: number; o: number; h: number; l: number; c: number; v: number }
@@ -52,6 +54,8 @@ export interface GenInput {
   DAY: number; tod: (m: number) => number; todN: number;
   lp: number; vr: number;                          // log price at the previous close, GARCH variance
   isTD: (d: Date) => boolean;
+  /** Another market than NIFTY (0.40.0): minutes of a day's session, volatility against NIFTY's, no expiry days, and its volume through the day. */
+  len?: (d: number) => number; vol?: number; expiries?: boolean; busy?: (m: number, n: number) => number;
 }
 
 export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: DayInfo[]; lp: number; vr: number } {
@@ -80,8 +84,8 @@ export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: 
       regime = pick(w.map(([k, p]) => [k, p / tot] as [Regime, number])); left = ri(...REG[regime].days); anchor = lp;
     }
     left--;
-    const R = REG[regime], sd = Math.sqrt(vr) * R.vol, sm = sd / Math.sqrt(DAY);
-    const expiry = expiryOf(date, I.isTD);
+    const R = REG[regime], N = I.len ? I.len(d) : DAY, sd = Math.sqrt(vr) * R.vol * (I.vol ?? 1), sm = sd / Math.sqrt(DAY);
+    const expiry = I.expiries === false ? null : expiryOf(date, I.isTD);
     let type = pick(TYPES[regime]);
     const regDir = regime === 'up' ? 1 : regime === 'down' ? -1 : 0;
     const dir = type === 'trend' && regDir !== 0 && rnd() < 0.85 ? regDir : sgn();
@@ -106,10 +110,10 @@ export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: 
     // sudden move
     const shockP = type === 'news' ? 1 : regime === 'volatile' ? 0.12 : 0.04;
     let shockAt = -1, shockLen = 0, shockSize = 0;
-    if (rnd() < shockP) { shockAt = ri(15, DAY - 30); shockLen = ri(3, 8); shockSize = sgn() * (0.5 + 0.9 * rnd()) * sd; if (type !== 'news' && type !== 'reversal') type = 'news'; }
+    if (rnd() < shockP) { shockAt = ri(15, N - 30); shockLen = ri(3, 8); shockSize = sgn() * (0.5 + 0.9 * rnd()) * sd; if (type !== 'news' && type !== 'reversal') type = 'news'; }
 
     let x = open;
-    for (let m = 0; m < DAY; m++) {
+    for (let m = 0; m < N; m++) {
       const f = tod(m) / todN;
       const late = expiry && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.45) : 1;
       let drift = base;
@@ -129,14 +133,15 @@ export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: 
       const o = x, c = x + r;
       const h = Math.max(o, c) + Math.abs(randn()) * s * 0.55, l = Math.min(o, c) - Math.abs(randn()) * s * 0.55;
       const lateV = expiry && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.4) : 1;
-      rawMin[k++] = { d, m, o, h, l, c, v: Math.max(1, Math.round(90 * tod(m) * dayVF * (0.7 + 0.6 * rnd()) * (1 + Math.abs(z) * 0.4) * vm * lateV)) };
+      rawMin[k++] = { d, m, o, h, l, c, v: Math.max(1, Math.round((I.busy ? 1000 * I.busy(m, N) : 90 * tod(m)) * dayVF * (0.7 + 0.6 * rnd()) * (1 + Math.abs(z) * 0.4) * vm * lateV)) };
       x = c;
     }
     info.push({ d, regime, type, gap, expiry });
     // GARCH on the surprise part of the day only (planned trend legs and the regime's volatility multiplier
     // taken out), kept between 0.45 % and 1.6 % daily, so volatility clusters but cannot run away
-    const surprise = (x - lp - legA - legB - shockSize - base * DAY) / R.vol;
+    const surprise = (x - lp - legA - legB - shockSize - base * DAY) / R.vol / (I.vol ?? 1);
     vr = Math.min(0.016 ** 2, Math.max(0.0045 ** 2, 0.0000028 + 0.09 * surprise * surprise + 0.86 * vr)); lp = x;
   }
+  rawMin.length = k;      // days that close early have fewer minutes
   return { rawMin, info, lp, vr };
 }

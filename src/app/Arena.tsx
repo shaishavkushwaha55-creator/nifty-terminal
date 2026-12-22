@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
 import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row, Tools } from '../core/arena/host';
-import { EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
+import { BOT_NAMES, EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
 import type { Gateway } from '../core/storage/Gateway';
 import type { SimSource } from '../core/data/SimSource';
 import { HOME_ZONE, shownStamp } from '../core/time';
@@ -107,7 +107,7 @@ export function RolePick({ value, onChange, roles = ROLE_LIST }: { value: Role; 
       <label key={r} className={value === r ? 'on' : ''}><input type="radio" name="role" checked={value === r} onChange={() => onChange(r)} /><span><b>{ROLES[r].name}</b> <span className="muted mono">{inrWords(ROLES[r].capital)}</span><small className="muted">{ROLES[r].what}</small></span></label>))}</div>);
 }
 
-interface Rec { id: string; name: string; start: string; price0: number; /** NIFTY at the end */ last?: number; created: number; ended: number; days: { date: string; open: number; close: number }[]; results: Row[]; flows: { k: string; name: string; v: number }[]; accounts: { uid: string; name: string; id: string; role: Role; cap: number; charges: number; closed: Closed[] }[] }
+interface Rec { id: string; name: string; start: string; price0: number; /** NIFTY at the end */ last?: number; created: number; ended: number; days: { date: string; open: number; close: number }[]; results: Row[]; flows: { k: string; name: string; v: number }[]; pot?: [number, number | null]; accounts: { uid: string; name: string; id: string; role: Role; cap: number; charges: number; closed: Closed[] }[] }
 function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClose: () => void }) {
   const dlg = useDialog(onClose), [who, setWho] = useState(rec.accounts[0]?.uid ?? ''), A = rec.accounts.find(a => a.uid === who);
   return (
@@ -116,7 +116,7 @@ function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClos
         <div className="dialog-head"><button className="btn small" onClick={onBack}>‹ Back</button><h2>{rec.name}</h2><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
         <div className="comp-body">
           <p className="muted">{span(rec.created, rec.ended)} · {rec.days.length || 'less than 1'} market day{rec.days.length > 1 ? 's' : ''} · NIFTY from {inr(rec.price0).slice(1)}{rec.last ? ` to ${inr(rec.last).slice(1)}` : ''}</p>
-          <Ranking rows={rec.results} /><h3>Where the money went</h3><Flows flows={rec.flows} />
+          <Ranking rows={rec.results} /><h3>Where the money went</h3><Flows flows={rec.flows} pot={rec.pot} />
           {rec.accounts.length > 0 && <><div className="row-gap tight"><h3>Trades</h3>{rec.accounts.length > 1 && <select aria-label="Player" value={who} onChange={e => setWho(e.target.value)}>{rec.accounts.map(a => <option key={a.uid} value={a.uid}>{a.name} ({a.id})</option>)}</select>}</div>
             {!A?.closed.length ? <p className="note">No closed trades.</p> : <div className="table-box"><table className="mc-table"><thead><tr><th scope="col">Closed</th><th scope="col">Contract</th><th scope="col">Lots</th><th scope="col">Entry → exit</th><th scope="col">After charges</th></tr></thead><tbody>{A.closed.slice(0, 200).map(c => <tr key={c.id}><td className="mono">{shownStamp(c.closedAt, HOME_ZONE, Date.parse(rec.days[rec.days.length - 1]?.date ?? '') || null)}</td><th scope="row">{c.name.replace('NIFTY ', '')}</th><td className="mono">{c.dir > 0 ? '' : '−'}{c.lots}</td><td className="mono">{f2(c.entry)} → {f2(c.exit)}</td><td className={'mono ' + cls(c.gross - c.charges)}>{inr(c.gross - c.charges)}</td></tr>)}</tbody></table></div>}</>}
         </div>
@@ -135,9 +135,10 @@ export function Ranking({ rows, me }: { rows: Row[]; me?: string }) {
     <div key={g} className="cup-group"><h3>{GROUPS[g]}</h3>
       <ol className="cup-rank">{rows.filter(r => r.group === g).map(r => line(r, r.rank, g !== 'retail'))}</ol></div>))}</>);
 }
-export function Flows({ flows }: { flows: { k: string; name: string; v: number }[] }) {
-  const max = Math.max(1, ...flows.map(f => Math.abs(f.v)));
-  return (<ul className="flows">{flows.map(f => <li key={f.k}><span>{f.name}</span><span className="fl-bar" aria-hidden="true"><i className={f.v >= 0 ? 'p' : 'l'} style={{ width: `${Math.abs(f.v) / max * 50}%` }} /></span><b className={'mono ' + cls(Math.round(f.v))}>{f.v > 0 ? '+' : ''}{inrWords(f.v)}</b></li>)}<li className="fl-sum"><span>Together</span><span /><b className="mono">{inr(Math.abs(flows.reduce((a, f) => a + f.v, 0)))}</b></li></ul>);
+/** Players and the exchange first, then the bots, each with bars of their own scale: the bots trade the whole market, in crores. */
+export function Flows({ flows, pot }: { flows: { k: string; name: string; v: number }[]; pot?: [number, number | null] }) {
+  const bots = flows.filter(f => f.k in BOT_NAMES), rest = flows.filter(f => !(f.k in BOT_NAMES)), list = (title: string, L: typeof flows, money?: number | null) => { const max = Math.max(1, ...L.map(f => Math.abs(f.v))); return (<><li className="fl-head"><span>{title}</span>{money ? <small className="muted" title="What they trade with">capital {inrWords(money)}</small> : <span />}</li>{L.map(f => <li key={f.k}><span>{f.name}</span><span className="fl-bar" aria-hidden="true"><i className={f.v >= 0 ? 'p' : 'l'} style={{ width: `${Math.abs(f.v) / max * 50}%` }} /></span><b className={'mono ' + cls(Math.round(f.v))}>{f.v > 0 ? '+' : ''}{inrWords(f.v)}</b></li>)}</>); };
+  return (<ul className="flows">{list('Players and exchange', rest, pot?.[1])}{list('Bots', bots, pot?.[0])}<li className="fl-sum"><span>Together</span><span /><b className="mono">{inr(Math.abs(flows.reduce((a, f) => a + f.v, 0)))}</b></li></ul>);
 }
 const NEWS: Record<string, string> = { comp: 'Competition', player: 'Players', open: 'Open', close: 'Close', news: 'News', bignews: 'Big news', flash: 'Sudden move', cascade: 'Stop cascade', liq: 'Liquidity', ctl: 'Announcement', margin: 'Margin call' };
 export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) {
@@ -158,7 +159,7 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
     <section className="card" aria-label="News"><div className="head"><h2>News</h2></div>
       {!news.length ? <p className="note">Nothing yet.</p> : <ol className="lab-events">{news.slice(0, all ? 100 : 8).map(f => <li key={f.n}><span className="mono muted">{f.step ? stepTime(feed.src, f.step, k) : ''}</span> <b>{NEWS[f.k] ?? f.k}</b><div>{f.text}</div></li>)}</ol>}
       {news.length > 8 && <button className="link-btn" onClick={() => setAll(x => !x)}>{all ? 'Show fewer' : `Show all ${news.length}`}</button>}</section>
-    <section className="card" aria-label="Where the money went"><div className="head"><h2>Where the money went</h2></div><Flows flows={feed.flows} /><p className="note">Since the start. Nothing is created or lost: what one side wins, others have paid. Bots pay no charges.</p></section>
+    <section className="card" aria-label="Where the money went"><div className="head"><h2>Where the money went</h2></div><Flows flows={feed.flows} pot={v.pot} /><p className="note">Since the start. Nothing is created or lost: what one side wins, others have paid. Bots pay no charges.</p></section>
     <p className="note">One simulated market for everybody, run by the server. It is not real NIFTY data, and results here do not prove an edge in the real market.</p>
   </>);
 }

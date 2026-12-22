@@ -89,6 +89,11 @@ describe('SimSource (DataSource plug)', () => {
     expect(s.mk.now().d).toBe(d0 + 1);
     expect(s.tick().time).toBe('09:15');
   });
+  it('a slow device: the highest speed gets slower, the screen stays free; a tab in the background still catches up', () => {
+    let now = 0; const s = new SimSource(7, () => now); (s as any).speed = 18_000; (s as any).last = 0; const real = s.mk.liveSteps; let slow = 0.4; (s.mk as any).liveSteps = (n: number) => { const t = performance.now(); real(n); while (performance.now() - t < n * slow); };
+    const did: number[] = []; for (let i = 0; i < 12; i++) { const a = s.steps; now += 100; s.pump(); did.push(s.steps - a); } expect(did[0]).toBe(600); expect(did.at(-1)!).toBeLessThan(220); expect(did.at(-1)!).toBeGreaterThan(60);      // 60 of every 100 ms: about 150 steps of 0.4 ms
+    slow = 0; s.setSpeed(60); const a = s.steps; now += 60_000; s.pump(); expect(s.steps - a).toBe(1200);
+  });
   it('timer off: the next session opens in the same moment and the market goes on; switched off during a countdown it opens at once', () => {
     let now = 0; const s = new SimSource(13, () => now), day = 20 * 375, seen: string[] = []; s.advanceTo(Math.ceil(s.steps / day) * day - 40); s.breakMs = 0; s.play(18000); clearInterval((s as any).timer); (s as any).last = 0;
     const d0 = s.mk.now().d; now = 100; s.pump(); expect(s.atClose).toBe(false); expect(s.mk.now().d).toBe(d0 + 1); expect(s.steps % day).toBe(600 - 40); expect(s.playing).toBe(true);      // 100 ms at 18,000x are 600 steps: 40 to the close, the rest in the next session

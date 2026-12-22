@@ -144,7 +144,7 @@ export class Keeper {
   private archive(h: ArenaHost, now: number) {
     const s = h.s, id = s.conf.id, rows = s.results ?? [], win = rows.filter(r => r.rank === 1 && r.n > 0).map(r => ({ group: r.group, name: r.name, ret: r.ret }));
     const accounts = Object.values(s.accts).map(A => ({ uid: A.uid, name: A.name, id: A.lid, role: A.role, cap: A.cap, gone: A.gone, base: A.base, real: A.real, charges: A.ch, trades: A.n, joined: A.joined, out: A.out ?? null, closed: A.closed }));
-    this.d.rowPut(`arena/${id}/end`, JSON.stringify({ id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map(d => ({ date: d.date, open: d.open, close: d.close })), results: rows, flows: h.flows(), accounts, feed: s.feed }));
+    this.d.rowPut(`arena/${id}/end`, JSON.stringify({ id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map(d => ({ date: d.date, open: d.open, close: d.close })), results: rows, flows: h.flows(), pot: h.pot(), accounts, feed: s.feed }));
     const list = readJson<(Omit<PastItem, 'me'> & { uids: string[] })[]>(this.d.rowGet(INDEX)) ?? [];
     this.d.rowPut(INDEX, JSON.stringify([{ id, name: s.conf.name, created: s.conf.created, ended: now, days: Math.ceil(h.step / 7500), players: rows.length, winners: win, uids: rows.map(r => r.uid) }, ...list.filter(x => x.id !== id)].slice(0, 200)));
   }

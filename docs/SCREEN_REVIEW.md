@@ -95,6 +95,12 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Order ticket: charges ka andaza (0.41.0) | Naya ✓ | Order se pehle: is order ka kharcha, aur exit ke saath poora. Dabane par har charge alag. |
 | Closed trades, Journal, Order history: charges (0.41.0) | Naya ✓ | Har trade par charges, dabane par brokerage, STT, exchange, SEBI, stamp, GST. |
 | Master Control → Competition → Charges (0.41.0) | Naya ✓ | Har rate badal sakte ho, ya charges band. Server update ke baad dikhega. |
+| Trade tab: Order book (0.42.0) | Naya ✓ | Ticket ke neeche 20 bhaav har taraf, futures aur option dono ka. Aapka market order kin bhaav se bharega, woh highlight; average bhi likha. "Show 5" se chhota. |
+| Order ticket ke andar 5 line ki depth (0.42.0) | Remove ✓ | Uski jagah poora Order book card. |
+| Neeche ki patti: "Traded today" (0.42.0) | Naya ✓ | Aaj kitne crore ka kaam hua. Lots ke saath: Status (SIM) ya Ranking (Multiplayer). |
+| Option Chain: "Vol" button (0.42.0) | Naya ✓ | Har strike mein aaj kitne lots bane. |
+| Lab tab aur Master Control: Size of the market (0.42.0) | Naya ✓ | Futures aur options ke roz ke crore khud badlo. Multiplayer mein server update ke baad. |
+| Ranking: Where the money went (0.42.0) | Improve ✓ | Players aur bots alag list, alag scale. Pehle bots ke crore ke saamne players ki line dikhti hi nahi thi. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |
 | Exit: poora, hissa, sab (0.36.0) | Naya ✓ | Ek click = poora exit. Teer se hissa. "Exit all" ek sawaal ke baad. |

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const FILE = process.env.ENGINE ?? new URL('../src/core/arena/engine.ts', import.meta.url).pathname, DAYS = Number(process.env.DAYS ?? 4), OUT = process.env.OUT ?? '/tmp/liquidity.txt';
-const CR = 1e7, CAPS = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR };
+const CR = 1e7, CAPS = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR, hg: 50 * CR };
 it('liquidity', async () => {
   const M: any = await import(/* @vite-ignore */ pathToFileURL(FILE).href), DS = M.DAY_STEPS as number, BEATS = (M.BEATS as number) ?? 1, sec = 3 / (M.BEATS ?? 15);
   const med = (a: number[], q = 0.5) => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.min(b.length - 1, Math.floor(b.length * q))] : NaN; }, avg = (a: number[]) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length), r = (x: number, n = 2) => Math.round(x * 10 ** n) / 10 ** n;

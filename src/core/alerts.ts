@@ -134,7 +134,8 @@ export class AlertEngine {
           const touchedNow = !!cur && cur.l <= L && cur.h >= L;
           return { armed: !touchedNow && Math.abs(px - L) > H, lastTouch: touchedNow ? at : -1 };
         };
-        s = { sig, started: ref.started, decided: ref.decided, gEntry: ref.gEntry, nearDone: ref.favPct * 100 >= prefs.nearTpPct, timeDone: at >= geo.g1,
+        const rung = p.closed ? s?.decided ?? null : null;      // the patch of a closed trade takes its last shape a moment after the order that closed it rang: that is no second hit (0.42.0)
+        s = { sig, started: ref.started, decided: ref.decided ?? rung, gEntry: ref.gEntry, nearDone: ref.favPct * 100 >= prefs.nearTpPct, timeDone: at >= geo.g1,
           lv: { en: lvState(lv.en), gann: lvState(lv.gann), half: lvState(lv.half) }, prevClose: px, nextG: at };
         if (ref.gEntry != null && !p.linked) s.lv.en = { armed: false, lastTouch: Math.max(s.lv.en.lastTouch, ref.gEntry) };
         this.st.set(p.id, s);

@@ -1,6 +1,7 @@
 // The rules of a competition (0.30.0): roles with their capital and limits, margins, and how the market treats large orders.
 // One place for every number, used by the server that runs the market and by the screens that explain it.
 import type { Bot } from './engine';
+import type { Desk } from './optionMarket';
 
 export type Role = 'retail' | 'big' | 'hedge' | 'maker' | 'vol' | 'event' | 'lab';
 /** adv: the panel of advanced orders, for everybody who has a role (0.37.0; before: 'program' and 'iceberg' for two of them). */
@@ -33,21 +34,26 @@ export const ROLE_LIST = Object.keys(ROLES) as Role[];
 export const GROUPS: Record<Group, string> = { retail: 'Retail', inst: 'Institutions', control: 'Market controls' };
 
 /** Capital of the market's own traders, ₹. Nothing is added later: what one of them wins, somebody else has lost. */
-export const BOT_CAPITAL: Record<Bot, number> = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR };
-export const BOT_NAMES: Record<Bot, string> = { mm: 'Market makers', hf: 'Hedge fund', bp: 'Big institution', rt: 'Retail crowd', nz: 'Background traders', om: 'Option market maker' };
+export const BOT_CAPITAL: Record<Bot, number> = { mm: 50 * CR, hf: 50 * CR, bp: 100 * CR, hg: 75 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR };
+/** What the groups that trade the options have for it, ₹ (0.42.0): more than their positions and margins ever needed in the longest test runs. Both grow with the
+ *  size the Master gives the market. */
+export const DESK_CAPITAL: Record<Desk, number> = { om: 8_000 * CR, bp: 25_000 * CR, hg: 7_000 * CR, nz: 3_000 * CR, rt: 7_000 * CR };
+export const BOT_NAMES: Record<Bot, string> = { mm: 'Market makers', hf: 'Hedge fund', bp: 'Big institution', hg: 'Hedgers and investors', rt: 'Retail crowd', nz: 'Intraday traders', om: 'Option market makers' };
 
 /** Margin for futures and sold options: after NIFTY moves 10% either way, 2% of the position's value must still be left.
  *  One futures lot at 24,000 needs 12% of its value, ₹1.87 lakh. A hedge lowers it by itself. */
 export const SCAN = [-0.1, -0.066, -0.033, 0, 0.033, 0.066, 0.1], EXPOSURE = 0.02;
 /** Below half of the margin the exchange closes the account's positions. */
 export const CLOSE_OUT = 0.5;
-/** Option lots a minute that a player gets at the price shown. For more, the option market maker first covers itself in
- *  futures and passes on the price it got there. */
-export const FREE_LOTS = 20;
+/** What trades on an average day, ₹ crore: futures by their value, options by their premium (0.42.0). The whole NIFTY market trades 30,000 to 50,000 a day.
+ *  The Master and the private simulator can set other numbers up to these. */
+export const TURNOVER = { fut: 6_500, opt: 33_500 }, TURNOVER_MOST = { fut: 20_000, opt: 150_000 };
 export const MAX_ORDER_LOTS = 1000;
 /** A market order takes the best price on the other side and the ones behind it, this many points in all; 0.2 seconds later, when the market
  *  makers are back, it goes on. The Master may set another range for the competition. */
-export const RANGE = 3;
+export const RANGE = 5;
+/** The same for options, in steps of ₹0.05. */
+export const OPTION_RANGE = 5;
 /** Between two market days: closed for a minute with a countdown, or (timer off) the next day opens at once. */
 export const BREAK_MS = 60_000;
 /** Retail: most option lots held at once. */

@@ -57,7 +57,7 @@ describe('the market of a competition', () => {
     const E = new ArenaEngine(opts(9)); for (let i = 0; i < 200; i++) E.step(); E.fills = [];
     const ask = E.bestAsk()!; E.limit('@a', -1, ask - 0, 5, { ref: 7 }); const own = E.ordersOf('@a'); expect(own.length).toBe(1);
     E.market('@a', 1, 400); expect(E.fills.some(f => !f.taker && f.f > 0)).toBe(false); expect(E.fills.some(f => !f.taker && f.f === 0 && f.ref === 7)).toBe(true);      // it was cancelled instead
-    const [q, c] = ledger(E); expect(q).toBe(0); expect(Math.abs(c)).toBeLessThan(1e-6); expect(BOTS.length).toBe(6);
+    const [q, c] = ledger(E); expect(q).toBe(0); expect(Math.abs(c)).toBeLessThan(1e-6); expect(BOTS.length).toBe(7);
   });
 
   it('commands of the Market Lab: a hunt and a program start, news changes what NIFTY is worth', () => {

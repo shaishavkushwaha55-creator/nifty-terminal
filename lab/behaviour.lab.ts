@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const FILE = process.env.ENGINE ?? new URL('../src/core/arena/engine.ts', import.meta.url).pathname, OUT = process.env.OUT ?? '/tmp/behaviour.txt';
-const CR = 1e7, CAPS = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR };
+const CR = 1e7, CAPS = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR, hg: 50 * CR };
 it('behaviour', async () => {
   const M: any = await import(/* @vite-ignore */ pathToFileURL(FILE).href), DS = M.DAY_STEPS as number, r = (x: number, n = 2) => Math.round(x * 10 ** n) / 10 ** n, avg = (a: number[]) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length), med = (a: number[], q = 0.5) => a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * q))];
   const make = (seed: number) => new M.ArenaEngine({ seed, price: 24000, caps: CAPS, lot: 65 });

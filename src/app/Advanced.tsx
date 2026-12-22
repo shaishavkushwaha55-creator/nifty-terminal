@@ -5,7 +5,7 @@ import { fillFees, sumFees } from '../core/calc/charges';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as Pointer, type ReactNode } from 'react';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { MOST, advName, live, rungs, type Adv, type AdvKind } from '../core/arena/advanced';
-import { SPC } from '../core/arena/engine';
+import { BASE_LOTS, SPC } from '../core/arena/engine';
 import { forecast } from '../core/arena/estimate';
 import type { Order } from '../core/arena/host';
 import { marginOf } from '../core/arena/margin';
@@ -112,7 +112,7 @@ function OrderForm({ d, off, pick, autoPatch }: { autoPatch: AutoPatch; d: Desk;
   useEffect(() => { if (!pick) return; if (kind === 'lad') { if (!p1 || p2) { setP1(String(pick.px)); setP2(''); } else setP2(String(pick.px)); } else if (kind === 'MKT' || kind === 'twap' || kind === 'vwap') setWorst(String(pick.px)); else setPx(String(pick.px)); }, [pick]);      // eslint-disable-line react-hooks/exhaustive-deps
   const best = side > 0 ? bid : ask, q = num(lots), first = p1 ? num(p1) : best - side, end = p2 ? num(p2) : first - side * 19, price = px ? num(px) : kind === 'SL' ? (side > 0 ? ask + 10 : bid - 10) : kind === 'ice' ? best - side * 2 : best, orders = num(n), time = num(mins), far = worst ? num(worst) : null;
   const canClose = held !== 0 && Math.sign(held) === -side && kind !== 'LMT' && kind !== 'SL', only = close && canClose, over = kind === 'twap' || kind === 'vwap', steps = kind === 'lad' ? rungs(first, end, orders, q) : null;
-  const F = forecast({ kind, side, lots: q, mid, book: feed.eng.book, burst: only ? null : R.burst, pace: R.pace, px: price, p1: first, p2: end, n: orders, mins: time }), more = only ? 0 : Math.max(0, Math.abs(held + side * q) - Math.abs(held)), margin = more * marginOf(null, mid) * feed.mp.lot, free = feed.bal?.free ?? 0;
+  const F = forecast({ kind, side, lots: q, mid, book: feed.eng.book, size: feed.view.tv ? feed.view.tv[4] * 1e7 / (mid * feed.mp.lot) / BASE_LOTS : null, burst: only ? null : R.burst, pace: R.pace, px: price, p1: first, p2: end, n: orders, mins: time }), more = only ? 0 : Math.max(0, Math.abs(held + side * q) - Math.abs(held)), margin = more * marginOf(null, mid) * feed.mp.lot, free = feed.bal?.free ?? 0;
   const body = kind === 'MKT' && only ? { a: 'exit', key: 'FUT', lots: q } : kind === 'MKT' || kind === 'LMT' || kind === 'SL' ? { a: 'order', o: { inst: FUT, side, lots: q, type: kind, ...(kind === 'LMT' ? { px: price } : kind === 'SL' ? { trig: price } : far ? { worst: far } : {}) } }
     : { a: 'adv', k: kind, side, lots: q, ...(only ? { exit: true } : {}), ...(kind === 'ice' ? { px: price, show: num(show), vary } : kind === 'lad' ? { p1: first, p2: end, n: orders } : { mins: time, ...(far ? { worst: far } : {}) }) };
   const what = kind === 'MKT' ? 'at market' : kind === 'LMT' ? `at ${n0(price)}` : kind === 'SL' ? `when NIFTY reaches ${n0(price)}` : kind === 'ice' ? `at ${n0(price)}, showing ${show || 0}` : kind === 'lad' ? `in ${orders} orders, ${n0(first)} to ${n0(end)}` : `over ${time} minutes`, bad = !(q >= 1) || (kind === 'ice' && !(num(show) >= 1)) || (kind === 'lad' && !steps) || (over && !(time >= 2)), about = KINDS.find(k => k[0] === kind)!;

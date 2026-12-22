@@ -24,7 +24,8 @@ import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
-import { SMART_DEFAULTS } from '../core/sim/lab';
+import { REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
+import { TurnoverLine } from './Market';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar } from './TopBar';
@@ -149,7 +150,7 @@ async function boot(remote: RemoteStore | null, driveError: string | null, local
   src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
   const { data: at } = await loadDoc(store, SIM_LIVE, PATHS.live);    // the market is saved whole every few seconds, where it is much more often: on from there (0.33.0)
   if (at.k === worldKey(w.data.seed, w.data.createdAt) && at.a === src.actions.length) src.catchUp(at.steps);
-  if (!src.actions.length) src.setControls({ ...SMART_DEFAULTS });   // a new market starts with smart bots
+  if (!src.actions.length) src.setControls({ ...SMART_DEFAULTS, ...REAL_SIZE });   // a new market starts with smart bots, in the size of the real one
   let notice: string | null = null;
   if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
   if (s.status === 'newer' || w.status === 'newer') notice = 'Some saved data was created by a newer version of the terminal. It is shown read-only and will not be overwritten.';
@@ -383,6 +384,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => {
     src.breakMs = breakMsOf(settings);
     if (!holding || multi) return;                              // another device runs this market (or the gatekeeper does)
+    if (src.controls().fut == null) { src.setControls({ ...REAL_SIZE }); setToast({ text: 'New in this market: as much trades as in the real one, about ₹40,000 crore a day. The size is in the Lab tab.' }); }      // a market from before 0.42.0: from this step on
     src.play(1); setSpeedState(1); setPlaying(true);
     return () => src.pause();
   }, [src, holding]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -645,7 +647,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const newWorld = async (seed: number) => {
     if (multi || rp.src) return;                                 // this market is not the device's own (0.30.0)
     src.pause(); setPlaying(false);
-    const s2 = new SimSource(seed); s2.setCapital(settings.paper.capital); s2.setControls({ ...SMART_DEFAULTS });
+    const s2 = new SimSource(seed); s2.setCapital(settings.paper.capital); s2.setControls({ ...SMART_DEFAULTS, ...REAL_SIZE });
     const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null };
     await saveDoc(store, SIM_WORLD, PATHS.world, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setToast({ text: `New simulated market started (seed ${seed}).` });
@@ -838,6 +840,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
         <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : arena ? `Competition clock · ${arena.view.speed}x` : 'Real time (IST)') : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
+        {!rp.src && <TurnoverLine src={src} />}
         <span className="muted">{multi ? 'Shared simulated market. Not real NIFTY data.' : 'Simulated market. Not real NIFTY data.'}</span>
         <span className="spacer" />
         <span className="muted">{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>

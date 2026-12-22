@@ -32,7 +32,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 7;
+var GATE_VERSION = 8;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 03f6e716fa4bd7a0 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build f4e79cca02e38f53 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -1109,8 +1109,47 @@ var MAARG_MP = (function (exports) {
             q
         };
     }
+    const DEEP_LOTS = 67500;
+    const USUAL = .617;
+    const DEEP$1 = [
+        32,
+        41,
+        49,
+        53,
+        57,
+        58,
+        58,
+        58,
+        57,
+        55,
+        53,
+        50,
+        47,
+        44,
+        41,
+        37,
+        34,
+        31,
+        29,
+        28,
+        26,
+        24,
+        23,
+        21
+    ];
+    const NIFTY_DAY = {
+        DAY: 375,
+        open: 555,
+        len: () => 375,
+        busy: null,
+        unit: 1,
+        word: "lots"
+    };
     function makeSim(seed, opts) {
+        var _a;
         opts = opts || {};
+        const X = (_a = opts.market) !== null && _a !== void 0 ? _a : NIFTY_DAY, U = X.unit;
+        let shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;
         let rs = seed >>> 0 || 1;
         const rnd = () => {
             rs |= 0;
@@ -1153,7 +1192,7 @@ var MAARG_MP = (function (exports) {
         const start = opts.start || 24e3;
         const S = {
             SPC: 20,
-            dayLen: 375,
+            dayLen: X.DAY,
             step: 0,
             last: start,
             prevClose: start,
@@ -1204,14 +1243,16 @@ var MAARG_MP = (function (exports) {
             c: 0
         });
         const pnl = (o) => S.P[o].c + S.P[o].q * S.last;
-        const clock = (t) => {
-            const m = 555 + t % 375;
+        const hm = (m) => {
+            m += X.open;
             return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
-        };
+        }, clock = (t) => { var _a, _b; return hm((_b = (_a = S.candles[t]) === null || _a === void 0 ? void 0 : _a.m) !== null && _b !== void 0 ? _b : t % X.DAY); };
+        const Z = (q) => B === 1 ? q : Math.max(1, Math.round(q * B)), amount = (q) => U === 1 ? `${q} lots` : `${Math.round(q * U).toLocaleString("en-IN")} ${X.word}`;
         const log = (k, msg) => {
             const t = S.cur ? S.cur.t : 0;
             S.log.unshift({
                 t,
+                g: S.cur ? S.cur.day * X.DAY + S.cur.m : 0,
                 time: clock(t),
                 k,
                 msg
@@ -1280,22 +1321,23 @@ var MAARG_MP = (function (exports) {
                 S.hiStep = px;
             if (px < S.loStep)
                 S.loStep = px;
+            const n = f * U;
             c.h = Math.max(c.h, px);
             c.l = Math.min(c.l, px);
             c.c = px;
-            c.v += f;
+            c.v += n;
             const b = c.fp[px] || (c.fp[px] = [0, 0]);
-            b[s > 0 ? 0 : 1] += f;
-            c.agg[taker] = (c.agg[taker] || 0) + f;
-            c.pas[maker] = (c.pas[maker] || 0) + f;
+            b[s > 0 ? 0 : 1] += n;
+            c.agg[taker] = (c.agg[taker] || 0) + n;
+            c.pas[maker] = (c.pas[maker] || 0) + n;
             if (fromStop)
-                c.stopV += f;
+                c.stopV += n;
             if (s > 0)
-                c.buyV += f;
+                c.buyV += n;
             else
-                c.sellV += f;
+                c.sellV += n;
             if (taker !== "mm")
-                S.flow += s * f * .1;
+                S.flow += s * f * .1 / B;
             const buyer = s > 0 ? taker : maker, seller = s > 0 ? maker : taker;
             if (buyer === "you" || seller === "you") {
                 if (buyer !== seller)
@@ -1307,11 +1349,11 @@ var MAARG_MP = (function (exports) {
             S.P[seller].c += f * px;
             const pr = S.prints[S.prints.length - 1];
             if (pr && pr.px === px && pr.s === s && pr.o === taker && pr.t === S.step && pr.st === fromStop)
-                pr.f += f;
+                pr.f += n;
             else {
                 S.prints.push({
                     px,
-                    f,
+                    f: n,
                     s,
                     o: taker,
                     m: maker,
@@ -1344,6 +1386,8 @@ var MAARG_MP = (function (exports) {
                 const qu = book.get(px);
                 while (rem > 0 && qu.length) {
                     const r = qu[0], f = Math.min(rem, r.q);
+                    if (size && r.o === owner)
+                        return rem;
                     trade(px, f, s, owner, r.o, fromStop);
                     r.q -= f;
                     rem -= f;
@@ -1359,6 +1403,9 @@ var MAARG_MP = (function (exports) {
             }
             return rem;
         }
+        const push = (x) => {
+            shove = clamp(shove + x, -30, 30);
+        };
         function runStops() {
             let guard = 0, cq = 0, first = null;
             while (guard++ < 300) {
@@ -1383,11 +1430,13 @@ var MAARG_MP = (function (exports) {
                 }
                 take(st.o, st.s, st.q, null, true);
                 cq += st.q;
+                if (size)
+                    push(st.s * st.q / B * .03);
                 if (st.cb)
                     st.cb(st);
             }
-            if (cq >= 60)
-                log("cascade", `${cq} lots of stop orders triggered near ${fmt(first)}, turned into market orders and ate through the book; price reached ${fmt(S.last)}`);
+            if (cq >= (size ? 100 : 60) * B)
+                log("cascade", `${amount(cq)} of stop orders triggered near ${fmt(first)}, turned into market orders and ate through the book; price reached ${fmt(S.last)}`);
         }
         const fmt = (p) => Math.round(p).toLocaleString("en-IN");
         function market(owner, s, q) {
@@ -1439,12 +1488,33 @@ var MAARG_MP = (function (exports) {
                 S.stops.splice(i, 1);
         }
         function newCandle() {
-            const t = S.candles.length;
+            const t = S.candles.length, m = minute++;
+            if (X.busy) {
+                if (m === 0)
+                    today = Math.exp(randn() * .16 - .0128);
+                hot *= .8;
+                B = X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot));
+            }
+            else if (S.ctl.fut) {
+                if (m === 0 || sized !== S.ctl.fut) {
+                    size = clamp(S.ctl.fut * 1e7 / (S.last * 65) / DEEP_LOTS, .1, 6);
+                    if (m === 0 || sized < 0)
+                        today = Math.exp(randn() * .1 - .005);
+                    sized = S.ctl.fut;
+                    S.deep = size;
+                    if (!S.P.hg)
+                        S.P.hg = {
+                            q: 0,
+                            c: 0
+                        };
+                }
+                B = size * today * tod(m) / .877;
+            }
             S.cur = {
                 t,
-                m: t % 375,
+                m,
                 day: S.dayN,
-                time: clock(t),
+                time: hm(m),
                 o: S.last,
                 h: S.last,
                 l: S.last,
@@ -1482,7 +1552,7 @@ var MAARG_MP = (function (exports) {
         function mmStep() {
             cancelWhere((o) => o.o === "mm");
             const inv = S.P.mm.q;
-            const liq = clamp((1.55 - S.volEW * .5) * S.ctl.mm, .15, 2.2);
+            const liq = clamp((1.55 - S.volEW * (size ? .65 : 1) * .5) * S.ctl.mm, .15, 2.2);
             if (liq < .6 && !S.liqLow) {
                 S.liqLow = true;
                 if (S.candles.length - (S.liqT || -99) > 12) {
@@ -1493,37 +1563,73 @@ var MAARG_MP = (function (exports) {
             if (liq > .85)
                 S.liqLow = false;
             S.liq = liq;
+            if (size)
+                return deepQuotes(inv / size, liq);
             const half = S.volEW / S.ctl.mm < 1.1 ? 0 : Math.round(S.volEW * .7 / S.ctl.mm);
-            const center = S.last - inv * .025 + clamp(S.flow * .12, -3, 3) + clamp((S.fair - S.last) * .9, -6, 6);
+            const center = S.last - inv / B * .025 + clamp(S.flow * .12, -3, 3) + clamp((S.fair - S.last) * .9, -6, 6);
             const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half;
-            const bf = inv > 320 ? .15 : inv > 160 ? .5 : 1, af = inv < -320 ? .15 : inv < -160 ? .5 : 1;
+            const at = inv / B, bf = at > 320 ? .15 : at > 160 ? .5 : 1, af = at < -320 ? .15 : at < -160 ? .5 : 1;
             for (let i = 0; i < 14; i++) {
-                const base = (5 + 2.6 * i) * liq;
+                const base = (5 + 2.6 * i) * liq * B;
                 limit("mm", 1, b0 - i, Math.max(1, Math.round(base * bf * (.8 + rnd() * .4))), null, true);
                 limit("mm", -1, a0 + i, Math.max(1, Math.round(base * af * (.8 + rnd() * .4))), null, true);
             }
         }
+        function deepQuotes(inv, liq) {
+            const vw = S.volEW * .65, half = vw / S.ctl.mm < 1.1 ? 0 : Math.round(vw * .7 / S.ctl.mm), to = S.fair + shove - clamp(inv * .0075, -8, 8) + clamp(S.flow * .037, -3, 3), center = S.last + clamp((to - S.last) * .9, -6, 6);
+            const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half, bf = inv > 1600 ? .3 : inv > 800 ? .6 : 1, af = inv < -1600 ? .3 : inv < -800 ? .6 : 1, D = liq * (.75 * size + .25 * B);
+            stale(1, b0);
+            stale(-1, a0);
+            for (let i = 0; i < DEEP$1.length; i++) {
+                limit("mm", 1, b0 - i, Math.max(1, Math.round(DEEP$1[i] * D * bf * (.8 + rnd() * .4))), null, true);
+                limit("mm", -1, a0 + i, Math.max(1, Math.round(DEEP$1[i] * D * af * (.8 + rnd() * .4))), null, true);
+            }
+        }
+        function stale(s, lim) {
+            const book = s > 0 ? S.asks : S.bids, pxs = s > 0 ? S.askPx : S.bidPx;
+            while (pxs.length && (s > 0 ? pxs[0] <= lim : pxs[0] >= lim)) {
+                const px = pxs[0], qu = book.get(px);
+                if (qu.some((r) => r.o !== "hg" && r.o !== "nz"))
+                    return;
+                for (const r of qu) {
+                    trade(px, r.q, s, "mm", r.o, false);
+                    S.byId.delete(r.id);
+                }
+                book.delete(px);
+                pxs.shift();
+            }
+        }
         function nzStep() {
-            cancelWhere((o) => o.o === "nz" && o.exp <= S.step);
+            const wait = size ? "hg" : "nz";
+            cancelWhere((o) => (o.o === "nz" || o.o === "hg") && o.exp <= S.step);
             for (let k = 0; k < 3; k++)
                 if (rnd() < .27) {
-                    const pb = .5 + clamp((S.fair - S.last) / 30, -1, 1) * .2;
-                    market("nz", rnd() < pb ? 1 : -1, ri(1, 7));
+                    const pb = size ? .5 + clamp((S.fair - S.last) / 12, -1, 1) * .25 : .5 + clamp((S.fair - S.last) / 30, -1, 1) * .2;
+                    market("nz", rnd() < pb ? 1 : -1, Z(ri(1, 7)));
                 }
             if (rnd() < .5) {
                 const s = rnd() < .5 ? 1 : -1;
-                limit("nz", s, S.last - s * ri(1, 9), ri(2, 14), { exp: S.step + ri(5, 40) });
+                limit(wait, s, S.last - s * ri(1, 9), Z(ri(2, 14)), { exp: S.step + ri(5, 40) }, !!size);
+            }
+            if (size && rnd() < .1) {
+                const s = rnd() < .5 ? 1 : -1;
+                limit("hg", s, S.last - s * ri(8, 60), Z(ri(6, 24)), { exp: S.step + ri(200, 1600) }, true);
+            }
+            if (size) {
+                const q = S.P.hg.q;
+                if (rnd() < Math.abs(q) / (15e3 * size))
+                    market("hg", -Math.sign(q), Math.min(Math.abs(q), Z(ri(6, 24))));
             }
         }
         function rtCandleStart() {
             S.stops = S.stops.filter((st) => st.kind !== "brk");
             if (S.candles.length < 6)
                 return;
-            const sw = swing(rnd() < .5 ? 12 : 30);
+            const sw = swing(rnd() < .5 ? 12 : 30), crowd = size ? 2 : 1;
             if (rnd() < .75) {
                 const n = ri(2, 4);
                 for (let i = 0; i < n; i++)
-                    addStop("rt", 1, sw.h + ri(1, 3), ri(4, 12), {
+                    addStop("rt", 1, sw.h + ri(1, 3), Z(ri(4, 12) * crowd), {
                         kind: "brk",
                         cb: rtBreakout
                     });
@@ -1531,7 +1637,7 @@ var MAARG_MP = (function (exports) {
             if (rnd() < .75) {
                 const n = ri(2, 4);
                 for (let i = 0; i < n; i++)
-                    addStop("rt", -1, sw.l - ri(1, 3), ri(4, 12), {
+                    addStop("rt", -1, sw.l - ri(1, 3), Z(ri(4, 12) * crowd), {
                         kind: "brk",
                         cb: rtBreakout
                     });
@@ -1559,7 +1665,7 @@ var MAARG_MP = (function (exports) {
         function rtStep() {
             const mom = momentum();
             if (rnd() < (.05 + .06 * Math.abs(mom)) * S.ctl.fomo) {
-                const s = rnd() < .5 + clamp(.32 * mom * Math.min(1.6, S.ctl.fomo), -.45, .45) ? 1 : -1, q = ri(2, 8);
+                const s = rnd() < .5 + clamp(.32 * mom * Math.min(1.6, S.ctl.fomo), -.45, .45) ? 1 : -1, q = Z(ri(2, 8) * (size ? 2 : 1));
                 market("rt", s, q);
                 const sw = swing(ri(4, 14));
                 let trig = s > 0 ? sw.l - ri(1, 3) : sw.h + ri(1, 3);
@@ -1637,7 +1743,7 @@ var MAARG_MP = (function (exports) {
                 dir,
                 target,
                 spent: 0,
-                budget: 260 * S.ctl.hfAgg
+                budget: (size ? 3 : 1) * 260 * S.ctl.hfAgg * B
             };
             S.hfPnl0 = pnl("hf");
             log("push", `Hedge fund${forced ? " (on your command)" : ""}: expects retail stop-losses ${dir < 0 ? "below" : "above"} ${fmt(target)} (${why}). Stops are not visible, so the guess comes from obvious levels. Starts aggressive ${dir < 0 ? "selling" : "buying"} to push the price there`);
@@ -1646,7 +1752,7 @@ var MAARG_MP = (function (exports) {
             var _a, _b;
             S.dayN++;
             S.prevClose = S.last;
-            let g = randn() * .0045 * S.last;
+            let g = randn() * (size ? .0032 : .0045) * S.last;
             if (rnd() < .1)
                 g += (rnd() < .5 ? -1 : 1) * ri(60, 150);
             g = Math.round(g);
@@ -1693,12 +1799,13 @@ var MAARG_MP = (function (exports) {
                     until: S.step + ri(80, 120)
                 };
                 S.hfPnl0 = pnl("hf");
-                log("ice", `Hedge fund (on your command): a hidden large ${a > 0 ? "BUY" : "SELL"} iceberg at ${fmt(px)}. Only 40 lots show in the book; it refills as soon as it fills`);
+                log("ice", `Hedge fund (on your command): a hidden large ${a > 0 ? "BUY" : "SELL"} iceberg at ${fmt(px)}. Only ${amount(Z(40))} show in the book; it refills as soon as it fills`);
                 return null;
             }
             if (name === "newsNow") {
                 const j = a * ri(25, 45);
                 S.fair += j;
+                hot += 1.2;
                 log("news", `Breaking news: fair value shifts ${j > 0 ? "up" : "down"} (~${Math.abs(j)} pts). The market maker moves its quotes at once and informed traders hit with market orders`);
                 return null;
             }
@@ -1741,7 +1848,7 @@ var MAARG_MP = (function (exports) {
             }
             return "unknown";
         }
-        const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
+        const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(X.DAY - m) / 40);
         function hfStep() {
             const H = S.hf, q = S.P.hf.q;
             if (H.st === "idle") {
@@ -1760,11 +1867,11 @@ var MAARG_MP = (function (exports) {
                         newsAt: pn.at
                     };
                     S.hfPnl0 = pnl("hf");
-                    log("ice", `The hedge fund knows something is coming. A hidden large ${dir < 0 ? "BUY" : "SELL"} order (iceberg) at ${fmt(px)}: only 40 lots show and it refills as it fills. The price ${dir < 0 ? "cannot fall" : "cannot rise"}: absorption`);
+                    log("ice", `The hedge fund knows something is coming. A hidden large ${dir < 0 ? "BUY" : "SELL"} order (iceberg) at ${fmt(px)}: only ${amount(Z(40))} show and it refills as it fills. The price ${dir < 0 ? "cannot fall" : "cannot rise"}: absorption`);
                     return;
                 }
-                const lv = hfLevels().find((l) => l.score >= 4 && Math.abs(l.p - S.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= 3);
-                if (lv && rnd() < .3 * Math.min(2, S.ctl.hfAgg)) {
+                const lv = hfLevels().find((l) => l.score >= 4 && Math.abs(l.p - S.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= (size ? 2 : 3));
+                if (lv && rnd() < (size ? .4 : .3) * Math.min(2, S.ctl.hfAgg)) {
                     startHunt(lv.side, lv.p, lv.why, false);
                     return;
                 }
@@ -1772,12 +1879,14 @@ var MAARG_MP = (function (exports) {
                 return;
             }
             if (H.st === "push") {
-                const sz = Math.round((ri(5, 10) + Math.floor(H.spent / 80)) * S.ctl.hfAgg);
+                const sz = Z(Math.round((ri(5, 10) + Math.floor(H.spent / 80 / B)) * (size ? 1.6 : 1) * S.ctl.hfAgg));
                 market("hf", H.dir, sz);
                 H.spent = H.spent + sz;
+                if (size)
+                    push(H.dir * sz / B * .07);
                 if (!H.pre && Math.abs(S.last - H.target) <= 4) {
                     H.pre = true;
-                    const per = Math.ceil((H.spent + 60) / 3);
+                    const per = Math.ceil((H.spent + 60 * B) / 3);
                     for (let k = 1; k <= 3; k++)
                         limit("hf", -H.dir, H.target + H.dir * k, per);
                     log("trap", `The hedge fund quietly placed large ${H.dir < 0 ? "BUY" : "SELL"} limit orders just ${H.dir < 0 ? "below" : "above"} the stops (${fmt(H.target + H.dir)} to ${fmt(H.target + H.dir * 3)}). When the stops trigger, their orders fill straight into the hedge fund`);
@@ -1801,16 +1910,16 @@ var MAARG_MP = (function (exports) {
                 const s = -H.dir;
                 if (H.st === "ice") {
                     cancelWhere((o) => o.o === "hf");
-                    limit("hf", s, H.px, 40);
+                    limit("hf", s, H.px, Z(40));
                 }
-                else if (q * s < 30) {
+                else if (q * s < 30 * B) {
                     cancelWhere((o) => o.o === "hf" && o.tag === "abs");
-                    limit("hf", s, S.last + H.dir, 30, { tag: "abs" });
+                    limit("hf", s, S.last + H.dir, Z(30), { tag: "abs" });
                 }
                 const net = (q - (H.q0 || 0)) * s;
-                if (S.step >= H.until || net >= 360) {
+                if (S.step >= H.until || net >= 360 * B) {
                     cancelWhere((o) => o.o === "hf");
-                    if (q * s < 15 && (H.newsAt || (S.fair - S.last) * s < 2)) {
+                    if (q * s < 15 * B && (H.newsAt || (S.fair - S.last) * s < 2)) {
                         H.st = "exit";
                         H.exitBy = S.step + 30;
                         log("exit", "Hedge fund: the absorption did not fill enough, closing the small position");
@@ -1819,16 +1928,16 @@ var MAARG_MP = (function (exports) {
                     H.st = "markup";
                     H.px = S.last;
                     H.until = H.newsAt ? H.newsAt + ri(12, 30) : S.step + ri(50, 100);
-                    log("markup", `The hedge fund now holds ${Math.abs(q)} lots ${s > 0 ? "long" : "short"}, filled cheaply. Now it waits: the market maker will pull the price back toward fair value and retail will ${s > 0 ? "buy" : "sell"} the breakout`);
+                    log("markup", `The hedge fund now holds ${amount(Math.abs(q))} ${s > 0 ? "long" : "short"}, filled cheaply. Now it waits: the market maker will pull the price back toward fair value and retail will ${s > 0 ? "buy" : "sell"} the breakout`);
                 }
                 return;
             }
             if (H.st === "markup") {
                 const s = -H.dir;
-                if (q * s < 40)
-                    market("hf", s, ri(6, 12));
+                if (q * s < 40 * B)
+                    market("hf", s, Z(ri(6, 12)));
                 else if (rnd() < .2)
-                    market("hf", s, ri(2, 5));
+                    market("hf", s, Z(ri(2, 5)));
                 if (H.newsAt ? S.step >= H.until : (S.last - S.fair) * s >= -1 || (S.last - H.px) * s >= 30 || S.step >= H.until) {
                     H.st = "exit";
                     H.exitBy = S.step + ri(60, 100);
@@ -1838,7 +1947,7 @@ var MAARG_MP = (function (exports) {
             }
             if (H.st === "exit") {
                 cancelWhere((o) => o.o === "hf");
-                if (Math.abs(q) <= 6) {
+                if (Math.abs(q) <= 6 * Math.max(1, B)) {
                     if (q)
                         market("hf", -Math.sign(q), Math.abs(q));
                     const made = pnl("hf") - S.hfPnl0;
@@ -1851,10 +1960,10 @@ var MAARG_MP = (function (exports) {
                 }
                 const s = -Math.sign(q);
                 if (S.step >= (H.exitBy || 0)) {
-                    market("hf", s, Math.min(Math.abs(q), ri(6, 12)));
+                    market("hf", s, Math.min(Math.abs(q), Z(ri(6, 12))));
                     return;
                 }
-                limit("hf", s, s < 0 ? Math.max(bestAsk() || S.last + 1, Math.round(S.fair)) : Math.min(bestBid() || S.last - 1, Math.round(S.fair)), Math.min(Math.abs(q), 30));
+                limit("hf", s, s < 0 ? Math.max(bestAsk() || S.last + 1, Math.round(S.fair)) : Math.min(bestBid() || S.last - 1, Math.round(S.fair)), Math.min(Math.abs(q), Z(30)));
             }
         }
         const DAY_STEPS = () => S.SPC * S.dayLen;
@@ -1862,7 +1971,7 @@ var MAARG_MP = (function (exports) {
         function startProgram(dir, fast, forced) {
             var _a;
             const k = Math.max(.2, (_a = S.ctl.bp) !== null && _a !== void 0 ? _a : 1);
-            const total = Math.round(ri(900, 2600) * k * (fast ? .6 : 1));
+            const total = Math.round(ri(900, 2600) * k * (fast ? .6 : 1) * (size ? size / USUAL : 1));
             const mins = fast ? ri(12, 30) : ri(40, 120), dur = mins * S.SPC;
             if (!S.P.bp)
                 S.P.bp = {
@@ -1882,7 +1991,7 @@ var MAARG_MP = (function (exports) {
                 lastQ: S.P.bp.q,
                 px0: S.last
             };
-            log("bp", `Big Player${forced ? " (on your command)" : ""}: starts a ${dir > 0 ? "BUY" : "SELL"} program of about ${total} lots over ~${mins} minutes, in small slices (VWAP-style)${fast ? " right at the open" : ""}`);
+            log("bp", `Big Player${forced ? " (on your command)" : ""}: starts a ${dir > 0 ? "BUY" : "SELL"} program of about ${amount(total)} over ~${mins} minutes, in small slices (VWAP-style)${fast ? " right at the open" : ""}`);
         }
         function bpStep() {
             var _a, _b, _c, _d, _e;
@@ -1892,37 +2001,37 @@ var MAARG_MP = (function (exports) {
                     q: 0,
                     c: 0
                 };
-            const B = S.bp || (S.bp = {
+            const J = S.bp || (S.bp = {
                 st: "idle",
                 until: S.step + ri(300, 1500)
             });
-            if (B.st === "idle") {
-                if (k <= 0 || S.step < B.until)
+            if (J.st === "idle") {
+                if (k <= 0 || S.step < J.until)
                     return;
                 const cs = S.candles.slice(-120), trend = cs.length > 10 ? cs[cs.length - 1].c - cs[0].o : 0;
                 startProgram((S.fair - S.last) * .8 + trend * .1 + randn() * 12 >= 0 ? 1 : -1, false, false);
                 return;
             }
-            const dir = B.dir, q = S.P.bp.q;
-            const filledNow = (q - B.lastQ) * dir;
-            B.lastQ = q;
+            const dir = J.dir, q = S.P.bp.q;
+            const filledNow = (q - J.lastQ) * dir;
+            J.lastQ = q;
             if (filledNow > 0)
-                S.fair += dir * filledNow * .035;
-            const done = (q - B.q0) * dir, total = B.total;
-            if (done >= total || S.step > B.end + 600 || k <= 0) {
+                S.fair += dir * filledNow / B * (size ? .0216 : .035);
+            const done = (q - J.q0) * dir, total = J.total;
+            if (done >= total || S.step > J.end + 600 || k <= 0) {
                 cancelWhere((o) => o.o === "bp");
-                log("bpdone", `Big Player: ${dir > 0 ? "BUY" : "SELL"} program finished (${Math.max(0, done)} of ${total} lots)`);
+                log("bpdone", `Big Player: ${dir > 0 ? "BUY" : "SELL"} program finished (${Math.max(0, Math.round(done * U)).toLocaleString("en-IN")} of ${amount(total)})`);
                 S.bp = {
                     st: "idle",
                     until: S.step + Math.round(ri(1500, 4500) / Math.max(.2, k))
                 };
                 return;
             }
-            if (S.step < B.next)
+            if (S.step < J.next)
                 return;
-            B.next = S.step + B.every + ri(-1, 2);
-            const span = B.end - B.start, plan = total * Math.min(1, (S.step - B.start) / span);
-            const child = Math.min(total - done, ri(4, 10)), ran = (S.last - B.px0) * dir;
+            J.next = S.step + J.every + ri(-1, 2);
+            const span = J.end - J.start, plan = total * Math.min(1, (S.step - J.start) / span);
+            const child = Math.min(total - done, Z(ri(4, 10))), ran = (S.last - J.px0) * dir;
             cancelWhere((o) => o.o === "bp");
             if (ran > 90 && done > plan * .6)
                 limit("bp", dir, dir > 0 ? ((_b = bestBid()) !== null && _b !== void 0 ? _b : S.last - 1) - 1 : ((_c = bestAsk()) !== null && _c !== void 0 ? _c : S.last + 1) + 1, child);
@@ -1936,17 +2045,18 @@ var MAARG_MP = (function (exports) {
             if (cl && S.hf.st === "idle" && S.ctl.hfOn && (!dir || cl.side === dir)) {
                 startHunt(cl.side, cl.ext, "flash move toward the biggest stop cluster", forced);
                 S.hf.budget = S.hf.budget * 2.5;
-                log("flash", `Flash move: a large player drives the price ${cl.side > 0 ? "up" : "down"} into ${cl.q} lots of stops near ${fmt(cl.ext)}`);
+                log("flash", `Flash move: a large player drives the price ${cl.side > 0 ? "up" : "down"} into ${amount(cl.q)} of stops near ${fmt(cl.ext)}`);
                 return;
             }
-            const d = dir || sgn(), q = ri(60, 140);
+            const d = dir || sgn(), q = Z(ri(60, 140));
             if (!S.P.bp)
                 S.P.bp = {
                     q: 0,
                     c: 0
                 };
             market("bp", d, q);
-            log("flash", `Flash move${forced ? " (on your command)" : ""}: a ${q}-lot block ${d > 0 ? "buy" : "sell"} sweeps the book; price reaches ${fmt(S.last)}`);
+            hot += 1.2;
+            log("flash", `Flash move${forced ? " (on your command)" : ""}: a block of ${amount(q)} ${d > 0 ? "buy" : "sell"} sweeps the book; price reaches ${fmt(S.last)}`);
         }
         function eventsStep() {
             var _a, _b;
@@ -1954,6 +2064,7 @@ var MAARG_MP = (function (exports) {
             if (nf > 0 && rnd() < nf * 1.5 / D) {
                 const j = sgn() * ri(8, 22);
                 S.fair += j;
+                hot += .9;
                 log("news", `Minor news: fair value shifts ${j > 0 ? "up" : "down"} about ${Math.abs(j)} pts`);
             }
             if (nf > 0 && !S.pending && rnd() < nf / (12 * D))
@@ -1974,6 +2085,7 @@ var MAARG_MP = (function (exports) {
                 return;
             }
             S.fair += j;
+            hot += 2.2;
             log("bignews", `Big news${forced ? " (on your command)" : ""}: fair value jumps ${j > 0 ? "up" : "down"} about ${Math.abs(j)} pts. Market makers pull quotes, everyone reprices`);
         }
         function candleClose() {
@@ -1984,16 +2096,17 @@ var MAARG_MP = (function (exports) {
                     d.push(Math.log(cs[i].c / cs[i - 1].c));
                 const m = d.reduce((a, b) => a + b, 0) / d.length;
                 const sd = Math.sqrt(d.reduce((a, b) => a + (b - m) * (b - m), 0) / d.length);
-                S.iv = .88 * S.iv + .12 * Math.max(.08, sd * Math.sqrt(94500) * 1.1 + .01);
+                S.iv = .88 * S.iv + .12 * Math.max(.08, sd * Math.sqrt(X.DAY * 252) * 1.1 + .01);
             }
         }
         function step() {
             if (S.ended)
                 return;
             if (S.step % S.SPC === 0) {
-                const t = S.candles.length;
-                if (t > 0 && t % S.dayLen === 0)
+                if (S.candles.length > 0 && minute >= X.len(S.dayN)) {
                     newDay();
+                    minute = 0;
+                }
                 newCandle();
                 rtCandleStart();
             }
@@ -2011,6 +2124,7 @@ var MAARG_MP = (function (exports) {
                 const j = S.pending.j;
                 S.pending = null;
                 S.fair += j;
+                hot += Math.abs(j) > 60 ? 2.2 : 1;
                 log("news", `News is out: fair value shifts ${j > 0 ? "up" : "down"} (~${Math.abs(j)} pts). The market maker moves its quotes that way and informed traders hit with market orders`);
             }
             mmStep();
@@ -2021,6 +2135,7 @@ var MAARG_MP = (function (exports) {
                 bpStep();
             S.volEW = .94 * S.volEW + .06 * Math.abs(S.last - prev);
             S.flow *= .9;
+            shove *= .97;
             S.step++;
             if (S.step % 5 === 0)
                 lookAtBook();
@@ -2059,7 +2174,7 @@ var MAARG_MP = (function (exports) {
             const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
             const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
             const g = nd / (Sp * v);
-            const perMin = -Sp * nd * iv / (2 * Math.sqrt(T)) / 94500;
+            const perMin = -Sp * nd * iv / (2 * Math.sqrt(T)) / (252 * X.DAY);
             return type === "CE" ? {
                 p: c,
                 d: N(d1),
@@ -2206,6 +2321,155 @@ var MAARG_MP = (function (exports) {
             "03-26"
         ]
     }).flatMap(([y, days]) => days.map((d) => `${y}-${d}`)));
+    const L = 1e5;
+    const CR = 1e7;
+    const ROLES = {
+        retail: {
+            name: "Retail trader",
+            capital: 5 * L,
+            group: "retail",
+            tools: [],
+            maxLots: null,
+            burst: null,
+            pace: 0,
+            charges: true,
+            what: "Buy and sell options, or futures as far as the margin allows."
+        },
+        big: {
+            name: "Big Player",
+            capital: 10 * CR,
+            group: "inst",
+            tools: ["adv"],
+            maxLots: 500,
+            burst: 150,
+            pace: 5,
+            charges: true,
+            what: "Builds large positions: icebergs, ladders, and orders spread over time."
+        },
+        hedge: {
+            name: "Hedge Fund",
+            capital: 25 * CR,
+            group: "inst",
+            tools: ["adv"],
+            maxLots: 800,
+            burst: 150,
+            pace: 5,
+            charges: true,
+            what: "The largest orders, of which only a part shows; long, short and hedged."
+        },
+        maker: {
+            name: "Market Maker",
+            capital: 10 * CR,
+            group: "inst",
+            tools: ["adv", "quotes"],
+            maxLots: 300,
+            burst: 100,
+            pace: 4,
+            charges: false,
+            what: "Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges."
+        },
+        vol: {
+            name: "Volatility Manager",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["adv", "vol"],
+            maxLots: 100,
+            burst: 50,
+            pace: 2,
+            charges: true,
+            what: "Sets how much the background moves: calm, normal or active."
+        },
+        event: {
+            name: "Event Manager",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["adv", "event"],
+            maxLots: 100,
+            burst: 50,
+            pace: 2,
+            charges: true,
+            what: "Decides when news and sudden moves come. The market decides their direction."
+        },
+        lab: {
+            name: "Market Lab Controller",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["adv", "lab"],
+            maxLots: 100,
+            burst: 50,
+            pace: 2,
+            charges: true,
+            what: "Has every control of the Market Lab. Each change is announced to all players."
+        }
+    };
+    const ROLE_LIST = Object.keys(ROLES);
+    const GROUPS = {
+        retail: "Retail",
+        inst: "Institutions",
+        control: "Market controls"
+    };
+    const BOT_CAPITAL = {
+        mm: 50 * CR,
+        hf: 50 * CR,
+        bp: 100 * CR,
+        hg: 75 * CR,
+        rt: 50 * CR,
+        nz: 50 * CR,
+        om: 50 * CR
+    };
+    const DESK_CAPITAL = {
+        om: 8e3 * CR,
+        bp: 25e3 * CR,
+        hg: 7e3 * CR,
+        nz: 3e3 * CR,
+        rt: 7e3 * CR
+    };
+    const BOT_NAMES = {
+        mm: "Market makers",
+        hf: "Hedge fund",
+        bp: "Big institution",
+        hg: "Hedgers and investors",
+        rt: "Retail crowd",
+        nz: "Intraday traders",
+        om: "Option market makers"
+    };
+    const SCAN = [
+        -.1,
+        -.066,
+        -.033,
+        0,
+        .033,
+        .066,
+        .1
+    ];
+    const EXPOSURE = .02;
+    const TURNOVER = {
+        fut: 6500,
+        opt: 33500
+    };
+    const TURNOVER_MOST = {
+        fut: 2e4,
+        opt: 15e4
+    };
+    const MAX_ORDER_LOTS = 1e3;
+    const BREAK_MS = 6e4;
+    const VOL_LEVELS = {
+        calm: .6,
+        normal: 1,
+        active: 1.6
+    };
+    const SPEEDS = [
+        1,
+        2,
+        5,
+        10
+    ];
+    const IDLE_MS = 9e5;
+    const EVENT_NAMES = {
+        news: "Minor news",
+        bigNews: "Big news",
+        flash: "Sudden move"
+    };
     const SMART_DEFAULTS = {
         smart: true,
         bp: 1,
@@ -2217,6 +2481,7 @@ var MAARG_MP = (function (exports) {
         vol: 1,
         hfOn: true
     };
+    TURNOVER.fut, TURNOVER.opt;
     const DAY = 375;
     const SPC = 20;
     const DAY_STEPS = 7500;
@@ -2677,21 +2942,33 @@ var MAARG_MP = (function (exports) {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2
     });
+    const taken = (m, inst, side, qty, q) => {
+        const best = side > 0 ? q.ask : q.bid;
+        return m.deal ? m.deal(inst, side, qty, best) : best;
+    };
     const ikey = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
-    const newAccount = (lot = 65, cash0 = 5e5) => ({
-        lot,
-        cash0,
-        real: 0,
-        ch: 0,
-        pos: {},
-        orders: [],
-        trades: [],
-        closed: [],
-        nid: 1,
-        cid: 1,
-        ver: 0,
-        log: []
-    });
+    const newAccount = (lot = 65, cash0 = 5e5, fx) => (Object.assign({ lot,
+        cash0, real: 0, ch: 0, pos: {}, orders: [], trades: [], closed: [], nid: 1, cid: 1, ver: 0, log: [] }, fx ? { fx } : {}));
+    const q4 = (x) => Math.round(x * 1e4) / 1e4;
+    const worth = (A) => { var _a, _b; return (_b = (_a = A.fx) === null || _a === void 0 ? void 0 : _a.value) !== null && _b !== void 0 ? _b : 1; };
+    function marginState(A, m) {
+        let used = 0, open = 0;
+        for (const k in A.pos) {
+            const p = A.pos[k];
+            if (!p.q)
+                continue;
+            const px = m.quote(p.inst).ltp;
+            used += Math.abs(p.q) * px * A.fx.value * A.fx.margin;
+            open += (px - p.avg) * p.q * A.fx.value;
+        }
+        const balance = A.cash0 + A.real - (A.ch || 0), equity = balance + open;
+        return {
+            balance,
+            equity,
+            used,
+            free: equity - used
+        };
+    }
     function closeFees(p, cl, exit) {
         var _a, _b;
         const k = cl / Math.abs(p.q), a = ((_a = p.fee) !== null && _a !== void 0 ? _a : noFees()).map((x) => x * k), d = ((_b = p.due) !== null && _b !== void 0 ? _b : noFees()).map((x) => x * k);
@@ -2716,13 +2993,21 @@ var MAARG_MP = (function (exports) {
                 const n = o.side === side ? Math.min(o.qty, left) : 0;
                 if (n !== o.qty) {
                     o.qty = n;
-                    o.lots = n / A.lot;
+                    o.lots = q4(n / A.lot);
                 }
-                left -= n;
+                left = q4(left - n);
             }
         }
         A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k && o.qty <= 0));
     }
+    const cost = (A, inst, side, value, qty, R) => A.fx ? [
+        A.fx.fee * qty * A.fx.rate,
+        0,
+        0,
+        0,
+        0,
+        0
+    ] : fillFees(inst.type, side, value, 0, R);
     function fill(A, m, inst, side, qty, px, why) {
         var _a, _b, _c, _d, _e, _f;
         const spot = () => m.spot(), stamp = () => m.stamp(), at = (_a = m.utc) === null || _a === void 0 ? void 0 : _a.call(m);
@@ -2731,14 +3016,15 @@ var MAARG_MP = (function (exports) {
             q: 0,
             avg: 0,
             real: 0
-        }), q = p.q, R = (_b = m.rates) !== null && _b !== void 0 ? _b : NSE_RATES, fees = fillFees(inst.type, side, px * qty, 0, R), part = (n) => fees.map((x) => x * n / qty), pay = (f) => {
+        }), q = p.q, R = (_b = m.rates) !== null && _b !== void 0 ? _b : NSE_RATES, fees = cost(A, inst, side, px * qty, qty, R), part = (n) => fees.map((x) => x * n / qty), pay = (f) => {
             A.ch = Math.round(((A.ch || 0) + sumFees(f)) * 1e4) / 1e4;
         };
         const open = () => {
             A.pn = (A.pn || 0) + 1;
             p.n = A.pn;
         };
-        owed(p, R);
+        if (!A.fx)
+            owed(p, R);
         if (q === 0 || Math.sign(q) === side) {
             p.fee = addFees((_c = p.fee) !== null && _c !== void 0 ? _c : noFees(), fees);
             pay(fees);
@@ -2756,12 +3042,15 @@ var MAARG_MP = (function (exports) {
             p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
         }
         else {
-            const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir, ch = closeFees(p, cl, part(cl));
+            const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir * worth(A), ch = closeFees(p, cl, part(cl));
             p.real += r;
             A.real += r;
             pay(ch.now);
-            A.closed.unshift(Object.assign(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
-                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: Math.round(sumFees(ch.all) * 100) / 100, fees: roundFees(ch.all), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_f = p.s0) !== null && _f !== void 0 ? _f : null, spotOut: spot() }, p.n ? { pn: p.n } : {}), at != null ? {
+            A.closed.unshift(Object.assign(Object.assign(Object.assign(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
+                dir, qty: cl, lots: q4(cl / A.lot), entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: Math.round(sumFees(ch.all) * 100) / 100, fees: roundFees(ch.all) }, A.fx ? {
+                usd: Math.round((px - p.avg) * cl * dir * 100) / 100,
+                rate: A.fx.rate
+            } : {}), { openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_f = p.s0) !== null && _f !== void 0 ? _f : null, spotOut: spot() }), p.n ? { pn: p.n } : {}), at != null ? {
                 at0: p.at0,
                 at1: at
             } : {}));
@@ -2781,7 +3070,7 @@ var MAARG_MP = (function (exports) {
                 p.sAvg = spot();
             }
         }
-        p.q += side * qty;
+        p.q = q4(p.q + side * qty);
         if (p.q === 0) {
             p.avg = 0;
             delete p.fee;
@@ -2797,9 +3086,9 @@ var MAARG_MP = (function (exports) {
             trim(A, k);
     }
     function place(A, m, o) {
-        const lots = Math.floor(+o.lots);
-        if (!(lots >= 1 && lots <= 200))
-            return "Enter 1 to 200 lots.";
+        const fx = A.fx, lots = fx ? q4(Math.round(+o.lots / fx.step) * fx.step) : Math.floor(+o.lots);
+        if (fx ? !(lots >= fx.min && lots <= fx.max) : !(lots >= 1 && lots <= 200))
+            return fx ? `Enter ${fx.min} to ${fx.max.toLocaleString("en-IN")} lots, in steps of ${fx.step}.` : "Enter 1 to 200 lots.";
         if (o.inst.type !== "FUT" && m.T(o.inst.exp) <= 0)
             return "This expiry is over. Choose another one.";
         const q = m.quote(o.inst), qty = lots * A.lot;
@@ -2827,16 +3116,28 @@ var MAARG_MP = (function (exports) {
             t: m.stamp(),
             src: o.src || ""
         };
+        if (fx) {
+            const bad = short(A, m, ord, o.type === "MKT" ? o.side > 0 ? q.ask : q.bid : o.type === "SL" ? o.trig : o.px);
+            if (bad)
+                return bad;
+        }
         if (o.type === "MKT") {
-            exec(A, m, ord, o.side > 0 ? q.ask : q.bid);
+            exec(A, m, ord, taken(m, o.inst, o.side, qty, q));
             return null;
         }
         A.orders.push(ord);
         A.ver++;
         return null;
     }
+    function short(A, m, ord, px) {
+        var _a;
+        const had = ((_a = A.pos[ikey(ord.inst)]) === null || _a === void 0 ? void 0 : _a.q) || 0, more = Math.abs(had + ord.side * ord.qty) - Math.abs(had), need = more * px * A.fx.value * A.fx.margin, free = marginState(A, m).free;
+        if (!(more > 0) || need <= free + .5)
+            return null;
+        return `Not enough margin: this order needs about ₹${Math.round(need).toLocaleString("en-IN")}, free ₹${Math.max(0, Math.round(free)).toLocaleString("en-IN")}.`;
+    }
     function exec(A, m, ord, px) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d;
         const k = ikey(ord.inst), had = ((_a = A.pos[k]) === null || _a === void 0 ? void 0 : _a.q) || 0;
         if (ord.exit) {
             A.orders = A.orders.filter((o) => o.grp !== ord.grp);
@@ -2845,19 +3146,30 @@ var MAARG_MP = (function (exports) {
                 fill(A, m, ord.inst, ord.side, n, px, ord.why);
             return;
         }
-        if (m.strict && ord.type !== "MKT") {
+        if (A.fx && ord.type !== "MKT") {
+            const bad = short(A, m, ord, px);
+            if (bad) {
+                A.ver++;
+                A.note = {
+                    n: (((_b = A.note) === null || _b === void 0 ? void 0 : _b.n) || 0) + 1,
+                    text: `Your waiting order was cancelled when its price came. ${bad}`
+                };
+                return;
+            }
+        }
+        else if (m.strict && ord.type !== "MKT") {
             const opens = ord.inst.type === "FUT" || ord.side < 0 ? 0 : had < 0 ? Math.max(0, ord.qty + had) : ord.qty, free = freeCash(A);
             if (opens * px > free + .5) {
                 A.ver++;
                 A.note = {
-                    n: (((_b = A.note) === null || _b === void 0 ? void 0 : _b.n) || 0) + 1,
+                    n: (((_c = A.note) === null || _c === void 0 ? void 0 : _c.n) || 0) + 1,
                     text: `Your waiting order (buy ${m.iname(ord.inst)}) was cancelled when its price came: it needed ₹${Math.round(opens * px).toLocaleString("en-IN")}, available ₹${Math.max(0, Math.round(free)).toLocaleString("en-IN")}.`
                 };
                 return;
             }
         }
         fill(A, m, ord.inst, ord.side, ord.qty, px, ord.src);
-        const now = ((_c = A.pos[k]) === null || _c === void 0 ? void 0 : _c.q) || 0;
+        const now = ((_d = A.pos[k]) === null || _d === void 0 ? void 0 : _d.q) || 0;
         if (!((Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0) > 0))
             return;
         grow(A, k);
@@ -2876,8 +3188,8 @@ var MAARG_MP = (function (exports) {
             if (!L.length || sum >= want)
                 continue;
             const o = L[L.length - 1];
-            o.qty += want - sum;
-            o.lots = o.qty / A.lot;
+            o.qty = q4(o.qty + want - sum);
+            o.lots = q4(o.qty / A.lot);
         }
     }
     function put(A, m, k, e) {
@@ -2887,7 +3199,7 @@ var MAARG_MP = (function (exports) {
             inst: p.inst,
             side: -Math.sign(p.q),
             qty: q,
-            lots: q / A.lot,
+            lots: q4(q / A.lot),
             exit: true,
             grp: "p" + (p.n || 0),
             t: m.stamp()
@@ -2967,7 +3279,9 @@ var MAARG_MP = (function (exports) {
         A.ver++;
         return null;
     }
+    const held = (A, o) => { var _a; return o.exit ? Math.min(o.qty, Math.abs(((_a = A.pos[ikey(o.inst)]) === null || _a === void 0 ? void 0 : _a.q) || 0)) : o.qty; };
     function check(A, m, hi, lo) {
+        var _a;
         const sp = m.spot(), over = (exp) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
         for (const k in A.pos) {
             const p = A.pos[k];
@@ -2989,7 +3303,7 @@ var MAARG_MP = (function (exports) {
                 if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) {
                     const q = m.quote(o.inst);
                     A.orders = A.orders.filter((x) => x !== o);
-                    exec(A, m, o, o.side > 0 ? q.ask : q.bid);
+                    exec(A, m, o, taken(m, o.inst, o.side, held(A, o), q));
                 }
                 continue;
             }
@@ -3004,8 +3318,27 @@ var MAARG_MP = (function (exports) {
             else if (o.type === "SL") {
                 if (fut ? o.side > 0 ? hi >= o.trig : lo <= o.trig : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
                     A.orders = A.orders.filter((x) => x !== o);
-                    exec(A, m, o, !fut ? o.side > 0 ? q.ask : q.bid : o.side > 0 ? Math.max(q.ask, o.trig) : Math.min(q.bid, o.trig));
+                    const px = taken(m, o.inst, o.side, held(A, o), q);
+                    exec(A, m, o, !fut ? px : o.side > 0 ? Math.max(px, o.trig) : Math.min(px, o.trig));
                 }
+            }
+        }
+        if (A.fx) {
+            const s = marginState(A, m);
+            if (s.used > 0 && s.equity < s.used * A.fx.closeOut) {
+                A.orders = [];
+                for (const k of Object.keys(A.pos)) {
+                    const p = A.pos[k];
+                    if (p.q) {
+                        const q = m.quote(p.inst);
+                        fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, "Margin call");
+                    }
+                }
+                A.note = {
+                    n: (((_a = A.note) === null || _a === void 0 ? void 0 : _a.n) || 0) + 1,
+                    text: `Margin call: your equity (₹${Math.round(s.equity).toLocaleString("en-IN")}) fell below half of the margin in use (₹${Math.round(s.used).toLocaleString("en-IN")}). Every position was closed.`
+                };
+                A.ver++;
             }
         }
     }
@@ -3023,7 +3356,7 @@ var MAARG_MP = (function (exports) {
         const q = m.quote(p.inst), n = Math.min(qty, Math.abs(p.q));
         if (n >= Math.abs(p.q))
             A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k));
-        fill(A, m, p.inst, -Math.sign(p.q), n, p.q > 0 ? q.bid : q.ask, "Manual exit");
+        fill(A, m, p.inst, -Math.sign(p.q), n, taken(m, p.inst, -Math.sign(p.q), n, q), "Manual exit");
     }
     function mtm(A, m) {
         let u = 0;
@@ -3031,7 +3364,7 @@ var MAARG_MP = (function (exports) {
             const p = A.pos[k];
             if (p.q) {
                 const q = m.quote(p.inst);
-                u += (q.ltp - p.avg) * p.q;
+                u += (q.ltp - p.avg) * p.q * worth(A);
             }
         }
         return {
@@ -3069,8 +3402,9 @@ var MAARG_MP = (function (exports) {
         A.ch = c.ch != null ? +c.ch : Math.round((A.closed.reduce((n, x) => n + (x.charges || 0), 0) + Object.values(A.pos).reduce((n, p) => { var _a; return n + sumFees((_a = p.fee) !== null && _a !== void 0 ? _a : []); }, 0)) * 100) / 100;
     }
     function tidy(A, R = NSE_RATES) {
-        for (const p of Object.values(A.pos))
-            owed(p, R);
+        if (!A.fx)
+            for (const p of Object.values(A.pos))
+                owed(p, R);
         for (const k of new Set(A.orders.filter((o) => o.exit).map((o) => ikey(o.inst))))
             trim(A, k);
     }
@@ -3116,7 +3450,7 @@ var MAARG_MP = (function (exports) {
         const [y, m, d] = key.split("-").map(Number);
         return new Date(y, m - 1, d);
     };
-    const keyOf$1 = (x) => x.getFullYear() + "-" + pad$1(x.getMonth() + 1) + "-" + pad$1(x.getDate());
+    const keyOf$2 = (x) => x.getFullYear() + "-" + pad$1(x.getMonth() + 1) + "-" + pad$1(x.getDate());
     const kOf = (G) => Math.floor((G - 1) / DAY_STEPS);
     const sOf = (G) => G - kOf(G) * DAY_STEPS;
     var MpMarket = class {
@@ -3237,7 +3571,7 @@ var MAARG_MP = (function (exports) {
             return inst.type === "FUT" ? "NIFTY SIM FUT" : `NIFTY ${this.dlabel(inst.exp)} ${inst.K} ${inst.type}`;
         }
         expiries() {
-            return expiryDays(this.k, this.m, (i) => localDate$1(this.date(i)), (x) => isTradingDay(keyOf$1(x)));
+            return expiryDays(this.k, this.m, (i) => localDate$1(this.date(i)), (x) => isTradingDay(keyOf$2(x)));
         }
     };
     const newMpAccount = (uid, name, lot, cash0, upTo) => ({
@@ -3289,6 +3623,7 @@ var MAARG_MP = (function (exports) {
             }
         return Math.round((a.cash0 + A.real - charges + open) * 100) / 100;
     }
+    const HISTORY_LOTS = 44e3;
     const REG = {
         up: {
             mu: .22,
@@ -3368,6 +3703,7 @@ var MAARG_MP = (function (exports) {
         return nextWeek && nextWeek.getMonth() !== date.getMonth() ? "monthly" : "weekly";
     }
     function genRealisticIntraday(I) {
+        var _a, _b;
         const { rnd, randn, DAY, tod, todN } = I;
         const pick = (list) => {
             let u = rnd(), acc = 0;
@@ -3396,8 +3732,8 @@ var MAARG_MP = (function (exports) {
                 anchor = lp;
             }
             left--;
-            const R = REG[regime], sd = Math.sqrt(vr) * R.vol, sm = sd / Math.sqrt(DAY);
-            const expiry = expiryOf(date, I.isTD);
+            const R = REG[regime], N = I.len ? I.len(d) : DAY, sd = Math.sqrt(vr) * R.vol * ((_a = I.vol) !== null && _a !== void 0 ? _a : 1), sm = sd / Math.sqrt(DAY);
+            const expiry = I.expiries === false ? null : expiryOf(date, I.isTD);
             let type = pick(TYPES[regime]);
             const regDir = regime === "up" ? 1 : regime === "down" ? -1 : 0;
             const dir = type === "trend" && regDir !== 0 && rnd() < .85 ? regDir : sgn();
@@ -3423,14 +3759,14 @@ var MAARG_MP = (function (exports) {
             const shockP = type === "news" ? 1 : regime === "volatile" ? .12 : .04;
             let shockAt = -1, shockLen = 0, shockSize = 0;
             if (rnd() < shockP) {
-                shockAt = ri(15, DAY - 30);
+                shockAt = ri(15, N - 30);
                 shockLen = ri(3, 8);
                 shockSize = sgn() * (.5 + .9 * rnd()) * sd;
                 if (type !== "news" && type !== "reversal")
                     type = "news";
             }
             let x = open;
-            for (let m = 0; m < DAY; m++) {
+            for (let m = 0; m < N; m++) {
                 const f = tod(m) / todN;
                 const late = expiry && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.45 : 1;
                 let drift = base;
@@ -3465,7 +3801,7 @@ var MAARG_MP = (function (exports) {
                     h,
                     l,
                     c,
-                    v: Math.max(1, Math.round(90 * tod(m) * dayVF * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .4) * vm * lateV))
+                    v: Math.max(1, Math.round((I.busy ? 1e3 * I.busy(m, N) : 90 * tod(m)) * dayVF * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .4) * vm * lateV))
                 };
                 x = c;
             }
@@ -3476,16 +3812,156 @@ var MAARG_MP = (function (exports) {
                 gap,
                 expiry
             });
-            const surprise = (x - lp - legA - legB - shockSize - base * DAY) / R.vol;
+            const surprise = (x - lp - legA - legB - shockSize - base * DAY) / R.vol / ((_b = I.vol) !== null && _b !== void 0 ? _b : 1);
             vr = Math.min(.016 ** 2, Math.max(.0045 ** 2, 28e-7 + .09 * surprise * surprise + .86 * vr));
             lp = x;
         }
+        rawMin.length = k;
         return {
             rawMin,
             info,
             lp,
             vr
         };
+    }
+    const two$1 = (n) => String(n).padStart(2, "0");
+    const iso = (y, m, d) => `${y}-${two$1(m)}-${two$1(d)}`;
+    const wd = (y, m, d) => new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const nth = (y, m, day, n) => {
+        if (n)
+            return 1 + (day - wd(y, m, 1) + 7) % 7 + 7 * (n - 1);
+        const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        return last - (wd(y, m, last) - day + 7) % 7;
+    };
+    function goodFriday(y) {
+        const a = y % 19, b = Math.floor(y / 100), c = y % 100, h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30, l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114, d = new Date(Date.UTC(y, Math.floor(n / 31) - 1, n % 31 + 1) - 1728e5);
+        return iso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+    const US_EXTRA = new Set(["2018-12-05", "2025-01-09"]);
+    const usYears = new Map();
+    function us(y) {
+        let r = usYears.get(y);
+        if (r)
+            return r;
+        const off = new Set(), early = new Set(), keep = (m, d, saturday = true) => {
+            const w = wd(y, m, d);
+            if (w === 6 && !saturday)
+                return;
+            const x = new Date(Date.UTC(y, m - 1, d + (w === 6 ? -1 : w === 0 ? 1 : 0)));
+            off.add(iso(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate()));
+        };
+        keep(1, 1, false);
+        off.add(iso(y, 1, nth(y, 1, 1, 3)));
+        off.add(iso(y, 2, nth(y, 2, 1, 3)));
+        off.add(goodFriday(y));
+        off.add(iso(y, 5, nth(y, 5, 1, 0)));
+        if (y >= 2022)
+            keep(6, 19);
+        keep(7, 4);
+        off.add(iso(y, 9, nth(y, 9, 1, 1)));
+        const t = nth(y, 11, 4, 4);
+        off.add(iso(y, 11, t));
+        keep(12, 25);
+        early.add(iso(y, 11, t + 1));
+        for (const [m, d] of [[7, 3], [12, 24]]) {
+            const w = wd(y, m, d);
+            if (w >= 1 && w <= 4 && !off.has(iso(y, m, d)))
+                early.add(iso(y, m, d));
+        }
+        r = {
+            off,
+            early
+        };
+        usYears.set(y, r);
+        return r;
+    }
+    const usHoliday = (day) => US_EXTRA.has(day) || us(Number(day.slice(0, 4))).off.has(day);
+    const usEarly = (day) => us(Number(day.slice(0, 4))).early.has(day);
+    const usShape = (x) => .6 + 1.75 * Math.exp(-x * 390 / 32) + 1.15 * Math.exp(-(1 - x) * 390 / 24);
+    const usMean = (() => {
+        let s = 0;
+        for (let m = 0; m < 390; m++)
+            s += usShape((m + .5) / 390);
+        return s / 390;
+    })();
+    const MARKETS = {
+        nifty: {
+            id: "nifty",
+            name: "NIFTY",
+            full: "NIFTY 50",
+            zone: "Asia/Kolkata",
+            open: 555,
+            minutes: 375,
+            holiday: (d) => NSE_HOLIDAYS.has(d),
+            short: () => null,
+            money: "₹",
+            pointValue: 65,
+            minLot: 1,
+            lotStep: 1,
+            unit: "lots",
+            step: 1,
+            options: true,
+            margin: null,
+            closeOut: .5,
+            fee: null,
+            volume: null,
+            busy: null,
+            history: {
+                from: null,
+                to: 24e3,
+                last: "2026-11-27",
+                vol: 1
+            }
+        },
+        nas100: {
+            id: "nas100",
+            name: "NAS100",
+            full: "Nasdaq-100 (Micro E-mini)",
+            zone: "America/New_York",
+            open: 570,
+            minutes: 390,
+            holiday: usHoliday,
+            short: (d) => usEarly(d) ? 210 : null,
+            money: "$",
+            pointValue: 1,
+            minLot: .1,
+            lotStep: .1,
+            unit: "contracts",
+            step: 1,
+            options: false,
+            margin: .05,
+            closeOut: .5,
+            fee: 0,
+            volume: 3e6,
+            busy: (m, n) => usShape((m + .5) / n) / usMean,
+            history: {
+                from: 16e3,
+                to: 27900,
+                last: "2026-12-21",
+                vol: 1.25
+            }
+        }
+    };
+    const FX_DEFAULTS = {
+        rate: 92.35,
+        lot: 1,
+        margin: 5,
+        volume: 3e6
+    };
+    const FX_LIMITS = {
+        rate: [20, 300],
+        lot: [.1, 100],
+        margin: [1, 50],
+        volume: [2e5, 2e7]
+    };
+    function fxPrefsOf(saved) {
+        const s = saved && typeof saved === "object" ? saved : {}, out = Object.assign({}, FX_DEFAULTS);
+        for (const k of Object.keys(FX_DEFAULTS)) {
+            const v = Number(s[k]), [a, b] = FX_LIMITS[k];
+            if (v >= a && v <= b)
+                out[k] = v;
+        }
+        return out;
     }
     const HOME_ZONE = "Asia/Kolkata";
     const makers = new Map();
@@ -3559,9 +4035,585 @@ var MAARG_MP = (function (exports) {
         const w = wallOf(shown, ms);
         return `${two(w.d)} ${MON$1[w.mo - 1]}${year ? ` '${two(w.y % 100)}` : ""}`;
     };
+    const DESKS = [
+        "om",
+        "bp",
+        "hg",
+        "nz",
+        "rt"
+    ];
+    const DAY_BEATS = 112500;
+    const keyOf$1 = (i) => `${i.exp}|${i.K}|${i.type}`;
+    const open = (k) => {
+        const [e, K, type] = k.split("|");
+        return {
+            exp: +e,
+            K: +K,
+            type
+        };
+    };
+    const clamp$1 = (x, a, b) => Math.max(a, Math.min(b, x));
+    const tick = (px) => Math.round(px * 20);
+    const SHAPE = [
+        .5,
+        .75,
+        .95,
+        1.1,
+        1.2,
+        1.25,
+        1.25,
+        1.2,
+        1.15,
+        1.1,
+        1.05,
+        1,
+        .95,
+        .9,
+        .85,
+        .8,
+        .75,
+        .7,
+        .65,
+        .6,
+        .55,
+        .5,
+        .45,
+        .4
+    ];
+    const WAITS = [
+        [0, 0],
+        [.22, .12],
+        [.07, .1],
+        [.08, .1],
+        [.12, .14]
+    ];
+    const TAKES = [
+        [4, .35],
+        [3, .7],
+        [1, .83],
+        [2, .89],
+        [0, 1]
+    ];
+    const NEAREST = .8;
+    const MONTHS = [.07, .02];
+    const WEEKS = [
+        .09,
+        .02,
+        .01
+    ];
+    const LATE = 103500;
+    const upTo = (m) => .75 * m + 27.5 * (1 - Math.exp(-m / 25)) + 20 * (Math.exp((m - 375) / 40) - Math.exp(-9.375));
+    const ALL = upTo(375);
+    const doneBy = (beat) => upTo(clamp$1(beat, 0, DAY_BEATS) / 300) / ALL;
+    const uneven$1 = (p, t) => {
+        let x = Math.imul(p ^ t << 9, 73244475);
+        x = Math.imul(x ^ x >>> 16, 73244475);
+        return .7 + ((x ^ x >>> 16) >>> 0) % 1e3 / 1650;
+    };
+    var OptionMarket = class {
+        constructor(src, w, lot = 65) {
+            this.tap = null;
+            this.list = [];
+            this.sum = [];
+            this.lines = new Map();
+            this.part = new Map();
+            this.exps = {
+                at: -1,
+                e: []
+            };
+            this.W = [
+                1,
+                0,
+                0,
+                0,
+                0
+            ];
+            this.to = 0;
+            this.far = 1;
+            this.w = w;
+            this.lot = lot;
+            if ("v" in src) {
+                this.d = src;
+                return;
+            }
+            this.d = {
+                v: 1,
+                rs: src.seed >>> 0 || 1,
+                day: -1,
+                bt: 0,
+                from: 0,
+                busy: 1,
+                want: src.want,
+                base: 0,
+                lots: 0,
+                val: 0,
+                c: {},
+                cash: {
+                    om: 0,
+                    bp: 0,
+                    hg: 0,
+                    nz: 0,
+                    rt: 0
+                },
+                eat: {},
+                mem: [],
+                tb: null
+            };
+        }
+        rnd() {
+            let r = this.d.rs | 0;
+            r = r + 0x6d2b79f5 | 0;
+            this.d.rs = r;
+            let t = Math.imul(r ^ r >>> 15, 1 | r);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        }
+        randn() {
+            let u = 0, v = 0;
+            while (!u)
+                u = this.rnd();
+            while (!v)
+                v = this.rnd();
+            return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+        }
+        share(i, S, wide) {
+            const z = Math.log(i.K / S) / wide * (i.type === "CE" ? 1 : -1);
+            return (z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / .4)) * (i.K % 500 === 0 ? 1.4 : i.K % 100 === 0 ? 1.15 : .75);
+        }
+        T(exp) {
+            return timeToExpiry(exp, this.d.day, this.d.tb[0]);
+        }
+        wide(exp) {
+            return Math.max(.0035, .12 * Math.sqrt(this.T(exp)));
+        }
+        table(look = false) {
+            var _a;
+            const d = this.d, m = Math.min(374, Math.floor(d.bt / 300)), now = this.w.spot(), b = d.tb, old = !b || !look && (m >= b[0] + 3 || Math.abs(now - b[1]) > 12 || m === 374 && b[0] !== 374);
+            if (!old && this.list.length)
+                return;
+            if (old)
+                d.tb = [
+                    m,
+                    now,
+                    this.w.iv()
+                ];
+            const [m0, S, iv] = d.tb, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500;
+            if (this.exps.at !== at)
+                this.exps = {
+                    at,
+                    e: this.w.expiries(m0)
+                };
+            this.list = [];
+            this.sum = [];
+            this.lines.clear();
+            this.part.clear();
+            let weeks = 0, months = 0, all = 0, n = 0;
+            for (const e of this.exps.e) {
+                const T = this.T(e.d);
+                if (T <= 0)
+                    continue;
+                const part = n++ === 0 ? NEAREST : (_a = (e.monthly ? MONTHS[months++] : WEEKS[weeks++])) !== null && _a !== void 0 ? _a : .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
+                let sum = 0;
+                for (let K = mid - far; K <= mid + far; K += by) {
+                    const vol = skewIv(iv, K, S, e.d, d.day, m0);
+                    for (const type of ["CE", "PE"]) {
+                        const i = {
+                            type,
+                            K,
+                            exp: e.d
+                        }, s = this.share(i, S, wide);
+                        if (s < .02)
+                            continue;
+                        const p = Math.max(.05, bsFull(S, K, T, vol, type).p) * s;
+                        sum += p;
+                        L.push([
+                            i,
+                            s,
+                            p
+                        ]);
+                    }
+                }
+                const per = step * part / Math.max(1e-6, sum);
+                this.part.set(e.d, per);
+                for (const [i, s, p] of L)
+                    if (p / sum * part > 6e-4) {
+                        const x = this.make(i, s * per);
+                        all += p / sum * part;
+                        this.list.push(x);
+                        this.sum.push(all);
+                    }
+            }
+        }
+        make(i, L) {
+            const k = keyOf$1(i), x = {
+                i,
+                k,
+                L,
+                unit: Math.max(1, L * 1.6)
+            };
+            this.lines.set(k, x);
+            return x;
+        }
+        line(i, look = false) {
+            var _a, _b;
+            this.table(look);
+            return (_a = this.lines.get(keyOf$1(i))) !== null && _a !== void 0 ? _a : this.make(i, ((_b = this.part.get(i.exp)) !== null && _b !== void 0 ? _b : 0) * this.share(i, this.d.tb[1], this.wide(i.exp)));
+        }
+        waits(x, n) {
+            const h = this.d.c[x.k], W = this.W, L = Math.max(.5, x.L);
+            W[0] = 1;
+            for (let g = 1; g < 5; g++) {
+                this.aim(g, x.i);
+                const over = ((h ? h[1 + g] : 0) / L - this.to) / this.far, w = WAITS[g][n] * clamp$1(1 + (n ? -over : over), .1, 1.8);
+                W[g] = w;
+                W[0] -= w;
+            }
+            return W;
+        }
+        get mood() {
+            const m = this.d.mem;
+            return m.length ? clamp$1((this.w.spot() - m[0]) / 25, -1, 1) : 0;
+        }
+        aim(g, i) {
+            const up = i.type === "CE" ? 1 : -1;
+            if (g === 3) {
+                const late = this.d.bt > LATE;
+                this.to = late ? 0 : 2 * this.mood * up;
+                this.far = late ? 2 : 6;
+            }
+            else if (g === 4) {
+                this.to = 3 + 2 * this.mood * up;
+                this.far = 9;
+            }
+            else if (g === 1) {
+                this.to = -5;
+                this.far = 9;
+            }
+            else if (g === 2) {
+                this.to = up < 0 ? 3 : -2;
+                this.far = 8;
+            }
+            else {
+                this.to = 0;
+                this.far = 6;
+            }
+        }
+        at(x, s, p, l, t) {
+            return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven$1(p * 2 + (s > 0 ? 1 : 0) + x.i.K * 7 + (x.i.type === "CE" ? 3 : 0), t)));
+        }
+        gone(k, s) {
+            const e = this.d.eat[k];
+            return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(.5, this.d.bt - e[2])) : 0;
+        }
+        depth(i, n = 20) {
+            const q = this.w.quote(i);
+            if (q.expired || !this.d.tb)
+                return {
+                    b: [],
+                    a: []
+                };
+            const x = this.line(i, true), t = Math.floor(this.d.bt / 300);
+            const f = (s) => {
+                let left = this.gone(x.k, s);
+                const best = tick(s > 0 ? q.ask : q.bid), out = [];
+                for (let l = 0; l < 24 && out.length < n; l++) {
+                    const p = best + s * l;
+                    if (p < 1)
+                        break;
+                    const there = this.at(x, s, p, l, t), e = Math.min(left, there);
+                    left -= e;
+                    if (there > e)
+                        out.push([p / 20, there - e]);
+                }
+                return out;
+            };
+            return {
+                b: f(-1),
+                a: f(1)
+            };
+        }
+        lotsTo(i, s, n, lim) {
+            let sum = 0;
+            for (const [p, x] of this.depth(i, n)[s > 0 ? "a" : "b"]) {
+                if (lim != null && (s > 0 ? p > lim + 1e-9 : p < lim - 1e-9))
+                    break;
+                sum += x;
+            }
+            return sum;
+        }
+        estimate(i, s, lots) {
+            let left = lots, val = 0;
+            for (const [p, x] of this.depth(i, 24)[s > 0 ? "a" : "b"]) {
+                const f = Math.min(left, x);
+                val += f * p;
+                left -= f;
+                if (left <= 0)
+                    return val / lots;
+            }
+            return null;
+        }
+        take(who, i, s, lots, n = 24, lim) {
+            const q = this.w.quote(i);
+            if (q.expired || !(lots > 0))
+                return {
+                    f: 0,
+                    val: 0
+                };
+            return this.walk(who, DESKS.indexOf(who), this.line(i), q, s, lots, n, lim);
+        }
+        walk(who, me, x, q, s, lots, n, lim) {
+            var _a;
+            const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = Math.floor(d.bt / 300), was = this.gone(x.k, s);
+            let left = lots, val = 0, off = was, seen = 0;
+            for (let l = 0; l < 24 && left > 0 && seen < n; l++) {
+                const p = best + s * l;
+                if (p < 1 || lim != null && (s > 0 ? p > end : p < end))
+                    break;
+                let there = this.at(x, s, p, l, t);
+                if (off > 0) {
+                    const e = Math.min(off, there);
+                    off -= e;
+                    there -= e;
+                    if (!there)
+                        continue;
+                }
+                seen++;
+                const f = Math.min(left, Math.floor(there * free));
+                left -= f;
+                val += f * p;
+            }
+            const f = lots - left;
+            if (!f)
+                return {
+                    f: 0,
+                    val: 0
+                };
+            const R = (_a = d.c[x.k]) !== null && _a !== void 0 ? _a : (d.c[x.k] = [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]), main = me === 0 ? 1 : 0;
+            let rest = f, money = val;
+            R[0] += f;
+            d.lots += f;
+            d.val += val;
+            for (let g = 1; g < 5; g++)
+                if (g !== me && g !== main) {
+                    const y = Math.floor(f * W[g] / free);
+                    if (y > 0) {
+                        const v = Math.round(val * y / f);
+                        rest -= y;
+                        money -= v;
+                        this.deal(g, x.k, R, who, s, y, v);
+                    }
+                }
+            if (rest > 0)
+                this.deal(main, x.k, R, who, s, rest, money);
+            if (me >= 0) {
+                R[1 + me] += s * f;
+                d.cash[DESKS[me]] -= s * val;
+            }
+            const o = this.gone(x.k, -s);
+            d.eat[x.k] = s > 0 ? [
+                was + f,
+                o,
+                d.bt
+            ] : [
+                o,
+                was + f,
+                d.bt
+            ];
+            return {
+                f,
+                val: val / 20
+            };
+        }
+        deal(g, k, R, who, s, y, v) {
+            R[1 + g] -= s * y;
+            this.d.cash[DESKS[g]] += s * v;
+            if (this.tap)
+                this.tap(s > 0 ? who : DESKS[g], s > 0 ? DESKS[g] : who, k, y, v);
+        }
+        hand(g, i, s, lots, px) {
+            var _a;
+            const k = keyOf$1(i), R = (_a = this.d.c[k]) !== null && _a !== void 0 ? _a : (this.d.c[k] = [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]);
+            R[1 + DESKS.indexOf(g)] += s * lots;
+            this.d.cash[g] -= s * lots * px * 20;
+        }
+        order(v, most) {
+            var _a, _b;
+            const d = this.d, u = this.rnd(), g = TAKES.find((x) => u < x[1])[0], at = this.rnd() * this.sum[this.sum.length - 1];
+            if (g === 3 && d.bt > LATE)
+                return this.close(at);
+            let lo = 0, hi = this.sum.length - 1;
+            while (lo < hi) {
+                const m = lo + hi >> 1;
+                if (this.sum[m] < at)
+                    lo = m + 1;
+                else
+                    hi = m;
+            }
+            const x = this.list[lo], h = ((_b = (_a = d.c[x.k]) === null || _a === void 0 ? void 0 : _a[1 + g]) !== null && _b !== void 0 ? _b : 0) / x.L;
+            this.aim(g, x.i);
+            const s = this.rnd() < clamp$1(.5 + .5 * (this.to - h) / this.far, .06, .94) ? 1 : -1, q = this.w.quote(x.i);
+            if (q.expired)
+                return;
+            this.walk(DESKS[g], g, x, q, s, Math.min(Math.max(1, Math.round(v / tick(q.mid))), Math.ceil(x.L * most) + 2), Math.ceil(most * 1.3));
+        }
+        close(at) {
+            let n = 0;
+            for (const k in this.d.c)
+                if (this.d.c[k][4])
+                    n++;
+            if (!n)
+                return;
+            let j = Math.floor(at / this.sum[this.sum.length - 1] * n) % n, key = "";
+            for (const k in this.d.c)
+                if (this.d.c[k][4] && j-- === 0) {
+                    key = k;
+                    break;
+                }
+            const h = this.d.c[key][4], i = open(key), q = this.w.quote(i);
+            if (q.expired)
+                return;
+            const x = this.line(i);
+            this.walk("nz", 3, x, q, -Math.sign(h), Math.min(Math.abs(h), Math.ceil(x.L * 8) + 5), 8);
+        }
+        begin(day, from = 0) {
+            var _a;
+            const d = this.d;
+            d.day = day;
+            d.bt = d.from = from;
+            d.lots = d.val = d.base = 0;
+            d.eat = {};
+            d.mem = [];
+            d.tb = null;
+            for (const k of Object.keys(d.c)) {
+                const r = d.c[k];
+                r[0] = 0;
+                if (!(r[1] || r[2] || r[3] || r[4] || r[5]))
+                    delete d.c[k];
+            }
+            d.busy = clamp$1(Math.exp(this.randn() * .1) * (((_a = this.w.expiries(0)[0]) === null || _a === void 0 ? void 0 : _a.d) === day ? 1.08 : 1), .82, 1.22);
+            this.table();
+        }
+        resize(want) {
+            const d = this.d;
+            if (want === d.want)
+                return;
+            d.want = want;
+            d.from = d.bt;
+            d.base = d.val;
+            if (d.tb) {
+                d.tb = null;
+                this.table();
+            }
+        }
+        run(beats, n) {
+            const d = this.d, all = d.want * 1e7 / this.lot * 20 * d.busy, most = 6 * Math.max(1, beats / n);
+            for (let j = 1; j <= n; j++) {
+                const was = d.bt;
+                d.bt += Math.round(beats * j / n) - Math.round(beats * (j - 1) / n);
+                if (!was || Math.floor(d.bt / 300) !== Math.floor(was / 300)) {
+                    if (d.mem.length > 6)
+                        d.mem.shift();
+                    d.mem.push(this.w.spot());
+                }
+                this.table();
+                const due = all * (doneBy(d.bt) - doneBy(d.from)) - (d.val - d.base);
+                if (due > 0)
+                    this.order(due * Math.exp(this.randn() * .7 - .1), most);
+            }
+            if (d.bt % 40 < beats) {
+                for (const k in d.eat)
+                    if (d.bt - d.eat[k][2] > 40)
+                        delete d.eat[k];
+            }
+        }
+        full() {
+            this.d.eat = {};
+        }
+        expire(exp, S) {
+            for (const k of Object.keys(this.d.c)) {
+                const i = open(k);
+                if (i.exp !== exp)
+                    continue;
+                const v = Math.round(Math.max(0, i.type === "CE" ? S - i.K : i.K - S) * 20), r = this.d.c[k];
+                DESKS.forEach((g, n) => {
+                    this.d.cash[g] += r[1 + n] * v;
+                });
+                delete this.d.c[k];
+            }
+        }
+        get today() {
+            return {
+                lots: this.d.lots,
+                crore: this.d.val / 20 * this.lot / 1e7
+            };
+        }
+        lotsOf(i) {
+            var _a, _b;
+            return (_b = (_a = this.d.c[keyOf$1(i)]) === null || _a === void 0 ? void 0 : _a[0]) !== null && _b !== void 0 ? _b : 0;
+        }
+        worth() {
+            const v = [
+                0,
+                0,
+                0,
+                0,
+                0
+            ], out = {};
+            for (const k in this.d.c) {
+                const r = this.d.c[k];
+                if (r[1] || r[2] || r[3] || r[4] || r[5]) {
+                    const p = this.w.quote(open(k)).ltp;
+                    for (let g = 0; g < 5; g++)
+                        v[g] += r[1 + g] * p;
+                }
+            }
+            DESKS.forEach((g, n) => {
+                out[g] = (v[n] + this.d.cash[g] / 20) * this.lot;
+            });
+            return out;
+        }
+        held() {
+            const e = new Set();
+            for (const k in this.d.c)
+                e.add(open(k).exp);
+            return [...e];
+        }
+        chain(exp) {
+            const out = {}, at = exp + "|";
+            for (const k in this.d.c)
+                if (k.startsWith(at) && this.d.c[k][0])
+                    out[k.slice(at.length)] = this.d.c[k][0];
+            return out;
+        }
+        positions(g) {
+            const n = 1 + DESKS.indexOf(g), out = [];
+            for (const k in this.d.c)
+                if (this.d.c[k][n])
+                    out.push({
+                        i: open(k),
+                        lots: this.d.c[k][n]
+                    });
+            return out;
+        }
+    };
     function makeMarket(seed, opt) {
-        var _a;
+        var _a, _b, _c, _d;
         opt = opt || {};
+        const def = (_a = opt.market) !== null && _a !== void 0 ? _a : MARKETS.nifty, NIFTY = def.id === "nifty", money = fxPrefsOf(opt.fx), perDay = def.volume == null ? null : money.volume;
         let rs = seed >>> 0 || 1;
         const rnd = () => {
             rs |= 0;
@@ -3578,7 +4630,7 @@ var MAARG_MP = (function (exports) {
                 v = rnd();
             return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
         };
-        const DAY = 375, OPEN = 555, ZONE = HOME_ZONE, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24e3;
+        const DAY = def.minutes, OPEN = def.open, ZONE = def.zone, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || def.history.to;
         const MON = [
             "Jan",
             "Feb",
@@ -3602,18 +4654,18 @@ var MAARG_MP = (function (exports) {
             "Fri",
             "Sat"
         ];
-        const HOL = (opt === null || opt === void 0 ? void 0 : opt.history) === "realistic" ? NSE_HOLIDAYS : new Set([
+        const OLD = (opt === null || opt === void 0 ? void 0 : opt.history) === "realistic" ? null : new Set([
             "2026-12-25",
             "2027-01-26",
             "2027-03-04",
             "2027-03-26"
         ]);
         const dkey = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-        const isTD = (d) => d.getDay() > 0 && d.getDay() < 6 && !HOL.has(dkey(d));
+        const isTD = (d) => d.getDay() > 0 && d.getDay() < 6 && !(OLD ? OLD.has(dkey(d)) : def.holiday(dkey(d)));
         const days = [];
         {
             const back = [];
-            const d = opt.histEnd ? new Date(opt.histEnd) : new Date(2026, 10, 27);
+            const d = opt.histEnd ? new Date(opt.histEnd) : new Date(def.history.last + "T00:00");
             while (back.length < HD + HI) {
                 if (isTD(d))
                     back.push(new Date(d));
@@ -3633,6 +4685,16 @@ var MAARG_MP = (function (exports) {
             }
         }
         ensureDay(LIVE0 + 120);
+        const lens = [], lenOf = (d) => {
+            var _a;
+            if (d < 0)
+                return DAY;
+            const v = lens[d];
+            if (v !== void 0)
+                return v;
+            ensureDay(d);
+            return lens[d] = (_a = def.short(dkey(days[d]))) !== null && _a !== void 0 ? _a : DAY;
+        };
         const opens = [];
         function utc(g) {
             const d = Math.max(0, Math.floor(g / DAY));
@@ -3654,8 +4716,12 @@ var MAARG_MP = (function (exports) {
                     hi = k - 1;
             }
             const m = Math.ceil((ms - utc(lo * DAY)) / 6e4);
-            return m >= DAY ? (lo + 1) * DAY : lo * DAY + Math.max(0, m);
+            return m >= lenOf(lo) ? (lo + 1) * DAY : lo * DAY + Math.max(0, m);
         }
+        const before = (g) => {
+            const d = Math.floor(g / DAY);
+            return g % DAY || d < 1 ? g - 1 : (d - 1) * DAY + lenOf(d - 1) - 1;
+        };
         const dayOf = (g) => {
             const w = wallOf(shownZone(), utc(g));
             return `${w.y}-${two(w.mo)}-${two(w.d)}`;
@@ -3666,14 +4732,14 @@ var MAARG_MP = (function (exports) {
                 return gAt(utcOf(shownZone(), y, mo, d, (h || 0) * 60 + (m || 0)));
             };
             const g = at(iso);
-            return dayOf(g) === iso || g > 0 && dayOf(g - 1) === iso ? g : at(dayOf(g));
+            return dayOf(g) === iso || g > 0 && dayOf(before(g)) === iso ? g : at(dayOf(g));
         }
         function minuteAt(iso, time) {
             const g = minuteFrom(iso, time);
-            return g % DAY === 0 && g > 0 && dayOf(g - 1) === iso && dayOf(g) !== iso ? g - 1 : g;
+            return g % DAY === 0 && g > 0 && dayOf(before(g)) === iso && dayOf(g) !== iso ? before(g) : g;
         }
         const clock = (g, after = 0, seconds = false) => clockText(utc(g) + after * 1e3, seconds), date = (g, year = false) => dateText(utc(g), year);
-        const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
+        const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(DAY - m) / 40);
         let todN = 0;
         for (let m = 0; m < DAY; m++)
             todN += tod(m) ** 2;
@@ -3691,26 +4757,45 @@ var MAARG_MP = (function (exports) {
                 h,
                 l,
                 c,
-                v: Math.round(DAY * 95 * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .3))
+                v: Math.round((perDay == null ? DAY * 95 : perDay * .8) * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .3))
             });
             vr = 42e-7 + .09 * r * r + .86 * vr;
             lp = c;
         }
         let histInfo = [];
         if ((opt === null || opt === void 0 ? void 0 : opt.history) === "realistic") {
-            const g = genRealisticIntraday({
-                rnd,
+            const g = genRealisticIntraday(Object.assign({ rnd,
                 randn,
-                days,
-                d0: HD,
-                n: HI,
-                DAY,
+                days, d0: HD, n: HI, DAY,
                 tod,
                 todN,
                 lp,
                 vr,
-                isTD
-            });
+                isTD }, NIFTY ? {} : {
+                len: lenOf,
+                vol: def.history.vol,
+                expiries: false,
+                busy: (_b = def.busy) !== null && _b !== void 0 ? _b : void 0
+            }));
+            if (def.history.from != null) {
+                const N = g.rawMin.length, miss = Math.log(def.history.to / def.history.from) - (g.lp - g.rawMin[0].o);
+                g.rawMin.forEach((b, i) => {
+                    const a = miss * i / N, z = miss * (i + 1) / N;
+                    b.o += a;
+                    b.c += z;
+                    b.h += Math.max(a, z);
+                    b.l += Math.min(a, z);
+                });
+                g.lp += miss;
+            }
+            if (perDay != null) {
+                let sum = 0;
+                for (const b of g.rawMin)
+                    sum += b.v;
+                const k = perDay * HI / sum;
+                for (const b of g.rawMin)
+                    b.v = Math.max(1, Math.round(b.v * k));
+            }
             for (const b of g.rawMin)
                 rawMin.push(b);
             histInfo = g.info;
@@ -3766,7 +4851,14 @@ var MAARG_MP = (function (exports) {
             };
         });
         const FIRST_INTRA_G = INTRA0 * DAY;
-        const eng = (_a = opt.engine) !== null && _a !== void 0 ? _a : makeSim(seed * 7 + 3, { start: M[M.length - 1].c });
+        const eng = (_c = opt.engine) !== null && _c !== void 0 ? _c : makeSim(seed * 7 + 3, Object.assign({ start: M[M.length - 1].c }, NIFTY ? {} : { market: {
+                DAY,
+                open: OPEN,
+                len: (k) => lenOf(LIVE0 + k),
+                busy: def.busy,
+                unit: perDay == null ? 1 : Math.max(1, Math.round(perDay / 39300)),
+                word: def.unit
+            } }));
         let engN = 0;
         function sync() {
             while (engN < eng.candles.length) {
@@ -3804,6 +4896,7 @@ var MAARG_MP = (function (exports) {
         function liveSteps(n) {
             for (let i = 0; i < n; i++) {
                 eng.fn.step();
+                optStep();
                 if (A.orders.length) {
                     sync();
                     S.cursor = frontierG();
@@ -3828,8 +4921,10 @@ var MAARG_MP = (function (exports) {
             }
             const before = eng.candles.length;
             let guard = 0;
-            while (eng.candles.length === before && guard++ < 200)
+            while (eng.candles.length === before && guard++ < 200) {
                 eng.fn.step();
+                optStep();
+            }
             sync();
             S.cursor = frontierG();
         }
@@ -4120,9 +5215,10 @@ var MAARG_MP = (function (exports) {
             return skewIv(ivAtm(), K, Sp, expD, n.d, n.m);
         }
         function quote(inst, atSpot) {
+            var _a, _b;
             const Sp = atSpot == null ? spot() : atSpot;
             if (inst.type === "FUT") {
-                const t = isLive() && atSpot == null ? eng.touch : null;
+                const t = !isLive() || atSpot != null ? null : NIFTY && !eng.deep ? eng.touch : [(_a = eng.fn.bestBid()) !== null && _a !== void 0 ? _a : Sp - 1, (_b = eng.fn.bestAsk()) !== null && _b !== void 0 ? _b : Sp + 1];
                 return {
                     mid: Sp,
                     bid: t ? t[0] : Sp - .5,
@@ -4137,18 +5233,31 @@ var MAARG_MP = (function (exports) {
             const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows = [];
             for (let k = -width; k <= width; k++) {
                 const K = atm + k * 50;
-                rows.push({
+                const c = quote({
+                    type: "CE",
                     K,
-                    ce: quote({
+                    exp: expD
+                }), p = quote({
+                    type: "PE",
+                    K,
+                    exp: expD
+                });
+                if (O && isLive()) {
+                    c.v = O.lotsOf({
                         type: "CE",
                         K,
                         exp: expD
-                    }),
-                    pe: quote({
+                    });
+                    p.v = O.lotsOf({
                         type: "PE",
                         K,
                         exp: expD
-                    })
+                    });
+                }
+                rows.push({
+                    K,
+                    ce: c,
+                    pe: p
                 });
             }
             return {
@@ -4157,9 +5266,211 @@ var MAARG_MP = (function (exports) {
                 spot: Sp
             };
         }
-        const A = newAccount(opt.lot || 65, 5e5);
+        let O = null, optFrom = 0, ivNow = {
+            step: -1,
+            last: NaN,
+            v: 0
+        };
+        const ivLive = () => {
+            if (ivNow.step === eng.step && ivNow.last === eng.last)
+                return ivNow.v;
+            sync();
+            const i = M.length - 1, v = ivAtmAt(i, (k) => {
+                let x = k < i ? ivMin.get(M[k].g) : void 0;
+                if (x === void 0) {
+                    x = ivAt(k);
+                    if (k < i)
+                        ivMin.set(M[k].g, x);
+                }
+                return x;
+            });
+            ivNow = {
+                step: eng.step,
+                last: eng.last,
+                v
+            };
+            return v;
+        };
+        let then = null;
+        const world = {
+            spot: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last; },
+            iv: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.iv) !== null && _a !== void 0 ? _a : ivLive(); },
+            quote: (i) => { var _a, _b, _c; return optionQuote(i.type, i.K, i.exp, (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last, LIVE0 + eng.cur.day, (_b = then === null || then === void 0 ? void 0 : then.m) !== null && _b !== void 0 ? _b : eng.cur.m, (_c = then === null || then === void 0 ? void 0 : then.iv) !== null && _c !== void 0 ? _c : ivLive()); },
+            expiries: (m) => {
+                const d = LIVE0 + eng.cur.day;
+                ensureDay(d + 80);
+                return expiryDays(d, m, (i) => days[i], isTD);
+            }
+        };
+        function optStep() {
+            const now = optNow(15);
+            if (now) {
+                now.resize(eng.ctl.opt);
+                now.run(15, 6);
+                now.full();
+            }
+        }
+        const optSet = () => {
+            if (!eng.step)
+                return;
+            const now = optNow(0);
+            if (now) {
+                now.resize(eng.ctl.opt);
+                now.full();
+            }
+        };
+        function optNow(ahead) {
+            if (!NIFTY || opt.engine || !eng.ctl.opt || eng.step <= optFrom)
+                return null;
+            const d = LIVE0 + eng.cur.day;
+            if (O && O.d.day === d)
+                return O;
+            const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead;
+            sync();
+            const first = M.length - 1 - eng.cur.m, minute = (i) => ({
+                i,
+                last: M[i].c,
+                m: M[i].m,
+                iv: ivAtmAt(i, (k) => {
+                    let x = ivMin.get(M[k].g);
+                    if (x === void 0)
+                        ivMin.set(M[k].g, x = ivAt(k));
+                    return x;
+                })
+            });
+            if (first < M.length - 1)
+                then = minute(first);
+            O = new OptionMarket({
+                seed: Math.imul(seed * 31 + d, 0x9e3779b1) >>> 0,
+                want: eng.ctl.opt
+            }, world, A.lot);
+            O.begin(d);
+            for (let i = first; i < M.length - 1; i++) {
+                then = minute(i);
+                O.run(300, 120);
+            }
+            then = null;
+            if (at > O.d.bt)
+                O.run(at - O.d.bt, Math.max(1, Math.round((at - O.d.bt) / 2.5)));
+            return O;
+        }
+        const optionsFrom = (step) => {
+            optFrom = step;
+        };
+        const ft = {
+            day: -1,
+            i: 0,
+            lots: 0,
+            val: 0
+        }, addFut = (c) => {
+            let v = 0;
+            for (const p in c.fp)
+                v += (c.fp[p][0] + c.fp[p][1]) * +p;
+            return [c.v, v];
+        };
+        function turnover() {
+            var _a;
+            if (!NIFTY || opt.engine || !eng.ctl.fut || !eng.cur)
+                return null;
+            const n = eng.candles.length - 1, d = eng.cur.day;
+            if (ft.day !== d) {
+                ft.day = d;
+                ft.lots = ft.val = 0;
+                ft.i = n;
+                while (ft.i > 0 && eng.candles[ft.i - 1].day === d)
+                    ft.i--;
+            }
+            for (; ft.i < n; ft.i++) {
+                const [a, b] = addFut(eng.candles[ft.i]);
+                ft.lots += a;
+                ft.val += b;
+            }
+            const [a, b] = addFut(eng.cur), o = O && O.d.day === LIVE0 + d ? O.today : {
+                lots: 0,
+                crore: 0
+            };
+            return [
+                ft.lots + a,
+                (ft.val + b) * A.lot / 1e7,
+                o.lots,
+                o.crore,
+                eng.ctl.fut,
+                (_a = eng.ctl.opt) !== null && _a !== void 0 ? _a : 0
+            ];
+        }
+        function depth(i, n = 20) {
+            if (!isLive() || opt.engine)
+                return null;
+            if (i.type !== "FUT")
+                return O ? O.depth(i, n) : null;
+            if (!eng.deep)
+                return null;
+            const f = (m, px) => px.slice(0, n).map((p) => [p, m.get(p).reduce((x, r) => x + r.q, 0)]);
+            return {
+                b: f(eng.bids, eng.bidPx),
+                a: f(eng.asks, eng.askPx)
+            };
+        }
+        function dealAt(i, side, qty, best, take) {
+            if (!isLive() || opt.engine || (i.type === "FUT" ? !eng.deep : !O))
+                return best;
+            const lots = qty / A.lot, s = side > 0 ? 1 : -1;
+            let left = lots, val = 0, last = best;
+            if (i.type === "FUT") {
+                const m = s > 0 ? eng.asks : eng.bids;
+                for (const p of s > 0 ? eng.askPx : eng.bidPx) {
+                    const f = Math.min(left, m.get(p).reduce((x, r) => x + r.q, 0));
+                    val += f * p;
+                    left -= f;
+                    last = p;
+                    if (left <= 0)
+                        break;
+                }
+            }
+            else if (O) {
+                for (const [p, x] of O.depth(i, 24)[s > 0 ? "a" : "b"]) {
+                    const f = Math.min(left, x);
+                    val += f * p;
+                    left -= f;
+                    last = p;
+                    if (left <= 0)
+                        break;
+                }
+                if (take)
+                    O.take("you", i, s, lots);
+            }
+            else
+                return best;
+            return lots > 0 ? Math.round((val + left * last) / lots * 1e4) / 1e4 : best;
+        }
+        let histV = null, histD = null, histK = 1;
+        function historyFor(fut) {
+            const n = rawMin.length, k = Math.round(fut * 1e7 / (M[n - 1].c * A.lot) / HISTORY_LOTS * 1e3) / 1e3;
+            if (!NIFTY || !(k > 0) || k === histK)
+                return;
+            histK = k;
+            histV !== null && histV !== void 0 ? histV : (histV = Uint32Array.from({ length: n }, (_, i) => M[i].v));
+            histD !== null && histD !== void 0 ? histD : (histD = Uint32Array.from(hDaily, (b) => b.v));
+            for (let i = 0; i < n; i++)
+                M[i].v = Math.max(1, Math.round(histV[i] * k));
+            hDaily.forEach((b, i) => {
+                b.v = Math.round(histD[i] * k);
+            });
+            vw.pv.length = vw.v.length = 0;
+            S.gen++;
+        }
+        const A = NIFTY ? newAccount(opt.lot || 65, 5e5) : newAccount(1, 5e5, {
+            rate: money.rate,
+            value: money.rate * def.pointValue * money.lot,
+            min: def.minLot,
+            step: def.lotStep,
+            max: 1e4,
+            margin: money.margin / 100,
+            closeOut: def.closeOut,
+            fee: ((_d = def.fee) !== null && _d !== void 0 ? _d : 0) * money.lot
+        });
         const ikey$1 = ikey;
-        const iname = (i) => i.type === "FUT" ? "NIFTY SIM FUT" : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
+        const iname = (i) => i.type === "FUT" ? NIFTY ? "NIFTY SIM FUT" : def.name : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
         const stamp = () => {
             const n = now();
             return dlabel(n.d) + " " + hhmm(n.m);
@@ -4173,6 +5484,7 @@ var MAARG_MP = (function (exports) {
             cursor: () => S.cursor,
             iname,
             strict: true,
+            deal: (i, side, qty, best) => dealAt(i, side, qty, best, true),
             over: (exp) => now().d > exp || eng.step % (eng.SPC * DAY) === 0
         };
         const place$1 = (o) => place(A, view, o);
@@ -4192,6 +5504,10 @@ var MAARG_MP = (function (exports) {
         const tidyPaper = () => tidy(A);
         S.gen = 0;
         return {
+            def,
+            fx: money,
+            lenOf,
+            before,
             histInfo,
             S,
             M,
@@ -4240,6 +5556,15 @@ var MAARG_MP = (function (exports) {
             ivAtm,
             quote,
             chain,
+            turnover,
+            depth,
+            dealAt,
+            optionsFrom,
+            optSet,
+            historyFor,
+            get options() {
+                return O;
+            },
             A,
             ikey: ikey$1,
             iname,
@@ -4528,11 +5853,13 @@ var MAARG_MP = (function (exports) {
         "mm",
         "hf",
         "bp",
+        "hg",
         "rt",
         "nz",
         "om"
     ];
-    const IMPACT = .035;
+    const HUNT = 1.6;
+    const IMPACT = .028;
     const NORMAL = {
         mm: 1,
         hfAgg: 1,
@@ -4547,31 +5874,42 @@ var MAARG_MP = (function (exports) {
     const fmt = (p) => Math.round(p).toLocaleString("en-IN");
     const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
     const TOD_AVG = .877;
-    const LOTS_A_STEP = 4.5;
+    const BASE_LOTS = 41700;
+    const LOTS_A_STEP = BASE_LOTS / DAY_STEPS$1 * .92;
     const LADDER = [
-        10,
-        13,
-        16,
-        19,
+        20,
+        25,
+        30,
+        33,
+        35,
+        36,
+        36,
+        36,
+        35,
+        34,
+        33,
+        31,
+        29,
+        27,
+        25,
+        23,
         21,
-        22,
-        22,
-        21,
         19,
+        18,
         17,
+        16,
         15,
-        13,
-        11,
-        9,
-        7,
-        6
+        14,
+        13
     ];
     const DEEP = LADDER.length;
+    const NEAR = 800;
     const uneven = (p, t) => {
         let x = Math.imul(p ^ t << 9, 73244475);
         x = Math.imul(x ^ x >>> 16, 73244475);
         return .8 + ((x ^ x >>> 16) >>> 0) % 1e3 / 2500;
     };
+    const GAP = .0024;
     const FIRST = {
         mode: "calm",
         dir: 1,
@@ -4600,7 +5938,8 @@ var MAARG_MP = (function (exports) {
     };
     var ArenaEngine = class {
         constructor(src) {
-            var _a;
+            var _a, _b, _c, _d, _e, _f;
+            var _g, _h;
             this.fills = [];
             this.events = [];
             this.bids = new Map();
@@ -4613,6 +5952,12 @@ var MAARG_MP = (function (exports) {
             this.inRun = false;
             if ("v" in src) {
                 const d = this.d = JSON.parse(JSON.stringify(src));
+                (_a = d.z) !== null && _a !== void 0 ? _a : (d.z = 1);
+                (_b = d.val) !== null && _b !== void 0 ? _b : (d.val = 0);
+                for (const b of BOTS) {
+                    (_c = (_g = d.P)[b]) !== null && _c !== void 0 ? _c : (_g[b] = [0, 0]);
+                    (_d = (_h = d.cap)[b]) !== null && _d !== void 0 ? _d : (_h[b] = d.cap.nz);
+                }
                 if (d.mk == null) {
                     d.mk = {
                         mid: d.last,
@@ -4666,6 +6011,8 @@ var MAARG_MP = (function (exports) {
                 hi: x,
                 lo: x,
                 vol: 0,
+                val: 0,
+                z: (_e = src.z) !== null && _e !== void 0 ? _e : 1,
                 bt: 0,
                 bh: x,
                 bl: x,
@@ -4687,7 +6034,7 @@ var MAARG_MP = (function (exports) {
                     x,
                     0
                 ],
-                cs: ((_a = src.before) !== null && _a !== void 0 ? _a : []).slice(-130).map((c) => c.slice(0, 5)),
+                cs: ((_f = src.before) !== null && _f !== void 0 ? _f : []).slice(-130).map((c) => c.slice(0, 5)),
                 book: [],
                 stops: [],
                 held: [],
@@ -4764,6 +6111,10 @@ var MAARG_MP = (function (exports) {
         }
         sgn() {
             return this.rnd() < .5 ? -1 : 1;
+        }
+        Z(q) {
+            const z = this.d.z;
+            return z === 1 ? q : Math.max(1, Math.round(q * z));
         }
         bestBid() {
             return this.bidPx.length ? this.bidPx[0] : null;
@@ -4902,6 +6253,7 @@ var MAARG_MP = (function (exports) {
             if (px < d.bl)
                 d.bl = px;
             d.vol += f;
+            d.val += f * px;
             d.mk.stir = 1;
             const b = (_a = d.fp[px]) !== null && _a !== void 0 ? _a : (d.fp[px] = [0, 0]);
             b[s > 0 ? 0 : 1] += f;
@@ -4922,9 +6274,9 @@ var MAARG_MP = (function (exports) {
             M[0] -= s * f;
             M[1] += s * f * px;
             if (moves(taker))
-                d.fair += s * f * IMPACT;
+                d.fair += s * f * IMPACT / d.z;
             if (moves(m.o))
-                d.fair -= s * f * IMPACT;
+                d.fair -= s * f * IMPACT / d.z;
             if (taker[0] === "@")
                 this.fills.push({
                     o: taker,
@@ -4957,7 +6309,9 @@ var MAARG_MP = (function (exports) {
                 if (lim != null && (s > 0 ? px > lim : px < lim))
                     break;
                 const r = m.get(px)[0];
-                if (r.o === o && o[0] === "@") {
+                if (r.o === o) {
+                    if (o[0] !== "@")
+                        break;
                     this.drop(r);
                     this.fills.push({
                         o,
@@ -5078,7 +6432,7 @@ var MAARG_MP = (function (exports) {
                     this.hold(st.s, st.q, st.trig - st.s * this.ri(9, 14));
             }
             this.inRun = false;
-            if (lots >= 60)
+            if (lots >= 60 * d.z)
                 this.say("cascade", `${lots} lots of stop orders triggered near ${fmt(first)} and ran through the book; NIFTY reached ${fmt(d.last)}`);
         }
         hold(s, q, stop) {
@@ -5116,7 +6470,7 @@ var MAARG_MP = (function (exports) {
             return cs.length < 2 ? 0 : clamp((cs[cs.length - 1][3] - cs[0][0]) / 22, -1, 1);
         }
         size(o) {
-            return clamp(1 + this.pnl(o) / this.d.cap[o], .1, 1.5);
+            return clamp(1 + this.pnl(o) / (this.d.cap[o] * this.d.z), .1, 1.5);
         }
         worth(m) {
             const d = this.d, L = d.leg;
@@ -5190,8 +6544,8 @@ var MAARG_MP = (function (exports) {
         }
         makers() {
             var _a, _b, _c, _d;
-            const d = this.d, k = d.mk, inv = this.lots("mm"), m = d.ctl.mm;
-            const gap = d.fair + clamp(d.flow * .28, -7, 7) - clamp(inv * .018, -8, 8) - k.mid;
+            const d = this.d, k = d.mk, z = d.z, inv = this.lots("mm") / z, m = d.ctl.mm;
+            const gap = d.fair + clamp(d.flow / z * .04, -7, 7) - clamp(inv * .006, -8, 8) - k.mid;
             k.mid += clamp(gap * .2, -.5, .5);
             const at = Math.floor(k.mid), half = (Math.abs(gap) > 40 ? 2 : Math.abs(gap) > 14 ? 1 : 0) + (m < 1 ? Math.round((1 / Math.max(.2, m) - 1) * 1.2) : 0);
             if (!k.stir && at === k.at && half === k.half)
@@ -5210,7 +6564,7 @@ var MAARG_MP = (function (exports) {
             for (const r of [...this.mmA.values()])
                 if (r.p < high || r.p >= high + DEEP)
                     this.drop(r);
-            const edge = 3 + half, bb = this.bestBid(), ba = this.bestAsk(), bite = Math.round(24 * liq);
+            const edge = 3 + half, bb = this.bestBid(), ba = this.bestAsk(), bite = this.Z(Math.round(24 * liq));
             if (bb != null && bb >= k.mid + edge)
                 this.take("mm", -1, bite, Math.ceil(k.mid + edge));
             else if (ba != null && ba <= k.mid - edge)
@@ -5218,10 +6572,10 @@ var MAARG_MP = (function (exports) {
             let own = 0;
             for (let i = 0; i < 5; i++)
                 own += ((_b = (_a = this.mmB.get(low - i)) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0) + ((_d = (_c = this.mmA.get(high + i)) === null || _c === void 0 ? void 0 : _c.q) !== null && _d !== void 0 ? _d : 0);
-            const others = (this.lotsTo(-1, low - 4) + this.lotsTo(1, high + 4) - own) / 2, share = clamp(1.15 - others / (400 * liq), .6, 1);
-            const bf = inv > 640 ? .3 : inv > 320 ? .6 : 1, af = inv < -640 ? .3 : inv < -320 ? .6 : 1, t = Math.floor(d.step / 20);
+            const others = (this.lotsTo(-1, low - 4) + this.lotsTo(1, high + 4) - own) / 2, share = clamp(1.15 - others / (NEAR * liq * z), .6, 1);
+            const bf = inv > 1e3 ? .5 : inv > 500 ? .75 : 1, af = inv < -1e3 ? .5 : inv < -500 ? .75 : 1, t = Math.floor(d.step / 20);
             for (let i = 0; i < DEEP; i++) {
-                const base = LADDER[i] * liq * share;
+                const base = LADDER[i] * liq * share * z;
                 this.quote(1, low - i, base * bf * uneven(low - i, t));
                 this.quote(-1, high + i, base * af * uneven(high + i, t));
             }
@@ -5256,37 +6610,51 @@ var MAARG_MP = (function (exports) {
         noise() {
             const d = this.d, L = d.leg, p = Math.min(.9, .27 * d.act * (L.push === 2 ? 1.9 : L.push ? 1.3 : L.mode === "trend" ? .8 : L.mode === "calm" ? .7 : .95) * clamp(this.size("nz"), .5, 1)) * 3 / 15, u = this.rnd();
             if (u < p) {
-                const back = clamp(this.lots("nz") / 3e3, -1, 1) * .12, pb = .5 + clamp((d.fair - d.last) / 14, -1, 1) * .2 + (L.go > 0 ? 1 : -1) * (L.push ? .05 : .02) - back;
-                this.market("nz", this.rnd() < pb ? 1 : -1, this.ri(1, 7));
+                const back = clamp(this.lots("nz") / (3e3 * d.z), -1, 1) * .12, pb = .5 + clamp((d.fair - d.last) / 14, -1, 1) * .2 + (L.go > 0 ? 1 : -1) * (L.push ? .05 : .02) - back;
+                this.market("nz", this.rnd() < pb ? 1 : -1, this.Z(this.ri(1, 8)));
             }
             else if (u < p + .5 / 15) {
                 const s = this.sgn();
-                this.limit("nz", s, d.last - s * this.ri(1, 9), this.ri(2, 14), { exp: d.step + this.ri(5, 40) });
+                this.limit("hg", s, d.last - s * this.ri(1, 9), this.Z(this.ri(2, 14)), {
+                    exp: d.step + this.ri(5, 40),
+                    post: true
+                });
             }
             else if (u < p + .55 / 15) {
                 const s = this.sgn(), at = d.last - s * this.ri(8, 70);
-                this.limit("nz", s, at, this.ri(4, 22), { exp: d.step + this.ri(200, 1600) });
+                this.limit("hg", s, at, this.Z(this.ri(4, 22)), {
+                    exp: d.step + this.ri(200, 1600),
+                    post: true
+                });
             }
             else if (u < p + .564 / 15) {
                 const s = this.sgn(), at = (s > 0 ? Math.floor((d.last - 6) / 50) : Math.ceil((d.last + 6) / 50)) * 50 + s * this.ri(0, 2);
                 if (Math.abs(at - d.last) >= 5)
-                    this.limit("nz", s, at, this.ri(12, 45), { exp: d.step + this.ri(600, 2600) });
+                    this.limit("hg", s, at, this.Z(this.ri(12, 45)), {
+                        exp: d.step + this.ri(600, 2600),
+                        post: true
+                    });
+            }
+            else if (u < p + .04) {
+                const q = this.lots("hg"), much = Math.abs(q) / (900 * d.z);
+                if (this.rnd() < much)
+                    this.market("hg", -Math.sign(q), Math.min(Math.abs(q), this.Z(this.ri(6, 24))));
             }
         }
         patient(s, from, to) {
-            this.limit("nz", s, this.d.last - s * this.ri(from, to), this.ri(5, 20), {
+            this.limit("hg", s, this.d.last - s * this.ri(from, to), this.Z(this.ri(6, 24)), {
                 exp: this.d.step + this.ri(200, 1600),
                 post: true
             });
         }
         depthStep() {
-            const d = this.d, k = clamp(d.ctl.mm, .5, 1);
+            const d = this.d, k = clamp(d.ctl.mm, .5, 1) * d.z;
             for (const s of [1, -1]) {
-                if (this.lotsTo(-s, d.last - s * 20) < 70 * k) {
+                if (this.lotsTo(-s, d.last - s * 20) < 260 * k) {
                     this.patient(s, 5, 20);
                     this.patient(s, 5, 20);
                 }
-                if (this.lotsTo(-s, d.last - s * 45) < 170 * k) {
+                if (this.lotsTo(-s, d.last - s * 45) < 640 * k) {
                     this.patient(s, 15, 45);
                     this.patient(s, 15, 45);
                 }
@@ -5302,7 +6670,7 @@ var MAARG_MP = (function (exports) {
                 if (this.rnd() < .75) {
                     const n = this.ri(2, 4);
                     for (let i = 0; i < n; i++)
-                        this.addStop(s, (s > 0 ? sw.h : sw.l) + s * this.ri(1, 3), this.ri(4, 12), 0);
+                        this.addStop(s, (s > 0 ? sw.h : sw.l) + s * this.ri(1, 3), this.Z(this.ri(4, 12)), 0);
                 }
         }
         rtStep() {
@@ -5312,7 +6680,7 @@ var MAARG_MP = (function (exports) {
             else if (u < .2 * fomo && d.cs.length > 45) {
                 const S = this.setup();
                 if (S && this.rnd() < .5)
-                    this.enter(S.s, this.ri(2, 7), S.sl, S.tp, S.min);
+                    this.enter(S.s, this.Z(this.ri(2, 7)), S.sl, S.tp, S.min);
             }
             for (const h of d.held.slice())
                 if ((h.s > 0 ? d.last >= h.tp : d.last <= h.tp) || d.step >= h.exp) {
@@ -5324,7 +6692,7 @@ var MAARG_MP = (function (exports) {
                 }
         }
         chase(mom) {
-            const d = this.d, s = this.rnd() < .5 + clamp(.32 * mom * Math.min(1.6, d.ctl.fomo), -.45, .45) ? 1 : -1, q = this.ri(2, 8), sw = this.swing(this.ri(4, 14));
+            const d = this.d, s = this.rnd() < .5 + clamp(.32 * mom * Math.min(1.6, d.ctl.fomo), -.45, .45) ? 1 : -1, q = this.Z(this.ri(2, 8)), sw = this.swing(this.ri(4, 14));
             this.market("rt", s, q);
             let trig = s > 0 ? sw.l - this.ri(1, 3) : sw.h + this.ri(1, 3);
             if (this.rnd() < .5) {
@@ -5428,12 +6796,12 @@ var MAARG_MP = (function (exports) {
         hunt(dir, target, why) {
             const d = this.d;
             d.hf = Object.assign(Object.assign({}, IDLE), { st: "push", dir,
-                target, budget: 420 * d.ctl.hfAgg * Math.min(1.2, this.size("hf")), pnl0: this.pnl("hf") });
+                target, budget: HUNT * 420 * d.z * d.ctl.hfAgg * Math.min(1.2, this.size("hf")), pnl0: this.pnl("hf") });
             this.say("push", `Hedge fund: expects stop-losses ${dir < 0 ? "below" : "above"} ${fmt(target)} (${why}) and pushes the price there`);
         }
         hfStep() {
             var _a, _b, _c, _d;
-            const d = this.d, H = d.hf, q = this.lots("hf"), agg = d.ctl.hfAgg * d.mood.hf;
+            const d = this.d, H = d.hf, z = d.z, q = this.lots("hf"), agg = d.ctl.hfAgg * d.mood.hf;
             const away = (s) => this.cancelWhere((r) => r.o === "hf" && r.s === s);
             if (H.st === "idle") {
                 if (d.step < H.until || !d.ctl.hfOn)
@@ -5443,7 +6811,7 @@ var MAARG_MP = (function (exports) {
                     const dir = pn.j > 0 ? -1 : 1, px = Math.round(d.last + dir * this.ri(1, 3));
                     d.hf = Object.assign(Object.assign({}, IDLE), { st: "ice", dir,
                         px, until: pn.at - 4, newsAt: pn.at, pnl0: this.pnl("hf") });
-                    this.say("ice", `Hedge fund: a large hidden ${dir < 0 ? "BUY" : "SELL"} order at ${fmt(px)}; only 40 lots show and it refills`);
+                    this.say("ice", `Hedge fund: a large hidden ${dir < 0 ? "BUY" : "SELL"} order at ${fmt(px)}; only ${this.Z(40)} lots show and it refills`);
                     return;
                 }
                 if (Math.abs(edge) >= 14 && this.rnd() < .3) {
@@ -5451,7 +6819,7 @@ var MAARG_MP = (function (exports) {
                     return;
                 }
                 const mom = this.momentum(), wide = this.swing(30), pace = d.cs.slice(-20).reduce((a, c) => a + c[4], 0) / 20, now = (_b = (_a = d.cs[d.cs.length - 1]) === null || _a === void 0 ? void 0 : _a[4]) !== null && _b !== void 0 ? _b : 0;
-                if (Math.abs(d.imb) >= 70 && Math.sign(d.imb) === Math.sign(mom) && this.rnd() < .25) {
+                if (Math.abs(d.imb) >= 70 * z && Math.sign(d.imb) === Math.sign(mom) && this.rnd() < .25) {
                     this.join(d.imb > 0 ? 1 : -1, "one side has been trading heavily");
                     return;
                 }
@@ -5469,21 +6837,21 @@ var MAARG_MP = (function (exports) {
             }
             if (H.st === "join") {
                 if (Math.abs(q) < H.budget && d.step < H.until - 60)
-                    this.market("hf", H.dir, this.ri(4, 9));
+                    this.market("hf", H.dir, this.Z(this.ri(4, 9)));
                 const gain = (d.last - H.px) * H.dir;
-                if (d.step >= H.until || gain <= -14 || gain >= 26 || (H.newsAt === -1 ? Math.abs(d.fair - d.last) < 3 : Math.abs(d.imb) < 25 && d.step > H.exitBy)) {
+                if (d.step >= H.until || gain <= -14 || gain >= 26 || (H.newsAt === -1 ? Math.abs(d.fair - d.last) < 3 : Math.abs(d.imb) < 25 * z && d.step > H.exitBy)) {
                     H.st = "exit";
                     H.exitBy = d.step + 40;
                 }
                 return;
             }
             if (H.st === "push") {
-                const n = Math.round((this.ri(10, 18) + Math.floor(H.spent / 40)) * agg);
+                const n = this.Z(Math.round((this.ri(10, 18) + Math.floor(H.spent / (40 * HUNT * z))) * HUNT * agg));
                 this.market("hf", H.dir, n);
                 H.spent += n;
                 if (!H.pre && Math.abs(d.last - H.target) <= 4) {
                     H.pre = true;
-                    const per = Math.ceil((H.spent + 60) / 3);
+                    const per = Math.ceil((H.spent + 60 * z) / 3);
                     for (let k = 1; k <= 3; k++)
                         this.limit("hf", -H.dir, H.target + H.dir * k, per);
                     this.say("trap", `Hedge fund: large ${H.dir < 0 ? "BUY" : "SELL"} orders wait just ${H.dir < 0 ? "below" : "above"} the stops (${fmt(H.target + H.dir)} to ${fmt(H.target + H.dir * 3)})`);
@@ -5509,17 +6877,17 @@ var MAARG_MP = (function (exports) {
                 if (H.st === "ice") {
                     away(1);
                     away(-1);
-                    this.limit("hf", s, H.px, 40);
+                    this.limit("hf", s, H.px, this.Z(40));
                 }
-                else if (q * s < 30) {
+                else if (q * s < 30 * z) {
                     this.cancelWhere((r) => r.o === "hf" && r.tag === "abs");
-                    this.limit("hf", s, d.last + H.dir, 30, { tag: "abs" });
+                    this.limit("hf", s, d.last + H.dir, this.Z(30), { tag: "abs" });
                 }
                 const net = (q - H.q0) * s;
-                if (d.step >= H.until || net >= 360) {
+                if (d.step >= H.until || net >= 360 * z) {
                     away(1);
                     away(-1);
-                    if (q * s < 15 && (H.newsAt || (d.fair - d.last) * s < 2)) {
+                    if (q * s < 15 * z && (H.newsAt || (d.fair - d.last) * s < 2)) {
                         H.st = "exit";
                         H.exitBy = d.step + 30;
                         this.say("exit", "Hedge fund: too little was filled, it closes the small position");
@@ -5534,10 +6902,10 @@ var MAARG_MP = (function (exports) {
             }
             if (H.st === "markup") {
                 const s = -H.dir;
-                if (q * s < 40)
-                    this.market("hf", s, this.ri(6, 12));
+                if (q * s < 40 * z)
+                    this.market("hf", s, this.Z(this.ri(6, 12)));
                 else if (this.rnd() < .2)
-                    this.market("hf", s, this.ri(2, 5));
+                    this.market("hf", s, this.Z(this.ri(2, 5)));
                 if (H.newsAt ? d.step >= H.until : (d.last - d.fair) * s >= -1 || (d.last - H.px) * s >= 30 || d.step >= H.until) {
                     H.st = "exit";
                     H.exitBy = d.step + this.ri(60, 100);
@@ -5547,7 +6915,7 @@ var MAARG_MP = (function (exports) {
             }
             away(1);
             away(-1);
-            if (Math.abs(q) <= 6) {
+            if (Math.abs(q) <= 6 * z) {
                 if (q)
                     this.market("hf", -Math.sign(q), Math.abs(q));
                 const made = this.pnl("hf") - H.pnl0;
@@ -5558,18 +6926,18 @@ var MAARG_MP = (function (exports) {
             }
             const s = -Math.sign(q);
             if (d.step >= H.exitBy) {
-                this.market("hf", s, Math.min(Math.abs(q), this.ri(6, 12)));
+                this.market("hf", s, Math.min(Math.abs(q), this.Z(this.ri(6, 12))));
                 return;
             }
-            this.limit("hf", s, s < 0 ? Math.max((_c = this.bestAsk()) !== null && _c !== void 0 ? _c : d.last + 1, Math.round(d.fair)) : Math.min((_d = this.bestBid()) !== null && _d !== void 0 ? _d : d.last - 1, Math.round(d.fair)), Math.min(Math.abs(q), 30));
+            this.limit("hf", s, s < 0 ? Math.max((_c = this.bestAsk()) !== null && _c !== void 0 ? _c : d.last + 1, Math.round(d.fair)) : Math.min((_d = this.bestBid()) !== null && _d !== void 0 ? _d : d.last - 1, Math.round(d.fair)), Math.min(Math.abs(q), this.Z(30)));
         }
         join(dir, why) {
             const d = this.d, fade = why.startsWith("the price");
-            d.hf = Object.assign(Object.assign({}, IDLE), { st: "join", dir, px: d.last, budget: Math.round(this.ri(40, 90) * d.ctl.hfAgg * d.mood.hf), until: d.step + this.ri(140, 260), exitBy: d.step + 40, newsAt: fade ? -1 : 0, pnl0: this.pnl("hf") });
+            d.hf = Object.assign(Object.assign({}, IDLE), { st: "join", dir, px: d.last, budget: this.Z(Math.round(this.ri(40, 90) * d.ctl.hfAgg * d.mood.hf)), until: d.step + this.ri(140, 260), exitBy: d.step + 40, newsAt: fade ? -1 : 0, pnl0: this.pnl("hf") });
             this.say("join", `Hedge fund: ${dir > 0 ? "buys" : "sells"} because ${why}`);
         }
         program(dir, fast) {
-            const d = this.d, k = Math.max(.2, d.ctl.bp) * Math.min(1.2, this.size("bp")), total = Math.round(this.ri(600, 1700) * k * (fast ? .5 : 1)), mins = fast ? this.ri(15, 35) : this.ri(45, 130), dur = mins * 20;
+            const d = this.d, k = Math.max(.2, d.ctl.bp) * Math.min(1.2, this.size("bp")), total = this.Z(Math.round(this.ri(600, 1700) * k * (fast ? .5 : 1))), mins = fast ? this.ri(15, 35) : this.ri(45, 130), dur = mins * 20;
             d.bp = {
                 st: "work",
                 until: 0,
@@ -5577,7 +6945,7 @@ var MAARG_MP = (function (exports) {
                 total,
                 start: d.step,
                 end: d.step + dur,
-                every: Math.max(1, Math.round(dur / (total / 7))),
+                every: Math.max(1, Math.round(dur / (total / (7 * d.z)))),
                 next: d.step,
                 q0: this.lots("bp"),
                 px0: d.last
@@ -5592,7 +6960,7 @@ var MAARG_MP = (function (exports) {
                     return;
                 const cs = d.cs.slice(-120), trend = cs.length > 10 ? cs[cs.length - 1][3] - cs[0][0] : 0;
                 const carry = this.lots("bp");
-                this.program(Math.abs(carry) > 3e3 ? carry > 0 ? -1 : 1 : (d.fair - d.last) * .8 + trend * .1 + this.randn() * 12 - carry * .012 >= 0 ? 1 : -1, false);
+                this.program(Math.abs(carry) > 3e3 * d.z ? carry > 0 ? -1 : 1 : (d.fair - d.last) * .8 + trend * .1 + this.randn() * 12 - carry / d.z * .012 >= 0 ? 1 : -1, false);
                 return;
             }
             const done = (this.lots("bp") - B.q0) * B.dir;
@@ -5605,7 +6973,7 @@ var MAARG_MP = (function (exports) {
             if (d.step < B.next)
                 return;
             B.next = d.step + B.every + this.ri(-1, 2);
-            const plan = B.total * Math.min(1, (d.step - B.start) / (B.end - B.start)), child = Math.min(B.total - done, this.ri(4, 10)), ran = (d.last - B.px0) * B.dir;
+            const plan = B.total * Math.min(1, (d.step - B.start) / (B.end - B.start)), child = Math.min(B.total - done, this.Z(this.ri(4, 10))), ran = (d.last - B.px0) * B.dir;
             this.cancelWhere((r) => r.o === "bp");
             const near = B.dir > 0 ? (_a = this.bestBid()) !== null && _a !== void 0 ? _a : d.last - 1 : (_b = this.bestAsk()) !== null && _b !== void 0 ? _b : d.last + 1;
             if (ran > 90 && done > plan * .6)
@@ -5682,7 +7050,7 @@ var MAARG_MP = (function (exports) {
                 this.say("flash", `Sudden move ${cl.side > 0 ? "up" : "down"}: someone large drives the price toward ${fmt(cl.ext)}`);
                 return;
             }
-            const q = this.ri(60, 140);
+            const q = this.Z(this.ri(100, 230));
             this.market("bp", s, q);
             this.say("flash", `Sudden move: one ${s > 0 ? "buy" : "sell"} order of ${q} lots sweeps the book; NIFTY ${fmt(d.last)}`);
         }
@@ -5703,9 +7071,9 @@ var MAARG_MP = (function (exports) {
         newDay() {
             const d = this.d;
             d.prevClose = d.last;
-            let g = this.randn() * .0045 * d.last;
+            let g = this.randn() * GAP * d.last;
             if (this.rnd() < .1)
-                g += this.sgn() * this.ri(60, 150);
+                g += this.sgn() * this.ri(50, 130);
             g = Math.round(g);
             d.fair = Math.round(d.fair + g);
             d.wob = 0;
@@ -5716,7 +7084,7 @@ var MAARG_MP = (function (exports) {
                 d.hf = Object.assign(Object.assign({}, d.hf), { st: "exit", exitBy: d.step + 10 });
             d.last = d.open = d.hi = d.lo = d.bh = d.bl = Math.max(100, d.fair);
             d.mk.mid = d.last + .5;
-            d.vol = 0;
+            d.vol = d.val = 0;
             d.cur = [
                 d.last,
                 d.last,
@@ -5762,7 +7130,7 @@ var MAARG_MP = (function (exports) {
             for (const s of [1, -1])
                 if (!(s > 0 ? this.bidPx : this.askPx).length)
                     for (let i = 1; i <= 5; i++)
-                        this.quote(s, d.last - s * (2 * i + 1), 6);
+                        this.quote(s, d.last - s * (2 * i + 1), 6 * d.z);
             if (++d.bt < 15)
                 return null;
             d.bt = 0;
@@ -5770,17 +7138,18 @@ var MAARG_MP = (function (exports) {
             d.flow *= .9;
             d.imb *= .97;
             d.vEw += (d.vol - d.vEw) / 200;
-            d.tEw += (LOTS_A_STEP * tod(m) / TOD_AVG - d.tEw) / 200;
-            d.act = clamp(d.act * Math.exp(.012 * clamp(Math.log(d.tEw / Math.max(.3, d.vEw)), -1, 1)), .45, 2.6);
+            d.tEw += (LOTS_A_STEP * d.z * tod(m) / TOD_AVG - d.tEw) / 200;
+            d.act = clamp(d.act * Math.exp(.012 * clamp(Math.log(d.tEw / Math.max(.3 * d.z, d.vEw)), -1, 1)), .45, 2.6);
             const rec = {
                 last: d.last,
                 hi: d.hi,
                 lo: d.lo,
-                v: d.vol
+                v: d.vol,
+                val: d.val
             };
             d.step++;
             d.hi = d.lo = d.last;
-            d.vol = 0;
+            d.vol = d.val = 0;
             if (d.step % 20 === 0) {
                 d.cs.push(d.cur.slice());
                 if (d.cs.length > 130)
@@ -5945,8 +7314,8 @@ var MAARG_MP = (function (exports) {
         T(exp) {
             return timeToExpiry(exp, this.k, this.m);
         }
-        expiries() {
-            return expiryDays(this.k, this.m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOfDate(x)));
+        expiries(m = this.m) {
+            return expiryDays(this.k, m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOfDate(x)));
         }
         atm() {
             const { c, d, v } = this.mins, n = c.length, q = this.memo;
@@ -5975,138 +7344,6 @@ var MAARG_MP = (function (exports) {
             return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m), i.type).p;
         }
     };
-    const L = 1e5;
-    const CR = 1e7;
-    const ROLES = {
-        retail: {
-            name: "Retail trader",
-            capital: 5 * L,
-            group: "retail",
-            tools: [],
-            maxLots: null,
-            burst: null,
-            pace: 0,
-            charges: true,
-            what: "Buy and sell options, or futures as far as the margin allows."
-        },
-        big: {
-            name: "Big Player",
-            capital: 10 * CR,
-            group: "inst",
-            tools: ["adv"],
-            maxLots: 500,
-            burst: 150,
-            pace: 5,
-            charges: true,
-            what: "Builds large positions: icebergs, ladders, and orders spread over time."
-        },
-        hedge: {
-            name: "Hedge Fund",
-            capital: 25 * CR,
-            group: "inst",
-            tools: ["adv"],
-            maxLots: 800,
-            burst: 150,
-            pace: 5,
-            charges: true,
-            what: "The largest orders, of which only a part shows; long, short and hedged."
-        },
-        maker: {
-            name: "Market Maker",
-            capital: 10 * CR,
-            group: "inst",
-            tools: ["adv", "quotes"],
-            maxLots: 300,
-            burst: 100,
-            pace: 4,
-            charges: false,
-            what: "Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges."
-        },
-        vol: {
-            name: "Volatility Manager",
-            capital: 2 * CR,
-            group: "control",
-            tools: ["adv", "vol"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
-            charges: true,
-            what: "Sets how much the background moves: calm, normal or active."
-        },
-        event: {
-            name: "Event Manager",
-            capital: 2 * CR,
-            group: "control",
-            tools: ["adv", "event"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
-            charges: true,
-            what: "Decides when news and sudden moves come. The market decides their direction."
-        },
-        lab: {
-            name: "Market Lab Controller",
-            capital: 2 * CR,
-            group: "control",
-            tools: ["adv", "lab"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
-            charges: true,
-            what: "Has every control of the Market Lab. Each change is announced to all players."
-        }
-    };
-    const ROLE_LIST = Object.keys(ROLES);
-    const GROUPS = {
-        retail: "Retail",
-        inst: "Institutions",
-        control: "Market controls"
-    };
-    const BOT_CAPITAL = {
-        mm: 50 * CR,
-        hf: 25 * CR,
-        bp: 100 * CR,
-        rt: 50 * CR,
-        nz: 50 * CR,
-        om: 50 * CR
-    };
-    const BOT_NAMES = {
-        mm: "Market makers",
-        hf: "Hedge fund",
-        bp: "Big institution",
-        rt: "Retail crowd",
-        nz: "Background traders",
-        om: "Option market maker"
-    };
-    const SCAN = [
-        -.1,
-        -.066,
-        -.033,
-        0,
-        .033,
-        .066,
-        .1
-    ];
-    const EXPOSURE = .02;
-    const MAX_ORDER_LOTS = 1e3;
-    const BREAK_MS = 6e4;
-    const VOL_LEVELS = {
-        calm: .6,
-        normal: 1,
-        active: 1.6
-    };
-    const SPEEDS = [
-        1,
-        2,
-        5,
-        10
-    ];
-    const IDLE_MS = 9e5;
-    const EVENT_NAMES = {
-        news: "Minor news",
-        bigNews: "Big news",
-        flash: "Sudden move"
-    };
     const STEP_MS = 3e3;
     const BEAT_MS = STEP_MS / 15;
     const no = (msg) => ({
@@ -6131,6 +7368,7 @@ var MAARG_MP = (function (exports) {
     const p2 = (v) => v.toFixed(2);
     var ArenaHost = class ArenaHost {
         constructor(saved) {
+            var _a;
             this.seen = {};
             this.seq = 0;
             this.spill = null;
@@ -6154,11 +7392,46 @@ var MAARG_MP = (function (exports) {
             this.P = new Prices(this.s.conf.start, this.s.mins);
             this.P.ivx = this.s.ivx;
             this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
+            const P = this.P, w = {
+                spot: () => P.last,
+                iv: () => P.atm(),
+                quote: (i) => P.option(i),
+                expiries: (m) => P.expiries(m)
+            }, c = this.s.conf, first = !this.s.opt;
+            this.O = new OptionMarket((_a = this.s.opt) !== null && _a !== void 0 ? _a : {
+                seed: (c.seed ^ 0x9e3779b9) >>> 0,
+                want: this.vol.opt
+            }, w, c.lot);
+            this.s.opt = this.O.d;
+            if (first)
+                this.newMarket();
             for (const A of Object.values(this.s.accts)) {
                 this.modern(A);
                 for (const p of Object.values(A.pos))
                     owed(p, this.rates);
             }
+        }
+        get vol() {
+            var _a;
+            return (_a = this.s.conf.vol) !== null && _a !== void 0 ? _a : TURNOVER;
+        }
+        resize() {
+            this.E.d.z = Math.max(.1, Math.min(6, Math.round(this.vol.fut * 1e7 / (this.E.d.last * this.s.conf.lot) / BASE_LOTS * 1e3) / 1e3));
+            this.O.resize(this.vol.opt);
+        }
+        newMarket() {
+            const om = this.s.om, lot = this.s.conf.lot;
+            this.resize();
+            if (this.step % 7500 || this.E.d.bt)
+                this.O.begin(this.P.k, this.step % DAY_STEPS$1 * 15 + this.E.d.bt);
+            for (const p of Object.values(om.pos))
+                if (p.inst.type !== "FUT")
+                    this.O.hand("om", p.inst, Math.sign(p.q), Math.abs(p.q) / lot, 0);
+            this.O.d.cash.om += om.cash / lot * 20;
+            this.s.om = {
+                cash: 0,
+                pos: {}
+            };
         }
         modern(A) {
             var _a, _b;
@@ -6279,6 +7552,7 @@ var MAARG_MP = (function (exports) {
             this.say("comp", `The market waited ${min >= 120 ? Math.round(min / 60) + " hours" : min + " minutes"}: nobody was connected.`);
         }
         one() {
+            var _a;
             const s = this.s, E = this.E, P = this.P, at = this.step;
             if (E.d.bt === 0) {
                 if (at > 0 && at % 20 === 0)
@@ -6293,7 +7567,11 @@ var MAARG_MP = (function (exports) {
             const rec = E.beat(this.hooks), end = !!rec && this.step % 7500 === 0;
             this.settle();
             P.last = E.d.last;
+            this.O.run(1, 1);
             if (rec) {
+                const F = (_a = s.today.fut) !== null && _a !== void 0 ? _a : (s.today.fut = [0, 0]);
+                F[0] += rec.v;
+                F[1] += rec.val;
                 s.cur.push([
                     rec.last,
                     rec.hi,
@@ -6319,9 +7597,12 @@ var MAARG_MP = (function (exports) {
                 prev: d.prevClose,
                 open: d.open,
                 bars: [],
-                steps: []
+                steps: [],
+                fut: [0, 0]
             };
             s.cur = [];
+            this.resize();
+            this.O.begin(this.P.k);
             for (const A of Object.values(s.accts))
                 for (const o of A.orders.slice())
                     if (o.inst.type === "FUT" && o.type === "LMT" && !o.off)
@@ -6718,55 +7999,14 @@ var MAARG_MP = (function (exports) {
                 this.trim(A, k);
             this.tidy(A);
         }
-        optionFill(A, inst, side, lots, why, limit, oid) {
-            var _a;
-            const lot = this.s.conf.lot, q0 = this.quoteOf(inst);
-            A.easy = ((_a = A.easy) !== null && _a !== void 0 ? _a : []).filter((x) => this.step - x[0] < 20);
-            const free = Math.min(lots, Math.max(0, 20 - A.easy.reduce((n, x) => n + x[1], 0))), rest = lots - free;
-            let px = side > 0 ? q0.ask : q0.bid;
-            if (rest > 0) {
-                const n = Math.round(Math.abs(q0.delta) * lots), r = n > 0 ? this.E.market("om", Math.sign(q0.delta) * side, n) : {
-                    f: 0,
-                    val: 0
-                };
-                if (r.f) {
-                    const q = this.quoteOf(inst, r.val / r.f), p2 = side > 0 ? Math.max(px, q.ask) : Math.min(px, q.bid);
-                    px = Math.max(.05, Math.round((px * free + p2 * rest) / lots * 20) / 20);
-                }
-            }
-            if (free)
-                A.easy.push([this.step, free]);
-            if (limit != null)
-                px = side > 0 ? Math.min(px, limit) : Math.max(px, limit);
-            this.omTakes(inst, -side, lots * lot, px);
-            this.book(A, inst, side, lots * lot, px, why, false, oid);
-            this.cover();
-            this.settle();
-            return px;
-        }
-        cover(most = 200) {
-            var _a, _b;
-            let delta = this.E.lots("om"), vega = 0;
-            const om = this.s.om;
-            for (const p of Object.values(om.pos))
-                if (p.inst.type !== "FUT") {
-                    const q = this.P.option(p.inst);
-                    delta += p.q / this.s.conf.lot * ((_a = q.delta) !== null && _a !== void 0 ? _a : 0);
-                    vega += p.q * ((_b = q.vega) !== null && _b !== void 0 ? _b : 0);
-                }
-            if (Math.abs(delta) >= 1)
-                this.E.market("om", -Math.sign(delta), Math.min(most, Math.floor(Math.abs(delta))));
-            return vega;
-        }
-        omTakes(inst, side, qty, px) {
-            const om = this.s.om, k = keyOf(inst), p = om.pos[k] || (om.pos[k] = {
-                inst,
-                q: 0
-            });
-            p.q += side * qty;
-            om.cash -= side * qty * px;
-            if (!p.q)
-                delete om.pos[k];
+        optionFill(A, inst, side, lots, why, limit, oid, levels = 5) {
+            const r = this.O.take(own(A.uid), inst, side, lots, levels, limit);
+            if (r.f)
+                this.book(A, inst, side, r.f * this.s.conf.lot, r.val / r.f, why, false, oid);
+            return {
+                f: r.f,
+                px: r.f ? r.val / r.f : 0
+            };
         }
         futuresFill(A, side, lots, why, x) {
             var _a, _b;
@@ -6824,7 +8064,7 @@ var MAARG_MP = (function (exports) {
             this.fillUp(A, o);
         }
         fillUp(A, o) {
-            var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m;
+            var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l;
             const E = this.E, lot = this.s.conf.lot, k = keyOf(o.inst), fut = o.inst.type === "FUT", why = o.exit ? o.why : o.src || (o.type === "LMT" ? "Limit" : "Market");
             if (o.exit) {
                 const h = (_b = (_a = A.pos[k]) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0, most = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0;
@@ -6837,15 +8077,15 @@ var MAARG_MP = (function (exports) {
                     return;
                 }
             }
-            const q = this.quoteOf(o.inst), d = fut ? 1 : Math.max(.02, Math.abs(q.delta)), way = fut ? o.side : Math.sign(q.delta || 1) * o.side, R = (_c = this.s.conf.range) !== null && _c !== void 0 ? _c : 3, best = way > 0 ? E.bestAsk() : E.bestBid(), far = fut && o.type === "LMT" ? Math.round(o.px) : (best !== null && best !== void 0 ? best : E.d.last) + way * (R - 1), lim = fut && o.worst != null ? way > 0 ? Math.min(far, o.worst) : Math.max(far, o.worst) : far, own1 = o.type === "LMT" ? o.px : o.worst;
+            const q = this.quoteOf(o.inst), d = fut ? 1 : Math.max(.02, Math.abs(q.delta)), way = fut ? o.side : Math.sign(q.delta || 1) * o.side, R = (_c = this.s.conf.range) !== null && _c !== void 0 ? _c : 5, best = way > 0 ? E.bestAsk() : E.bestBid(), far = fut && o.type === "LMT" ? Math.round(o.px) : (best !== null && best !== void 0 ? best : E.d.last) + way * (R - 1), lim = fut && o.worst != null ? way > 0 ? Math.min(far, o.worst) : Math.max(far, o.worst) : far, own1 = o.type === "LMT" ? o.px : o.worst;
             if (!fut && own1 != null && (o.side > 0 ? q.ask > own1 : q.bid < own1))
                 return;
-            const h = (_e = (_d = A.pos[k]) === null || _d === void 0 ? void 0 : _d.q) !== null && _e !== void 0 ? _e : 0, out = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0, fast = this.takeLeft(A), there = E.lotsTo(way, lim), free = fut ? 0 : Math.max(0, 20 - ((_f = A.easy) !== null && _f !== void 0 ? _f : []).reduce((n, x) => n + (this.step - x[0] < 20 ? x[1] : 0), 0));
-            let n = Math.min(o.lots, fut ? there : free + Math.floor(there / d));
+            const h = (_e = (_d = A.pos[k]) === null || _d === void 0 ? void 0 : _d.q) !== null && _e !== void 0 ? _e : 0, out = Math.sign(h) === -o.side ? Math.abs(h) / lot : 0, fast = this.takeLeft(A);
+            let n = Math.min(o.lots, o.inst.type === "FUT" ? E.lotsTo(way, lim) : this.O.lotsTo(o.inst, o.side, 5, own1));
             if (fast != null)
                 n = Math.min(n, out + Math.floor(fast / d));
             if (n >= 1 && !o.exit) {
-                const at = fut ? (_g = E.estimate(o.side, n)) !== null && _g !== void 0 ? _g : q.ltp : o.side > 0 ? q.ask : q.bid, bad = (_h = this.poor(A, o.inst, o.side, n * lot, at)) !== null && _h !== void 0 ? _h : this.tooMany(A, o.inst, o.side, n);
+                const at = fut ? (_f = E.estimate(o.side, n)) !== null && _f !== void 0 ? _f : q.ltp : o.side > 0 ? q.ask : q.bid, bad = (_g = this.poor(A, o.inst, o.side, n * lot, at)) !== null && _g !== void 0 ? _g : this.tooMany(A, o.inst, o.side, n);
                 if (bad) {
                     this.end(A, o, bad);
                     return;
@@ -6864,14 +8104,16 @@ var MAARG_MP = (function (exports) {
                     px = r.px;
                 }
                 else {
-                    px = this.optionFill(A, o.inst, o.side, n, why, own1, o.id);
-                    this.took(A, Math.max(0, n - out) * d);
+                    const r = this.optionFill(A, o.inst, o.side, n, why, own1, o.id);
+                    f = r.f;
+                    px = r.px;
+                    this.took(A, Math.max(0, f - out) * d);
                 }
                 if (f) {
-                    o.lots = Math.min(had - f, o.exit ? Math.abs((_k = (_j = A.pos[k]) === null || _j === void 0 ? void 0 : _j.q) !== null && _k !== void 0 ? _k : 0) / lot : had);
+                    o.lots = Math.min(had - f, o.exit ? Math.abs((_j = (_h = A.pos[k]) === null || _h === void 0 ? void 0 : _h.q) !== null && _j !== void 0 ? _j : 0) / lot : had);
                     o.qty = o.lots * lot;
-                    o.done = ((_l = o.done) !== null && _l !== void 0 ? _l : 0) + f;
-                    o.val = ((_m = o.val) !== null && _m !== void 0 ? _m : 0) + f * px;
+                    o.done = ((_k = o.done) !== null && _k !== void 0 ? _k : 0) + f;
+                    o.val = ((_l = o.val) !== null && _l !== void 0 ? _l : 0) + f * px;
                     if (o.adv)
                         this.rung(A, o.adv, f, px);
                     A.ver++;
@@ -7263,7 +8505,6 @@ var MAARG_MP = (function (exports) {
                     const p = A.pos[k];
                     if (p && p.inst.type !== "FUT" && this.over(p.inst.exp, atClose)) {
                         const i = p.inst, v = Math.max(0, i.type === "CE" ? E.d.last - i.K : i.K - E.d.last), q = p.q;
-                        this.omTakes(i, Math.sign(q), Math.abs(q), v);
                         this.book(A, i, -Math.sign(q), Math.abs(q), v, "Expiry settlement (intrinsic value)");
                     }
                 }
@@ -7299,17 +8540,20 @@ var MAARG_MP = (function (exports) {
                 if (step && this.step % 5 === 0 || A.shut)
                     this.risk(A);
             }
+            if (atClose) {
+                for (const e of this.O.held())
+                    if (this.over(e, true))
+                        this.O.expire(e, E.d.last);
+            }
             if (atClose || !step)
                 return;
-            const om = s.om, vega = this.cover(40);
-            if (Object.keys(om.pos).length || this.P.ivx)
-                this.P.ivx = Math.round(Math.max(-.04, Math.min(.04, -vega / 4e6 * .04)) * 1e5) / 1e5;
-            this.settle();
-            for (const k of Object.keys(om.pos)) {
-                const p = om.pos[k];
-                if (p.inst.type !== "FUT" && this.over(p.inst.exp, false))
-                    delete om.pos[k];
+            const om = E.lots("om");
+            if (om) {
+                E.market("om", -Math.sign(om), Math.min(5, Math.abs(om)));
+                this.settle();
             }
+            if (this.P.ivx)
+                this.P.ivx = Math.abs(this.P.ivx) < 2e-4 ? 0 : Math.round(this.P.ivx * .98 * 1e5) / 1e5;
         }
         unwound(A) {
             const cap = A.wind.cap;
@@ -7562,7 +8806,7 @@ var MAARG_MP = (function (exports) {
                 E.limit(me, s, mine, n, { tag });
                 return;
             }
-            const k = x.exit ? n : Math.min(n, (_d = this.takeLeft(A)) !== null && _d !== void 0 ? _d : n), lim = (best !== null && best !== void 0 ? best : E.d.last) + s * (((_e = this.s.conf.range) !== null && _e !== void 0 ? _e : 3) - 1);
+            const k = x.exit ? n : Math.min(n, (_d = this.takeLeft(A)) !== null && _d !== void 0 ? _d : n), lim = (best !== null && best !== void 0 ? best : E.d.last) + s * (((_e = this.s.conf.range) !== null && _e !== void 0 ? _e : 5) - 1);
             if (k > 0)
                 E.sweep(me, s, k, x.worst == null ? lim : s > 0 ? Math.min(lim, x.worst) : Math.max(lim, x.worst), 0, tag);
         }
@@ -7873,13 +9117,13 @@ var MAARG_MP = (function (exports) {
                 }
                 else {
                     const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp;
-                    this.omTakes(p.inst, -side, qty, v);
+                    this.O.hand("om", p.inst, -side, qty / this.s.conf.lot, v);
                     this.book(A, p.inst, side, qty, v, why);
                 }
             }
         }
         master(w, a, m, now) {
-            var _a, _b, _c;
+            var _a, _b, _c, _d, _e;
             const s = this.s, c = s.clock, A = s.accts[String((_a = m.uid) !== null && _a !== void 0 ? _a : "")];
             const capOf = (role) => {
                 const v = m.cap == null || m.cap === "" ? s.conf.caps[role] : num(m.cap);
@@ -8066,6 +9310,22 @@ var MAARG_MP = (function (exports) {
                             this.say("comp", r.off ? "The Master switched charges off. Trades from now on cost nothing beside their price." : now0.off ? "The Master switched charges on again." : "The Master changed the charges. They count for trades from now on.");
                         }
                     }
+                    if (m.vol !== void 0) {
+                        const f = m.vol === null ? TURNOVER.fut : num((_d = m.vol) === null || _d === void 0 ? void 0 : _d.fut), o = m.vol === null ? TURNOVER.opt : num((_e = m.vol) === null || _e === void 0 ? void 0 : _e.opt);
+                        if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt)
+                            return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
+                        if (f !== this.vol.fut || o !== this.vol.opt) {
+                            if (f === TURNOVER.fut && o === TURNOVER.opt)
+                                delete s.conf.vol;
+                            else
+                                s.conf.vol = {
+                                    fut: Math.round(f),
+                                    opt: Math.round(o)
+                                };
+                            this.resize();
+                            this.say("comp", `The Master set the size of the market: about ${inr(this.vol.fut)} crore a day in futures and ${inr(this.vol.opt)} crore in options.`);
+                        }
+                    }
                     if (typeof m.timer === "boolean") {
                         s.conf.breakMs = m.timer ? BREAK_MS : 0;
                         if (!m.timer && s.clock.until != null && s.st === "live")
@@ -8164,15 +9424,9 @@ var MAARG_MP = (function (exports) {
             let ref = type === "LMT" ? px : type === "SL" ? trig : side > 0 ? q.ask : q.bid;
             const qty = lots * lot;
             if (type === "MKT") {
-                const n = fut ? lots : lots > 20 ? Math.round(Math.abs(q.delta) * lots) : 0, at = n ? this.E.estimate(fut ? side : Math.sign(q.delta) * side, Math.min(n, 300)) : null;
-                if (at != null) {
-                    if (fut)
-                        ref = at;
-                    else {
-                        const y = this.quoteOf(inst, at);
-                        ref = side > 0 ? Math.max(ref, y.ask) : Math.min(ref, y.bid);
-                    }
-                }
+                const at = inst.type === "FUT" ? this.E.estimate(side, Math.min(lots, 300)) : this.O.estimate(inst, side, lots);
+                if (at != null)
+                    ref = at;
             }
             const bad = (_e = this.poor(A, inst, side, qty, ref)) !== null && _e !== void 0 ? _e : this.tooMany(A, inst, side, lots);
             if (bad)
@@ -9093,9 +10347,7 @@ var MAARG_MP = (function (exports) {
                 g.n++;
                 g.v += A.gone + (A.out ? 0 : this.equity(A) - A.cap);
             }
-            let om = this.s.om.cash + this.E.pnl("om") * lot;
-            for (const p of Object.values(this.s.om.pos))
-                om += p.q * this.quoteOf(p.inst).ltp;
+            const W = this.O.worth(), opt = (b) => DESKS.includes(b) ? W[b] : 0;
             const rows = open ? Object.keys(by).filter((g) => by[g].n).map((g) => ({
                 k: g,
                 name: `${GROUPS[g]} (players)`,
@@ -9109,7 +10361,7 @@ var MAARG_MP = (function (exports) {
                 rows.push({
                     k: b,
                     name: BOT_NAMES[b],
-                    v: r2(b === "om" ? om : (d.P[b][1] + d.P[b][0] * d.last) * lot)
+                    v: r2((d.P[b][1] + d.P[b][0] * d.last) * lot + opt(b))
                 });
             rows.push({
                 k: "ex",
@@ -9118,17 +10370,20 @@ var MAARG_MP = (function (exports) {
             });
             return rows;
         }
+        pot(open = true) {
+            const sum = (o) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol;
+            return [Math.round(sum(BOT_CAPITAL) * v.fut / TURNOVER.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER.opt), open ? this.live().reduce((a, A) => a + A.cap, 0) : null];
+        }
         leak() {
             let v = this.s.fees - this.s.cover - this.s.issued;
-            const lot = this.s.conf.lot;
+            const lot = this.s.conf.lot, W = this.O.worth();
             for (const A of Object.values(this.s.accts))
                 if (!A.out)
                     v += this.equity(A);
             for (const b of BOTS)
                 v += this.E.pnl(b) * lot;
-            v += this.s.om.cash;
-            for (const p of Object.values(this.s.om.pos))
-                v += p.q * this.quoteOf(p.inst).ltp;
+            for (const g of DESKS)
+                v += W[g];
             return v;
         }
         hello(w) {
@@ -9177,18 +10432,44 @@ var MAARG_MP = (function (exports) {
                 ok: true
             };
         }
+        turnover() {
+            var _a, _b;
+            const F = (_b = (_a = this.s.today) === null || _a === void 0 ? void 0 : _a.fut) !== null && _b !== void 0 ? _b : [0, 0], o = this.O.today;
+            return [
+                F[0],
+                r2(F[1] * this.s.conf.lot / 1e7),
+                o.lots,
+                r2(o.crore),
+                this.vol.fut,
+                this.vol.opt
+            ];
+        }
         view(w, cur, now) {
             var _a, _b, _c, _d, _e, _f;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
             if (!w.admin && !A)
                 return null;
             const out = Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
-                G, speed: s.clock.speed, can: 8, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 3, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.E.d.bt ? { part: [
+                G, speed: s.clock.speed, can: 9, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
                     this.E.d.vol
-                ] } : {}), { until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(5), players: this.live().length });
+                ] } : {}), { until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === "FUT" ? 20 : 5), tv: this.turnover(), players: this.live().length });
+            if (cur.bk && cur.bk !== "FUT") {
+                const [e, K, t] = String(cur.bk).split("|"), i = this.contract({
+                    type: t,
+                    K: Number(K),
+                    exp: Number(e)
+                });
+                if (typeof i !== "string" && i.type !== "FUT")
+                    out.book = Object.assign({ k: keyOf(i) }, this.O.depth(i, 20));
+            }
+            if (cur.ch != null)
+                out.chain = {
+                    exp: Number(cur.ch),
+                    v: this.O.chain(Number(cur.ch))
+                };
             const dayStart = T ? T.k * DAY_STEPS$1 : 0;
             if (cur.G === -2) { }
             else if (cur.G < 0) {
@@ -9261,6 +10542,7 @@ var MAARG_MP = (function (exports) {
                 out.bn = bn;
                 out.board = this.board(w, cur.F != null);
                 out.flows = this.flows(w.admin || s.st === "ended");
+                out.pot = this.pot(w.admin || s.st === "ended");
             }
             if (A) {
                 const m = this.money(A);
@@ -9281,8 +10563,9 @@ var MAARG_MP = (function (exports) {
                     codeOn: s.conf.codeOn,
                     ask: s.conf.ask,
                     days: s.conf.days,
-                    range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 3,
+                    range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 5,
                     rates: this.rates,
+                    vol: this.vol,
                     timer: s.conf.breakMs > 0,
                     caps: s.conf.caps,
                     asks: Object.values(s.asks),
@@ -9759,6 +11042,7 @@ var MAARG_MP = (function (exports) {
                 })),
                 results: rows,
                 flows: h.flows(),
+                pot: h.pot(),
                 accounts,
                 feed: s.feed
             }));

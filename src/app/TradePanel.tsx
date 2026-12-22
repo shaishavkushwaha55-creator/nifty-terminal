@@ -1,7 +1,8 @@
 // Side panel › Trade (R4): paper order ticket, positions, open orders and closed trades. SIM only.
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { marginOf } from '../core/arena/margin';
-import { Depth, myPrices } from './Arena';
+import { myPrices } from './Arena';
+import { OrderBook } from './Market';
 import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
 import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import { useEffect, useMemo, useState } from 'react';
@@ -234,7 +235,6 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
-          {arena && kind === 'FUT' && <Depth dep={arena.view.dep} mine={myPrices(arena)} />}
           <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : arena && need > 0 ? <>Margin about <b className="mono">{inr(need)}</b> · </> : ''}Available {inr(bal)}{arena?.bal?.take != null && (src.canExitPart ? <> · <span title="A larger order is not refused: the lots beyond this number fill more slowly">{arena.bal.take} lots fill at once, more a little slower</span></> : <> · at market up to {arena.bal.take} futures lots now</>)}</p>
           <FeeEstimate kind={kind} side={side} value={(Number.isFinite(entryRef) ? entryRef : q.ltp) * qty} rates={src.rates} closing={closes} />
           {day.on && (
@@ -255,6 +255,9 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
         </fieldset>
         {msg && !msg.at && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
+
+      {!replay && <OrderBook src={src} contract={inst} name={kind === 'FUT' ? 'Futures' : `${strike.toLocaleString('en-IN')} ${kind}`} order={otype === 'MKT' && lotN > 0 ? { side, lots: lotN } : null}
+        mine={arena && kind === 'FUT' ? myPrices(arena) : src.openOrders().filter(o => o.type === 'LMT' && !o.off && o.key === src.mk.ikey(inst.type === 'FUT' ? inst : { type: inst.type, K: inst.strike, exp: inst.expiry })).map(o => o.price!)} />}
 
       <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
 

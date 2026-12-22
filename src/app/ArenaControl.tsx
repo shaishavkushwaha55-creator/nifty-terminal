@@ -1,6 +1,7 @@
 // Master Control › Competition (0.30.0): create a competition, start, pause, resume and end it, set its speed, answer requests, give
 // roles and capital, and see every player. The server checks every request again: only the owner's sign-in can use them.
 import { RatesEditor } from './Charges';
+import { SizeEditor } from './Market';
 import { useCallback, useEffect, useRef, useState, useId } from 'react';
 import { askArena, sendArena, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
@@ -17,10 +18,10 @@ type Ask = { text: string; yes: string; run: () => void } | null;
 const num = (s: string) => Number(s.replace(/[,\s₹]/g, '')), STATE = { lobby: 'Not open yet', live: 'Running', paused: 'Market closed', ended: 'Over' } as const;
 
 export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props) {
-  const [hello, setHello] = useState<Hello | null | undefined>(undefined), [m, setM] = useState<MasterView | null>(null), [rows, setRows] = useState<Row[]>([]), [flows, setFlows] = useState<{ k: string; name: string; v: number }[]>([]);
+  const [hello, setHello] = useState<Hello | null | undefined>(undefined), [m, setM] = useState<MasterView | null>(null), [rows, setRows] = useState<Row[]>([]), [flows, setFlows] = useState<{ k: string; name: string; v: number }[]>([]), [pot, setPot] = useState<[number, number | null]>();
   const [msg, setMsg] = useState<Reply | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<Ask>(null), [make, setMake] = useState(false), [limit, setLimit] = useState<number | null | undefined>(undefined), alive = useRef(true);
-  const take = useCallback((r: { hello: Hello | null; view?: { master?: MasterView; board?: Row[]; flows?: { k: string; name: string; v: number }[] } | null }) => {
-    if (!alive.current) return; setHello(r.hello); onHello(r.hello); if (r.view?.master) setM(r.view.master); if (r.view?.board) setRows(r.view.board); if (r.view?.flows) setFlows(r.view.flows); if (!r.hello) setM(null);
+  const take = useCallback((r: { hello: Hello | null; view?: { master?: MasterView; board?: Row[]; flows?: { k: string; name: string; v: number }[]; pot?: [number, number | null] } | null }) => {
+    if (!alive.current) return; setHello(r.hello); onHello(r.hello); if (r.view?.master) setM(r.view.master); if (r.view?.board) setRows(r.view.board); if (r.view?.flows) { setFlows(r.view.flows); setPot(r.view.pot); } if (!r.hello) setM(null);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1 };
   useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null; const loop = async () => { try { take(await askArena(gate, { cur: CUR }) as never); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); setHello(h => h ?? null); } if (alive.current) t = setTimeout(loop, 4000); }; void loop(); return () => { alive.current = false; if (t) clearTimeout(t); }; }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -59,12 +60,13 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
           <label className="check"><input type="checkbox" checked={m.codeOn} disabled={busy} onChange={e => void act({ a: 'conf', codeOn: e.target.checked })} /> Whoever has the code joins at once as a Retail trader</label>
           <label className="check"><input type="checkbox" checked={m.ask} disabled={busy} onChange={e => void act({ a: 'conf', ask: e.target.checked })} /> Players without the code may ask; you approve each one</label>
         </section>
+        {m.vol && <section><h3>Size of the market</h3><SizeEditor value={m.vol} busy={busy} live="All players are told. It counts from this moment on." onSave={vol => void act({ a: 'conf', vol })} /></section>}
         {m.rates && <section><h3>Charges</h3><RatesEditor rates={m.rates} busy={busy} onSave={rates => void act({ a: 'conf', rates })} /></section>}
         <Requests m={m} busy={busy} act={act} />
         <Players m={m} busy={busy} act={act} setAsk={setAsk} />
         <AddPlayer users={users.filter(u => !u.disabled && !known.has(u.uid))} me={me} caps={m.caps} busy={busy} act={act} />
         <section><h3>Ranking</h3><Ranking rows={rows} /></section>
-        <section><h3>Where the money went</h3><Flows flows={flows} /></section>
+        <section><h3>Where the money went</h3><Flows flows={flows} pot={pot} /></section>
       </>)}
       {!on && h && rows.length > 0 && <section><h3>Last ranking: {h.name}</h3><Ranking rows={rows} /></section>}
     </div>

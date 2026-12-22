@@ -8,6 +8,7 @@ import { pro } from './Positions';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
 import { f2, speedLabel } from './format';
+import { Turnover, lotsShort } from './Market';
 import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
@@ -23,14 +24,15 @@ import type { TF } from '../chart/Chart';
 /** The last "open this tab" that was done: showing the panel again later does not repeat it. */
 let lastOpen = 0;
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
-type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number };
+type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number; v?: number };
 /** The Greek shown next to each price (0.19.0); theta in ₹ per day (a session and the night after it, 0.19.1) for one unit, vega in ₹ per 1% IV. */
-const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega'; label: string; hint: string; fmt: (q: Q) => string }[] = [
+const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega' | 'v'; label: string; hint: string; fmt: (q: Q) => string }[] = [
   { k: 'delta', label: 'Δ', hint: 'Delta: premium change for 1 point of NIFTY', fmt: q => d2(q.delta) },
   { k: 'iv', label: 'IV', hint: 'Implied volatility, % a year', fmt: q => (q.iv == null ? '–' : (q.iv * 100).toFixed(1)) },
   { k: 'theta', label: 'Θ', hint: 'Theta: ₹ lost per day, a session and the night after it (1 unit), if nothing else changes', fmt: q => (q.theta == null ? '–' : q.theta.toFixed(2)) },
   { k: 'gamma', label: 'Γ', hint: 'Gamma: change in delta for 1 point of NIFTY', fmt: q => (q.gamma == null ? '–' : q.gamma.toFixed(4)) },
-  { k: 'vega', label: 'Vega', hint: 'Vega: ₹ for 1% more IV (1 unit)', fmt: q => (q.vega == null ? '–' : q.vega.toFixed(2)) }
+  { k: 'vega', label: 'Vega', hint: 'Vega: ₹ for 1% more IV (1 unit)', fmt: q => (q.vega == null ? '–' : q.vega.toFixed(2)) },
+  { k: 'v', label: 'Vol', hint: 'Volume: lots traded today', fmt: q => (q.v == null ? '–' : lotsShort(q.v)) }
 ];
 
 interface Props {
@@ -80,7 +82,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');
   const expiries = src.expiryList();
   const ch = expIdx === 0 ? chain : src.getOptionChain(6, expIdx);
-  const gl = GREEKS.find(g => g.k === greek) ?? GREEKS[0];
+  const lotsKnown = ch.rows.some(r => r.ce.v != null || r.pe.v != null) || !!src.shared, gl = GREEKS.find(g => g.k === greek && (g.k !== 'v' || lotsKnown)) ?? GREEKS[0], most = Math.max(1, ...ch.rows.map(r => Math.max(r.ce.v ?? 0, r.pe.v ?? 0)));
+  const vol = (q: Q, side: 'ce' | 'pe') => (gl.k === 'v' && q.v ? <i className={'vol-bar ' + side} style={{ width: `${q.v / most * 100}%` }} aria-hidden="true" /> : null), chainExp = tab === 'chain' && gl.k === 'v' ? expiries[expIdx]?.d ?? null : null;
+  useEffect(() => { src.shared?.look({ ch: chainExp }); return () => src.shared?.look({ ch: null }); }, [src, chainExp]);
   const atmRow = ch.rows.find(r => r.K === ch.atm), atmIv = atmRow?.ce.iv != null ? `${(atmRow.ce.iv * 100).toFixed(1)}%` : '–';
   const tYears = atmRow?.ce.T, daysLeft = tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
   useEffect(() => { if (ticket) { setPreset(ticket); setTab('trade'); } }, [ticket?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -104,7 +108,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             </select></div>
           <div className="ch-bar">
             <div className="seg" role="group" aria-label="Greek shown">
-              {GREEKS.map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
+              {GREEKS.filter(g => g.k !== 'v' || lotsKnown).map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
             </div>
             <span className="muted small mono" title="At-the-money implied volatility, and time left to this expiry in sessions: each night before it adds 0.18 of a session (the sim's overnight move)">IV {atmIv} · {daysLeft}</span>
           </div>
@@ -114,9 +118,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
               <tbody>
                 {ch.rows.map(r => (
                   <tr key={r.K} className={r.K === ch.atm ? 'atm' : ''}>
-                    <td className="mono"><button className="ltp-btn" onClick={() => pick('CE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} CE`}>{f2(r.ce.ltp)}</button></td><td className="mono muted">{gl.fmt(r.ce)}</td>
+                    <td className="mono"><button className="ltp-btn" onClick={() => pick('CE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} CE`}>{f2(r.ce.ltp)}</button></td><td className="mono muted">{vol(r.ce, 'ce')}{gl.fmt(r.ce)}</td>
                     <th scope="row" className="mono">{r.K.toLocaleString('en-IN')}</th>
-                    <td className="mono muted">{gl.fmt(r.pe)}</td><td className="mono"><button className="ltp-btn" onClick={() => pick('PE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} PE`}>{f2(r.pe.ltp)}</button></td>
+                    <td className="mono muted">{vol(r.pe, 'pe')}{gl.fmt(r.pe)}</td><td className="mono"><button className="ltp-btn" onClick={() => pick('PE', r.K, expiries[expIdx]?.d)} aria-label={`Trade ${r.K} PE`}>{f2(r.pe.ltp)}</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -127,7 +131,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
       )}
       {tab === 'trade' && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} autoPatch={autoPatch} />}
-      {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
+      {tab === 'cup' && arena && <><CupTab feed={arena} onAsk={() => onAskRole?.()} /><Turnover src={src} /></>}
       {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} autoPatch={autoPatch} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
       {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
         {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}
@@ -158,6 +162,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Your orders are filled by the gatekeeper at the price of that moment, with the same option model as this chain; stops and targets are checked there too, even while you are away. Not real NIFTY data.</p>
         </section>
       )}
+      {tab === 'sim' && !multi && !replay && <Turnover src={src} />}
       {tab === 'sim' && !multi && !replay && (
         <section className="card" aria-label="Simulation status">
           <div className="head"><h2>Simulation</h2><span className="pill sim">SIMULATED</span></div>

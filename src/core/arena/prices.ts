@@ -34,7 +34,7 @@ export class Prices {
   cursor() { return this.k * DAY + this.m; }
   name(i: Inst) { return i.type === 'FUT' ? 'NIFTY FUT' : `NIFTY ${this.label(i.exp)} ${i.K} ${i.type}`; }
   T(exp: number) { return timeToExpiry(exp, this.k, this.m); }
-  expiries() { return expiryDays(this.k, this.m, i => localDate(this.date(i)), x => isTradingDay(keyOfDate(x))); }
+  expiries(m = this.m) { return expiryDays(this.k, m, i => localDate(this.date(i)), x => isTradingDay(keyOfDate(x))); }
 
   /** At-the-money volatility: the terminal's own average of the last hour, plus the option market maker's shift. */
   atm() {

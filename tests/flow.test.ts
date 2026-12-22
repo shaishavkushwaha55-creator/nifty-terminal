@@ -3,6 +3,7 @@ import { makeMarket } from '../src/core/sim/market';
 import { describe, expect, it } from 'vitest';
 import { loadGatekeeper } from './gasMock';
 import { FUT, boss, cup, who } from './arenaCup';
+import { BOT_CAPITAL } from '../src/core/arena/rules';
 import { ArenaEngine } from '../src/core/arena/engine';
 import { ArenaFeed } from '../src/core/arena/ArenaFeed';
 import { FLOW_MINUTES, openFoot, openHeat, packFoot, packHeat } from '../src/core/arena/flow';
@@ -22,7 +23,7 @@ describe('the texts', () => {
 
 describe('the market', () => {
   it('every lot of a minute is in its footprint, on the side that crossed the spread, inside the candle', () => {
-    const E = new ArenaEngine({ seed: 5, price: 24000, caps: { mm: 5e8, hf: 2.5e8, bp: 1e9, rt: 5e8, nz: 5e8, om: 5e8 }, lot: 65 }); let up = 0;
+    const E = new ArenaEngine({ seed: 5, price: 24000, caps: BOT_CAPITAL, lot: 65 }); let up = 0;
     for (let i = 0; i < 400; i++) { let v = 0; for (let k = 0; k < 20; k++) v += E.step().v; const f = openFoot(E.d.fpo), c = E.d.cs[E.d.cs.length - 1], p = Object.keys(f).map(Number); expect(sum(f)).toBe(v); expect(c[4]).toBe(v); expect(Math.min(...p)).toBeGreaterThanOrEqual(c[2]); expect(Math.max(...p)).toBeLessThanOrEqual(c[1]); up += Object.values(f).reduce((a, r) => a + r[0], 0) / v; } expect(up / 400).toBeGreaterThan(0.4); expect(up / 400).toBeLessThan(0.6);
     for (let k = 0; k < 7; k++) E.step(); const a = E.bestAsk()!, had = E.d.fp[a]?.[0] ?? 0; E.market('@x', 1, 3); expect(E.d.fp[a][0]).toBe(had + 3); const b = E.bestBid()!, had2 = E.d.fp[b]?.[1] ?? 0; E.market('@x', -1, 2); expect(E.d.fp[b][1]).toBe(had2 + 2);
   });

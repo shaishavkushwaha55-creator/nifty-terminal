@@ -63,6 +63,8 @@ export class SimSource implements DataSource {
   private alone = 0;
   onRest: (() => void) | null = null;
   private speed = 1;     // multiple of real time: 1 = one sim minute per real minute
+  /** Milliseconds this device needs for one step at high speed, screens included. */
+  private cost = 0.05;
   private acc = 0;       // fractional engine steps not yet run
   private last = 0;      // clock reading at the previous pump
   private closedUntil: number | null = null;
@@ -136,12 +138,14 @@ export class SimSource implements DataSource {
       this.advance(1); // first step of the next session: pre-open gap and the 09:15 candle
       return;
     }
-    this.acc += (now - this.last) * this.speed * this.stepsPerTick / 60_000;
+    const since = now - this.last; this.acc += since * this.speed * this.stepsPerTick / 60_000;
     this.last = now;
-    const n = Math.floor(this.acc);
+    let n = Math.floor(this.acc);
     if (n <= 0) return;
+    // a slow device runs the highest speeds a little slower instead of freezing its screen (0.42.0); a tab in the background, woken once in a while, still catches up
+    const most = Math.max(20, Math.floor(this.tickMs * 0.6 / this.cost)); if (n > most && since < 4 * this.tickMs) { n = most; this.acc = n; }
     const toClose = this.daySteps - (this.mk.eng.step % this.daySteps);
-    if (n < toClose) { this.acc -= n; this.advance(n); return; }
+    if (n < toClose) { this.acc -= n; const t = performance.now(); this.advance(n); if (n >= 20) this.cost += ((performance.now() - t) / n - this.cost) * 0.3; return; }
     const over = Math.min(n - toClose, this.daySteps - 1); this.acc = 0; this.advance(toClose);
     if (this.brk > 0) { this.closedUntil = now + this.brk; return; }
     if (++this.alone >= ALONE) { this.pause(); this.onRest?.(); return; }
@@ -180,10 +184,10 @@ export class SimSource implements DataSource {
   onAction: ((a: WorldAction) => void) | null = null;
   controls(): LabControls {
     const c = this.mk.eng.ctl;
-    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn };
+    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}) };
   }
   private applyAction(a: WorldAction): string | null {
-    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); return null; }
+    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt) this.mk.optSet(); return null; }
     return this.mk.eng.fn.cmd(a.name, a.a);
   }
   private record(a: WorldAction) {
@@ -206,6 +210,7 @@ export class SimSource implements DataSource {
   }
   /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. */
   replay(target: number, actions: WorldAction[]) {
+    this.mk.optionsFrom(Math.floor(Math.max(0, target - 1) / this.daySteps) * this.daySteps);      // the options of the days before are over
     for (const a of [...actions].sort((x, y) => x.step - y.step)) {
       if (a.step > this.steps) this.mk.liveSteps(a.step - this.steps);
       this.applyAction(a); this.actions.push(a);
@@ -231,7 +236,7 @@ export class SimSource implements DataSource {
   /** Latest engine events, newest first, with their sim date. */
   events(limit = 40) {
     const mk = this.mk;
-    return mk.eng.log.slice(0, limit).map(l => { const g = mk.LIVE0 * mk.DAY + l.t; return { date: mk.date(g), time: mk.clock(g), k: l.k, msg: l.msg }; });
+    return mk.eng.log.slice(0, limit).map(l => { const g = mk.LIVE0 * mk.DAY + (l.g ?? l.t); return { date: mk.date(g), time: mk.clock(g), k: l.k, msg: l.msg }; });
   }
 
   /** Engine steps done so far (saved to resume the same sim world later). */
@@ -271,7 +276,7 @@ export class SimSource implements DataSource {
     const ch = this.mk.chain(ex.d, width);
     return {
       spot: ch.spot, atm: ch.atm, expiry: ex.label as string,
-      rows: ch.rows.map(r => ({ K: r.K, ce: r.ce, pe: r.pe }))
+      rows: ch.rows.map(r => { const v = this.multi ? this.shared?.chain(ex.d) : null; if (v) { r.ce.v = v[r.K + '|CE'] ?? 0; r.pe.v = v[r.K + '|PE'] ?? 0; } return { K: r.K, ce: r.ce, pe: r.pe }; })
     };
   }
 
@@ -341,7 +346,7 @@ export class SimSource implements DataSource {
     const inst = SimSource.inst(o.instrument);
     const lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
     if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash (buying back a sold one needs none)
-      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask, had = this.mk.A.pos[this.mk.ikey(inst)]?.q || 0;
+      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : this.mk.dealAt(inst, 1, qty, q.ask, false), had = this.mk.A.pos[this.mk.ikey(inst)]?.q || 0;
       const need = px * Math.max(0, had < 0 ? qty + had : qty), have = this.getBalance().available;
       if (need > have) return { ok: false, message: `Not enough paper balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
     }
@@ -373,6 +378,14 @@ export class SimSource implements DataSource {
     const bad = this.mk.moveOrder(id, e); this.paperChanged(); this.emit(); return this.told({ ok: bad === null, message: bad });
   }
   quote(i: OrderRequest['instrument']) { return this.mk.quote(SimSource.inst(i) as never); }
+  /** Set by a competition (0.42.0): what its server says about traded value, the book of the contract that is looked at, and lots by contract. */
+  shared: { tv: number[] | null; book(key: string): { b: number[][]; a: number[][] } | null; chain(exp: number): Record<string, number> | null; /** the screen shows this contract's book, or the lots of this expiry; null: not any more */ look(x: { bk?: string | null; ch?: number | null }): void } | null = null;
+  /** Traded today: futures lots and ₹ crore, option lots and ₹ crore of premium; then ₹ crore of an average day in both. null: this market does not say. */
+  turnover(): number[] | null { return this.multi ? this.shared?.tv ?? null : this.mk.turnover(); }
+  /** The order book of a contract, 20 prices a side. null: not known here. */
+  book20(i: OrderRequest['instrument']): { b: number[][]; a: number[][] } | null { const x = SimSource.inst(i); return this.multi ? this.shared?.book(this.mk.ikey(x)) ?? null : this.mk.depth(x as never, 20); }
+  /** What a market order of so many lots would pay on average now. */
+  dealPrice(i: OrderRequest['instrument'], side: number, lots: number): number { const x = SimSource.inst(i), q = this.mk.quote(x as never); return this.mk.dealAt(x, side, lots * this.mk.A.lot, side > 0 ? q.ask : q.bid, false); }
   /** Strikes around the money for one expiry (day index from expiryList). */
   strikes(expiry: number, width = 10) { return this.mk.chain(expiry, width).rows.map(r => r.K); }
   expiryList() { return this.mk.expiries().map(e => ({ d: e.d, label: e.label as string, monthly: e.monthly })); }

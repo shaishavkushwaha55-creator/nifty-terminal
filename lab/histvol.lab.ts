@@ -1,0 +1,4 @@
+import { appendFileSync } from 'node:fs';
+import { it } from 'vitest';
+import { makeMarket } from '../src/core/sim/market';
+it('histvol', () => { const all: number[] = [], last: number[] = []; for (let s = 1; s <= 12; s++) { const mk = makeMarket(s * 971, { histDays: 250, intraDays: 1310, history: 'realistic' }); const n = 1310, v: number[] = []; for (let d = 0; d < n; d++) { let x = 0; for (let i = d * 375; i < d * 375 + 375; i++) x += mk.M[i].v; v.push(x); } all.push(v.reduce((a, b) => a + b, 0) / n); last.push(v.slice(-250).reduce((a, b) => a + b, 0) / 250); } appendFileSync('/tmp/str/histvol.txt', all.map(Math.round).join(' ') + ' | last year ' + last.map(Math.round).join(' ') + ' | ' + Math.round(all.reduce((a, b) => a + b, 0) / all.length) + ' ' + Math.round(last.reduce((a, b) => a + b, 0) / last.length) + '\n'); });

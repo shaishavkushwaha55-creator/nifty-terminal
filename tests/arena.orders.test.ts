@@ -6,8 +6,9 @@ import { FUT, boss, buy, ce, cup, key, sell, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Cup = ReturnType<typeof cup>;
-/** A market with little in it: the market makers show a third, everybody else's waiting orders are gone. */
-const thin = (c: Cup) => { c.h.E.d.ctl.mm = 0.3; c.h.E.cancelWhere(r => r.o === 'nz'); c.go(1); };
+/** A market with little in it: a third of the normal size, the market makers show a third of that, everybody else's waiting orders are gone, and an order
+ *  takes three prices at once. */
+const thin = (c: Cup) => { c.h.s.conf.range = 3; c.h.E.d.z = 0.35; c.h.E.d.ctl.mm = 0.3; c.h.E.cancelWhere(r => r.o === 'hg'); c.go(1); };
 const lots = (c: Cup, n = 1) => (c.A(n).pos.FUT?.q ?? 0) / 65;
 const near = (c: Cup, s: 1 | -1) => c.h.E.lotsTo(s, s > 0 ? c.h.E.bestAsk()! + 2 : c.h.E.bestBid()! - 2);
 const avgOf = (f: [string, number, number][]) => f.reduce((a, x) => a + x[1] * x[2], 0) / f.reduce((a, x) => a + x[1], 0);
@@ -29,7 +30,7 @@ describe('an order fills until it is done', () => {
     const c = cup(34); c.join(1, 'big'); c.join(2, 'big'); thin(c); c.ask(who(1), buy(FUT, 80)); c.ask(who(2), buy(FUT, 80)); for (let i = 0; i < 60; i++) c.beat(); expect([lots(c, 1), lots(c, 2)]).toEqual([80, 80]); const f1 = c.A(1).trades[0].fills!, f2 = c.A(2).trades[0].fills!; expect(f1[0][2]).toBeLessThan(f2[0][2]); expect(c.A(1).pos.FUT.avg).toBeLessThan(c.A(2).pos.FUT.avg);      // whoever was first had the better prices in every beat
   });
   it('the money is gone in the middle of it: it stops, keeps what it has and says why', () => {
-    const c = cup(35); c.join(1); thin(c); const i = ce(c), prem = c.h.P.option(i).ask, n = Math.floor(480_000 / prem / 65); expect(n).toBeGreaterThan(40); const r = c.ask(who(1), buy(i, n)) as any; expect(r.ok).toBe(true); const have = c.A(1).pos[key(i)].q / 65; expect(have).toBeLessThan(n); c.A(1).real -= 300_000; c.A(1).cap += 0; c.beat(5);
+    const c = cup(35); c.join(1); thin(c); const i = { ...ce(c), K: ce(c).K + 600, exp: c.h.P.expiries()[3].d }, prem = c.h.P.option(i).ask, n = Math.floor(480_000 / prem / 65); expect(n).toBeGreaterThan(40); const r = c.ask(who(1), buy(i, n)) as any; expect(r.ok).toBe(true); const have = c.A(1).pos[key(i)].q / 65; expect(have).toBeLessThan(n); c.A(1).real -= 300_000; c.A(1).cap += 0; c.beat(5);
     expect(c.A(1).orders.filter(taking)).toHaveLength(0); expect(c.A(1).pos[key(i)].q / 65).toBe(have); expect(c.A(1).note!.text).toMatch(new RegExp(`${have} of ${n} lots filled at [\\d.]+ on average\\. The rest was cancelled\\. Not enough balance`));
   });
   it('the market closes: the rest is cancelled, and the player is told', () => {

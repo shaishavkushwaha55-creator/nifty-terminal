@@ -3,8 +3,9 @@
 // same market as v2 (tests/engine.parity.test.ts; only the event messages are now in English).
 // ctl.smart (Release 3) adds the Big Player bot, realistic event frequencies and the Market Lab commands.
 
-/** mm market maker, hf hedge fund / shark, rt retail, nz noise, you the user, bp Big Player (institution, smart mode) */
-export type Owner = 'mm' | 'hf' | 'rt' | 'nz' | 'you' | 'bp';
+/** mm market maker, hf hedge fund / shark, rt retail, nz intraday traders, you the user, bp Big Player (institution, smart mode), hg hedgers and investors
+ *  whose orders wait in the book (since the market has the size of the real one, 0.42.0) */
+export type Owner = 'mm' | 'hf' | 'rt' | 'nz' | 'you' | 'bp' | 'hg';
 export type Side = 1 | -1;
 export type OwnerMap = Partial<Record<Owner, number>>;
 
@@ -24,7 +25,7 @@ export interface Candle {
 export interface BookOrder { id: number; o: Owner; s: number; p: number; q: number; exp?: number; tag?: string }
 export interface StopOrder { id: number; o: Owner; s: number; trig: number; q: number; kind?: string; cb?: (st: StopOrder) => void }
 export interface Print { px: number; f: number; s: number; o: Owner; m: Owner; st: boolean; t: number; time: string }
-export interface LogEntry { t: number; time: string; k: string; msg: string }
+export interface LogEntry { t: number; /** minute since the live market began: day × minutes of a full session + minute */ g: number; time: string; k: string; msg: string }
 export interface RtPos { s: number; q: number; open: boolean; tp: number; exp: number; sl?: number }
 export interface HFState {
   st: 'idle' | 'push' | 'absorb' | 'ice' | 'markup' | 'exit';
@@ -38,6 +39,9 @@ export interface Controls {
   bp?: number;       // Big Player intensity (0 = off, 1 = normal, 2 = double)
   news?: number;     // news frequency multiplier (0 = off, 1 = real-like)
   events?: number;   // flash-move frequency multiplier (0 = off, 1 = real-like)
+  /** 0.42.0: ₹ crore that trade on an average day in futures and in options. With `fut` the market has a deep book, busy hours, and nobody trades with
+   *  himself; a market saved before goes on as it was up to the step at which it was set. */
+  fut?: number; opt?: number;
 }
 export interface BPState { st: 'idle' | 'work'; until: number; dir?: number; total?: number; start?: number; end?: number; every?: number; next?: number; q0?: number; lastQ?: number; px0?: number }
 
@@ -69,14 +73,26 @@ export interface SimState {
   P: Record<Owner, { q: number; c: number }>; volEW: number; liq: number; liqLow: boolean; liqT?: number; iv: number; hf: HFState;
   rtPos: RtPos[]; dayN: number; day0: Partial<OwnerMap>; ctl: Controls; ended: boolean; hfPnl0: number; flow: number;
   pending: { at: number; j: number } | null; you: { avg: number; real: number };
+  /** The size of the deep market (0.42.0); absent or 0: the one before it. */
+  deep?: number;
   bp?: BPState;
   /** A competition's live market (0.30.0): the option market maker's shift of volatility, and the best bid and ask in the book. */
   ivx?: number; touch?: [number, number] | null;
   fn: SimFns;
 }
 
-export function makeSim(seed: number, opts?: { start?: number }): SimState {
-  opts = opts || {};
+/** Lots a day in the deep NIFTY market at size 1, measured over 340 days (lab/walk.lab.ts). The usual ₹6,500 crore a day are USUAL times that. */
+const DEEP_LOTS = 67_500, USUAL = 0.617;
+/** Its market maker's ladder at size 1. */
+const DEEP = [32, 41, 49, 53, 57, 58, 58, 58, 57, 55, 53, 50, 47, 44, 41, 37, 34, 31, 29, 28, 26, 24, 23, 21];
+/** Lots the bots trade on an average day when the size of their orders goes through the day (measured over 100 days, lab/nq2). */
+export const LOTS_A_DAY = 39_300;
+/** What the engine has to know of a market (0.40.0): the minutes of a full session and of each live day, the opening, how the size of the bots' orders goes through
+ *  the day (null: always the same), and how many contracts one lot of the bots is. */
+export interface EngineMarket { DAY: number; open: number; len(day: number): number; busy: ((m: number, n: number) => number) | null; unit: number; word: string }
+const NIFTY_DAY: EngineMarket = { DAY: 375, open: 555, len: () => 375, busy: null, unit: 1, word: 'lots' };
+export function makeSim(seed: number, opts?: { start?: number; market?: EngineMarket }): SimState {
+  opts = opts || {}; const X = opts.market ?? NIFTY_DAY, U = X.unit; let shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;      // size: of the deep market (0: the one before 0.42.0), and the ₹ crore it was worked out for. shove: how far pushes and stops hold the price away from fair value just now (deep market). B: how busy this minute is: the shape of a day, this day against others, and news that came just now
   let rs = (seed >>> 0) || 1;
   const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const randn = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
@@ -86,7 +102,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   const zero = (): OwnerMap => (S.ctl.smart ? { mm: 0, hf: 0, rt: 0, nz: 0, you: 0, bp: 0 } : { mm: 0, hf: 0, rt: 0, nz: 0, you: 0 });
   const start = opts.start || 24000;
   const S = {
-    SPC: 20, dayLen: 375, step: 0, last: start, prevClose: start, fair: start, hiStep: start, loStep: start,
+    SPC: 20, dayLen: X.DAY, step: 0, last: start, prevClose: start, fair: start, hiStep: start, loStep: start,
     bids: new Map(), asks: new Map(), bidPx: [], askPx: [], byId: new Map(),
     stops: [], nid: 1, prints: [], candles: [], cur: null, log: [],
     P: {}, volEW: 0.8, liq: 1, liqLow: false, iv: 0.12, hf: { st: 'idle', until: 160 },
@@ -94,8 +110,10 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   } as unknown as SimState;
   OWN.forEach(o => S.P[o] = { q: 0, c: 0 });
   const pnl = (o: Owner) => S.P[o].c + S.P[o].q * S.last;
-  const clock = (t: number) => { const m = 555 + (t % 375); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
-  const log = (k: string, msg: string) => { const t = S.cur ? S.cur.t : 0; S.log.unshift({ t, time: clock(t), k, msg }); if (S.log.length > 160) S.log.pop(); if (S.cur) S.cur.ev.push(k); };
+  const hm = (m: number) => { m += X.open; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }, clock = (t: number) => hm(S.candles[t]?.m ?? t % X.DAY);
+  /** The size of a bot's order in this minute; and a number of lots in words, as contracts where the market counts those. */
+  const Z = (q: number) => (B === 1 ? q : Math.max(1, Math.round(q * B))), amount = (q: number) => (U === 1 ? `${q} lots` : `${Math.round(q * U).toLocaleString('en-IN')} ${X.word}`);
+  const log = (k: string, msg: string) => { const t = S.cur ? S.cur.t : 0; S.log.unshift({ t, g: S.cur ? S.cur.day * X.DAY + S.cur.m : 0, time: clock(t), k, msg }); if (S.log.length > 160) S.log.pop(); if (S.cur) S.cur.ev.push(k); };
 
   function insPx(arr: number[], p: number, desc: boolean) { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (desc ? arr[m] > p : arr[m] < p) lo = m + 1; else hi = m; } if (arr[lo] !== p) arr.splice(lo, 0, p); }
   function rmPx(arr: number[], p: number) { const i = arr.indexOf(p); if (i >= 0) arr.splice(i, 1); }
@@ -118,17 +136,17 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   function trade(px: number, f: number, s: number, taker: Owner, maker: Owner, fromStop: boolean) {
     S.last = px; const c = S.cur!;
     if (px > S.hiStep) S.hiStep = px; if (px < S.loStep) S.loStep = px;
-    c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += f;
-    const b = c.fp[px] || (c.fp[px] = [0, 0]); b[s > 0 ? 0 : 1] += f;
-    c.agg[taker] = (c.agg[taker] || 0) + f; c.pas[maker] = (c.pas[maker] || 0) + f; if (fromStop) c.stopV += f;
-    if (s > 0) c.buyV += f; else c.sellV += f;
-    if (taker !== 'mm') S.flow += s * f * 0.1;
+    const n = f * U; c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += n;      // the size of this trade in lots or contracts
+    const b = c.fp[px] || (c.fp[px] = [0, 0]); b[s > 0 ? 0 : 1] += n;
+    c.agg[taker] = (c.agg[taker] || 0) + n; c.pas[maker] = (c.pas[maker] || 0) + n; if (fromStop) c.stopV += n;
+    if (s > 0) c.buyV += n; else c.sellV += n;
+    if (taker !== 'mm') S.flow += s * f * 0.1 / B;
     const buyer = s > 0 ? taker : maker, seller = s > 0 ? maker : taker;
     if (buyer === 'you' || seller === 'you') { if (buyer !== seller) youFill(buyer === 'you' ? 1 : -1, f, px); }
     S.P[buyer].q += f; S.P[buyer].c -= f * px; S.P[seller].q -= f; S.P[seller].c += f * px;
     const pr = S.prints[S.prints.length - 1];
-    if (pr && pr.px === px && pr.s === s && pr.o === taker && pr.t === S.step && pr.st === fromStop) pr.f += f;
-    else { S.prints.push({ px, f, s, o: taker, m: maker, st: fromStop, t: S.step, time: clock(c.t) }); if (S.prints.length > 60) S.prints.shift(); }
+    if (pr && pr.px === px && pr.s === s && pr.o === taker && pr.t === S.step && pr.st === fromStop) pr.f += n;
+    else { S.prints.push({ px, f: n, s, o: taker, m: maker, st: fromStop, t: S.step, time: clock(c.t) }); if (S.prints.length > 60) S.prints.shift(); }
   }
   function youFill(d: number, f: number, px: number) {
     const Y = S.you, q = S.P.you.q;
@@ -142,7 +160,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
       if (lim != null && (s > 0 ? px > lim : px < lim)) break;
       const qu = book.get(px)!;
       while (rem > 0 && qu.length) {
-        const r = qu[0], f = Math.min(rem, r.q);
+        const r = qu[0], f = Math.min(rem, r.q); if (size && r.o === owner) return rem;      // nobody trades with himself: his order ends there
         trade(px, f, s, owner, r.o, fromStop); r.q -= f; rem -= f;
         if (r.q === 0) { qu.shift(); S.byId.delete(r.id); }
       }
@@ -150,6 +168,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     }
     return rem;
   }
+  const push = (x: number) => { shove = clamp(shove + x, -30, 30); };
   function runStops() {
     let guard = 0, cq = 0, first: number | null = null;
     while (guard++ < 300) {
@@ -163,10 +182,10 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
         const px = S.last + st.s, opp = st.s < 0 ? bestAsk() : bestBid();
         if (opp == null || (st.s < 0 ? px < opp : px > opp)) rest({ id: S.nid++, o: 'hf', s: -st.s, p: px, q: Math.max(1, st.q) });
       }
-      take(st.o, st.s, st.q, null, true); cq += st.q;
+      take(st.o, st.s, st.q, null, true); cq += st.q; if (size) push(st.s * st.q / B * 0.03);
       if (st.cb) st.cb(st);
     }
-    if (cq >= 60) log('cascade', `${cq} lots of stop orders triggered near ${fmt(first!)}, turned into market orders and ate through the book; price reached ${fmt(S.last)}`);
+    if (cq >= (size ? 100 : 60) * B) log('cascade', `${amount(cq)} of stop orders triggered near ${fmt(first!)}, turned into market orders and ate through the book; price reached ${fmt(S.last)}`);
   }
   const fmt = (p: number) => Math.round(p).toLocaleString('en-IN');
   function market(owner: Owner, s: number, q: number) { if (q <= 0) return 0; const r = take(owner, s, q, null, false); runStops(); return r; }
@@ -183,8 +202,12 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   function cancelStop(id: number) { const i = S.stops.findIndex(s => s.id === id); if (i >= 0) S.stops.splice(i, 1); }
 
   function newCandle() {
-    const t = S.candles.length;
-    S.cur = { t, m: t % 375, day: S.dayN, time: clock(t), o: S.last, h: S.last, l: S.last, c: S.last, v: 0, buyV: 0, sellV: 0, fp: {}, agg: zero(), pas: zero(), stopV: 0, ev: [] };
+    const t = S.candles.length, m = minute++; if (X.busy) { if (m === 0) today = Math.exp(randn() * 0.16 - 0.0128); hot *= 0.8; B = X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot)); }
+    else if (S.ctl.fut) {
+      if (m === 0 || sized !== S.ctl.fut) { size = clamp(S.ctl.fut * 1e7 / (S.last * 65) / DEEP_LOTS, 0.1, 6); if (m === 0 || sized < 0) today = Math.exp(randn() * 0.1 - 0.005); sized = S.ctl.fut; S.deep = size; if (!S.P.hg) S.P.hg = { q: 0, c: 0 }; }
+      B = size * today * tod(m) / 0.877;
+    }
+    S.cur = { t, m, day: S.dayN, time: hm(m), o: S.last, h: S.last, l: S.last, c: S.last, v: 0, buyV: 0, sellV: 0, fp: {}, agg: zero(), pas: zero(), stopV: 0, ev: [] };
     S.candles.push(S.cur);
   }
   const done = (k: number) => S.candles.slice(Math.max(0, S.candles.length - 1 - k), S.candles.length - 1);
@@ -198,34 +221,51 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   function mmStep() {
     cancelWhere(o => o.o === 'mm');
     const inv = S.P.mm.q;
-    const liq = clamp((1.55 - S.volEW * 0.5) * S.ctl.mm, 0.15, 2.2);
+    const liq = clamp((1.55 - S.volEW * (size ? 0.65 : 1) * 0.5) * S.ctl.mm, 0.15, 2.2);      // the deep market moves in every step: a step of the same size alarms its market maker less
     if (liq < 0.6 && !S.liqLow) { S.liqLow = true; if (S.candles.length - (S.liqT || -99) > 12) { S.liqT = S.candles.length; log('liq', `Volatility rose, so the market maker thinned its quotes and widened the spread. The book is thin: even small orders move the price now`); } }
     if (liq > 0.85) S.liqLow = false;
-    S.liq = liq;
+    S.liq = liq; if (size) return deepQuotes(inv / size, liq);
     const half = S.volEW / S.ctl.mm < 1.1 ? 0 : Math.round(S.volEW * 0.7 / S.ctl.mm);
-    const center = S.last - inv * 0.025 + clamp(S.flow * 0.12, -3, 3) + clamp((S.fair - S.last) * 0.9, -6, 6);
+    const center = S.last - inv / B * 0.025 + clamp(S.flow * 0.12, -3, 3) + clamp((S.fair - S.last) * 0.9, -6, 6);
     const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half;
-    const bf = inv > 320 ? 0.15 : inv > 160 ? 0.5 : 1, af = inv < -320 ? 0.15 : inv < -160 ? 0.5 : 1;
+    const at = inv / B, bf = at > 320 ? 0.15 : at > 160 ? 0.5 : 1, af = at < -320 ? 0.15 : at < -160 ? 0.5 : 1;
     for (let i = 0; i < 14; i++) {
-      const base = (5 + 2.6 * i) * liq;
+      const base = (5 + 2.6 * i) * liq * B;
       limit('mm', 1, b0 - i, Math.max(1, Math.round(base * bf * (0.8 + rnd() * 0.4))), null, true);
       limit('mm', -1, a0 + i, Math.max(1, Math.round(base * af * (0.8 + rnd() * 0.4))), null, true);
     }
   }
+  /** The deep book: 24 prices a side around the fair value, less what the market maker holds and as far as pushes hold it (at most 6 points a step). Before,
+   *  the quotes followed the last price: 500 lots on the market maker's side could hold NIFTY 100 points away from its value for an hour, and its way back was a
+   *  trend that anybody could follow. Now the price has no memory at any scale from 15 seconds to 40 minutes (lab/walk.lab.ts). */
+  function deepQuotes(inv: number, liq: number) {
+    const vw = S.volEW * 0.65, half = vw / S.ctl.mm < 1.1 ? 0 : Math.round(vw * 0.7 / S.ctl.mm), to = S.fair + shove - clamp(inv * 0.0075, -8, 8) + clamp(S.flow * 0.037, -3, 3), center = S.last + clamp((to - S.last) * 0.9, -6, 6);
+    const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half, bf = inv > 1600 ? 0.3 : inv > 800 ? 0.6 : 1, af = inv < -1600 ? 0.3 : inv < -800 ? 0.6 : 1, D = liq * (0.75 * size + 0.25 * B);
+    stale(1, b0); stale(-1, a0);
+    for (let i = 0; i < DEEP.length; i++) { limit('mm', 1, b0 - i, Math.max(1, Math.round(DEEP[i] * D * bf * (0.8 + rnd() * 0.4))), null, true); limit('mm', -1, a0 + i, Math.max(1, Math.round(DEEP[i] * D * af * (0.8 + rnd() * 0.4))), null, true); }
+  }
+  /** Orders of the patient traders that the market has left behind (hg; nz: from before the size was set): the market maker takes them, best price first, as far
+   *  as he would quote himself now. An order of somebody else (an iceberg of the hedge fund) still holds the price. */
+  function stale(s: 1 | -1, lim: number) {
+    const book = s > 0 ? S.asks : S.bids, pxs = s > 0 ? S.askPx : S.bidPx;
+    while (pxs.length && (s > 0 ? pxs[0] <= lim : pxs[0] >= lim)) { const px = pxs[0], qu = book.get(px)!; if (qu.some(r => r.o !== 'hg' && r.o !== 'nz')) return; for (const r of qu) { trade(px, r.q, s, 'mm', r.o, false); S.byId.delete(r.id); } book.delete(px); pxs.shift(); }
+  }
   function nzStep() {
-    cancelWhere(o => o.o === 'nz' && (o.exp as number) <= S.step);
+    const wait: Owner = size ? 'hg' : 'nz'; cancelWhere(o => (o.o === 'nz' || o.o === 'hg') && (o.exp as number) <= S.step);
     for (let k = 0; k < 3; k++) if (rnd() < 0.27) {
-      const pb = 0.5 + clamp((S.fair - S.last) / 30, -1, 1) * 0.2;
-      market('nz', rnd() < pb ? 1 : -1, ri(1, 7));
+      const pb = size ? 0.5 + clamp((S.fair - S.last) / 12, -1, 1) * 0.25 : 0.5 + clamp((S.fair - S.last) / 30, -1, 1) * 0.2;
+      market('nz', rnd() < pb ? 1 : -1, Z(ri(1, 7)));
     }
-    if (rnd() < 0.5) { const s = rnd() < 0.5 ? 1 : -1; limit('nz', s, S.last - s * ri(1, 9), ri(2, 14), { exp: S.step + ri(5, 40) }); }
+    if (rnd() < 0.5) { const s = rnd() < 0.5 ? 1 : -1; limit(wait, s, S.last - s * ri(1, 9), Z(ri(2, 14)), { exp: S.step + ri(5, 40) }, !!size); }
+    if (size && rnd() < 0.1) { const s = rnd() < 0.5 ? 1 : -1; limit('hg', s, S.last - s * ri(8, 60), Z(ri(6, 24)), { exp: S.step + ri(200, 1600) }, true); }
+    if (size) { const q = S.P.hg.q; if (rnd() < Math.abs(q) / (15_000 * size)) market('hg', -Math.sign(q), Math.min(Math.abs(q), Z(ri(6, 24)))); }      // what the waiting orders brought, they slowly give back
   }
   function rtCandleStart() {
     S.stops = S.stops.filter(st => st.kind !== 'brk');
     if (S.candles.length < 6) return;
-    const sw = swing(rnd() < 0.5 ? 12 : 30);
-    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', 1, sw.h + ri(1, 3), ri(4, 12), { kind: 'brk', cb: rtBreakout }); }
-    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', -1, sw.l - ri(1, 3), ri(4, 12), { kind: 'brk', cb: rtBreakout }); }
+    const sw = swing(rnd() < 0.5 ? 12 : 30), crowd = size ? 2 : 1;      // in the deep market an order of the crowd stands for twice as many traders
+    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', 1, sw.h + ri(1, 3), Z(ri(4, 12) * crowd), { kind: 'brk', cb: rtBreakout }); }
+    if (rnd() < 0.75) { const n = ri(2, 4); for (let i = 0; i < n; i++) addStop('rt', -1, sw.l - ri(1, 3), Z(ri(4, 12) * crowd), { kind: 'brk', cb: rtBreakout }); }
   }
   function rtOpen(s: number, q: number, slTrig: number) {
     const pos: RtPos = { s, q, open: true, tp: S.last + s * ri(10, 28), exp: S.step + ri(60, 260) };
@@ -236,7 +276,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
   function rtStep() {
     const mom = momentum();
     if (rnd() < (0.05 + 0.06 * Math.abs(mom)) * S.ctl.fomo) {
-      const s = rnd() < 0.5 + clamp(0.32 * mom * Math.min(1.6, S.ctl.fomo), -0.45, 0.45) ? 1 : -1, q = ri(2, 8);
+      const s = rnd() < 0.5 + clamp(0.32 * mom * Math.min(1.6, S.ctl.fomo), -0.45, 0.45) ? 1 : -1, q = Z(ri(2, 8) * (size ? 2 : 1));
       market('rt', s, q);
       const sw = swing(ri(4, 14));
       let trig = s > 0 ? sw.l - ri(1, 3) : sw.h + ri(1, 3);
@@ -272,13 +312,14 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     return out.sort((a, b) => (b.score as number) - (a.score as number));
   }
   function startHunt(dir: number, target: number, why: string, forced: boolean) {
-    S.hf = { st: "push", dir, target, spent: 0, budget: 260 * S.ctl.hfAgg };
+    S.hf = { st: "push", dir, target, spent: 0, budget: (size ? 3 : 1) * 260 * S.ctl.hfAgg * B };
     S.hfPnl0 = pnl('hf');
     log('push', `Hedge fund${forced ? ' (on your command)' : ''}: expects retail stop-losses ${dir < 0 ? 'below' : 'above'} ${fmt(target)} (${why}). Stops are not visible, so the guess comes from obvious levels. Starts aggressive ${dir < 0 ? 'selling' : 'buying'} to push the price there`);
   }
   function newDay() {
     S.dayN++; S.prevClose = S.last;
-    let g = randn() * 0.0045 * S.last; if (rnd() < 0.1) g += (rnd() < 0.5 ? -1 : 1) * ri(60, 150);
+    let g = randn() * (size ? 0.0032 : 0.0045) * S.last;      // 0.42.0: a night moves the price by as much as the option prices count for it (arena/engine.ts: GAP)
+    if (rnd() < 0.1) g += (rnd() < 0.5 ? -1 : 1) * ri(60, 150);
     g = Math.round(g); S.fair += g;
     cancelWhere(() => true); S.stops = S.stops.filter(st => st.kind === 'sl');
     if (S.hf.st !== 'idle') S.hf = { st: 'exit', exitBy: S.step + 10 };
@@ -300,10 +341,10 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
       if (H.st !== 'idle') return 'The hedge fund is busy with another move.';
       const px = Math.round(S.last - a * ri(1, 3));
       S.hf = { st: 'ice', dir: -a, px, q0: 0, until: S.step + ri(80, 120) }; S.hfPnl0 = pnl('hf');
-      log('ice', `Hedge fund (on your command): a hidden large ${a > 0 ? 'BUY' : 'SELL'} iceberg at ${fmt(px)}. Only 40 lots show in the book; it refills as soon as it fills`);
+      log('ice', `Hedge fund (on your command): a hidden large ${a > 0 ? 'BUY' : 'SELL'} iceberg at ${fmt(px)}. Only ${amount(Z(40))} show in the book; it refills as soon as it fills`);
       return null;
     }
-    if (name === 'newsNow') { const j = a * ri(25, 45); S.fair += j; log('news', `Breaking news: fair value shifts ${j > 0 ? 'up' : 'down'} (~${Math.abs(j)} pts). The market maker moves its quotes at once and informed traders hit with market orders`); return null; }
+    if (name === 'newsNow') { const j = a * ri(25, 45); S.fair += j; hot += 1.2; log('news', `Breaking news: fair value shifts ${j > 0 ? 'up' : 'down'} (~${Math.abs(j)} pts). The market maker moves its quotes at once and informed traders hit with market orders`); return null; }
     if (name === 'leak') {
       if (S.pending) return 'A news item is already on its way.';
       S.pending = { at: S.step + ri(80, 110), j: a * ri(25, 45) };
@@ -320,7 +361,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     }
     return 'unknown';
   }
-  const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(375 - m) / 40);
+  const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(X.DAY - m) / 40);
   function hfStep() {
     const H = S.hf, q = S.P.hf.q;
     if (H.st === 'idle') {
@@ -331,19 +372,19 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
         const px = Math.round(S.last + dir * ri(1, 3));
         S.hf = { st: 'ice', dir, px, q0: 0, until: pn.at - 4, newsAt: pn.at };
         S.hfPnl0 = pnl('hf');
-        log('ice', `The hedge fund knows something is coming. A hidden large ${dir < 0 ? 'BUY' : 'SELL'} order (iceberg) at ${fmt(px)}: only 40 lots show and it refills as it fills. The price ${dir < 0 ? 'cannot fall' : 'cannot rise'}: absorption`);
+        log('ice', `The hedge fund knows something is coming. A hidden large ${dir < 0 ? 'BUY' : 'SELL'} order (iceberg) at ${fmt(px)}: only ${amount(Z(40))} show and it refills as it fills. The price ${dir < 0 ? 'cannot fall' : 'cannot rise'}: absorption`);
         return;
       }
-      const lv = hfLevels().find(l => (l.score as number) >= 4 && Math.abs(l.p - S.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= 3);
-      if (lv && rnd() < 0.3 * Math.min(2, S.ctl.hfAgg)) { startHunt(lv.side, lv.p, lv.why, false); return; }
+      const lv = hfLevels().find(l => (l.score as number) >= 4 && Math.abs(l.p - S.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= (size ? 2 : 3));
+      if (lv && rnd() < (size ? 0.4 : 0.3) * Math.min(2, S.ctl.hfAgg)) { startHunt(lv.side, lv.p, lv.why, false); return; }
       H.until = S.step + Math.round(ri(50, 110) / S.ctl.hfAgg);
       return;
     }
     if (H.st === 'push') {
-      const sz = Math.round((ri(5, 10) + Math.floor((H.spent as number) / 80)) * S.ctl.hfAgg);
-      market('hf', H.dir as number, sz); H.spent = (H.spent as number) + sz;
+      const sz = Z(Math.round((ri(5, 10) + Math.floor((H.spent as number) / 80 / B)) * (size ? 1.6 : 1) * S.ctl.hfAgg));
+      market('hf', H.dir as number, sz); H.spent = (H.spent as number) + sz; if (size) push((H.dir as number) * sz / B * 0.07);
       if (!H.pre && Math.abs(S.last - (H.target as number)) <= 4) {
-        H.pre = true; const per = Math.ceil(((H.spent as number) + 60) / 3);
+        H.pre = true; const per = Math.ceil(((H.spent as number) + 60 * B) / 3);
         for (let k = 1; k <= 3; k++) limit('hf', -(H.dir as number), (H.target as number) + (H.dir as number) * k, per);
         log('trap', `The hedge fund quietly placed large ${(H.dir as number) < 0 ? 'BUY' : 'SELL'} limit orders just ${(H.dir as number) < 0 ? 'below' : 'above'} the stops (${fmt((H.target as number) + (H.dir as number))} to ${fmt((H.target as number) + (H.dir as number) * 3)}). When the stops trigger, their orders fill straight into the hedge fund`);
       }
@@ -355,20 +396,20 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     }
     if (H.st === 'absorb' || H.st === 'ice') {
       const s = -(H.dir as number);
-      if (H.st === 'ice') { cancelWhere(o => o.o === 'hf'); limit('hf', s, H.px as number, 40); }
-      else if (q * s < 30) { cancelWhere(o => o.o === 'hf' && o.tag === 'abs'); limit('hf', s, S.last + (H.dir as number), 30, { tag: 'abs' }); }
+      if (H.st === 'ice') { cancelWhere(o => o.o === 'hf'); limit('hf', s, H.px as number, Z(40)); }
+      else if (q * s < 30 * B) { cancelWhere(o => o.o === 'hf' && o.tag === 'abs'); limit('hf', s, S.last + (H.dir as number), Z(30), { tag: 'abs' }); }
       const net = (q - (H.q0 || 0)) * s;
-      if (S.step >= (H.until as number) || net >= 360) {
+      if (S.step >= (H.until as number) || net >= 360 * B) {
         cancelWhere(o => o.o === 'hf');
-        if (q * s < 15 && (H.newsAt || (S.fair - S.last) * s < 2)) { H.st = 'exit'; H.exitBy = S.step + 30; log('exit', 'Hedge fund: the absorption did not fill enough, closing the small position'); return; }
+        if (q * s < 15 * B && (H.newsAt || (S.fair - S.last) * s < 2)) { H.st = 'exit'; H.exitBy = S.step + 30; log('exit', 'Hedge fund: the absorption did not fill enough, closing the small position'); return; }
         H.st = 'markup'; H.px = S.last; H.until = H.newsAt ? H.newsAt + ri(12, 30) : S.step + ri(50, 100);
-        log('markup', `The hedge fund now holds ${Math.abs(q)} lots ${s > 0 ? 'long' : 'short'}, filled cheaply. Now it waits: the market maker will pull the price back toward fair value and retail will ${s > 0 ? 'buy' : 'sell'} the breakout`);
+        log('markup', `The hedge fund now holds ${amount(Math.abs(q))} ${s > 0 ? 'long' : 'short'}, filled cheaply. Now it waits: the market maker will pull the price back toward fair value and retail will ${s > 0 ? 'buy' : 'sell'} the breakout`);
       }
       return;
     }
     if (H.st === 'markup') {
       const s = -(H.dir as number);
-      if (q * s < 40) market('hf', s, ri(6, 12)); else if (rnd() < 0.2) market('hf', s, ri(2, 5));
+      if (q * s < 40 * B) market('hf', s, Z(ri(6, 12))); else if (rnd() < 0.2) market('hf', s, Z(ri(2, 5)));
       if (H.newsAt ? S.step >= (H.until as number) : ((S.last - S.fair) * s >= -1 || (S.last - (H.px as number)) * s >= 30 || S.step >= (H.until as number))) {
         H.st = 'exit'; H.exitBy = S.step + ri(60, 100);
         log('exit', `Hedge fund: the price came back. It is quietly exiting by ${s > 0 ? 'selling into the asks above' : 'buying from the bids below'}, handing its position to retail FOMO orders`);
@@ -377,16 +418,16 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     }
     if (H.st === 'exit') {
       cancelWhere(o => o.o === 'hf');
-      if (Math.abs(q) <= 6) {
+      if (Math.abs(q) <= 6 * Math.max(1, B)) {
         if (q) market('hf', -Math.sign(q), Math.abs(q));
         const made = pnl('hf') - S.hfPnl0;
         log('flat', `Hedge fund flat. P&L of this round ≈ ${made >= 0 ? '+' : ''}${fmt(made)} points×lots`);
         S.hf = { st: 'idle', until: S.step + Math.round(ri(60, 160) / S.ctl.hfAgg) }; return;
       }
       const s = -Math.sign(q);
-      if (S.step >= (H.exitBy || 0)) { market('hf', s, Math.min(Math.abs(q), ri(6, 12))); return; }
+      if (S.step >= (H.exitBy || 0)) { market('hf', s, Math.min(Math.abs(q), Z(ri(6, 12)))); return; }
       const px = s < 0 ? Math.max(bestAsk() || S.last + 1, Math.round(S.fair)) : Math.min(bestBid() || S.last - 1, Math.round(S.fair));
-      limit('hf', s, px, Math.min(Math.abs(q), 30));
+      limit('hf', s, px, Math.min(Math.abs(q), Z(30)));
     }
   }
 
@@ -397,36 +438,36 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
    *  trend following. Its buying or selling moves fair value a little (permanent impact), which makes trends. */
   function startProgram(dir: number, fast: boolean, forced: boolean) {
     const k = Math.max(0.2, S.ctl.bp ?? 1);
-    const total = Math.round(ri(900, 2600) * k * (fast ? 0.6 : 1));
+    const total = Math.round(ri(900, 2600) * k * (fast ? 0.6 : 1) * (size ? size / USUAL : 1));
     const mins = fast ? ri(12, 30) : ri(40, 120), dur = mins * S.SPC;
     if (!S.P.bp) S.P.bp = { q: 0, c: 0 };
     S.bp = { st: 'work', until: 0, dir, total, start: S.step, end: S.step + dur, every: Math.max(1, Math.round(dur / (total / 7))), next: S.step, q0: S.P.bp.q, lastQ: S.P.bp.q, px0: S.last };
-    log('bp', `Big Player${forced ? ' (on your command)' : ''}: starts a ${dir > 0 ? 'BUY' : 'SELL'} program of about ${total} lots over ~${mins} minutes, in small slices (VWAP-style)${fast ? ' right at the open' : ''}`);
+    log('bp', `Big Player${forced ? ' (on your command)' : ''}: starts a ${dir > 0 ? 'BUY' : 'SELL'} program of about ${amount(total)} over ~${mins} minutes, in small slices (VWAP-style)${fast ? ' right at the open' : ''}`);
   }
   function bpStep() {
     const k = S.ctl.bp ?? 1;
     if (!S.P.bp) S.P.bp = { q: 0, c: 0 };
-    const B = S.bp || (S.bp = { st: 'idle', until: S.step + ri(300, 1500) });
-    if (B.st === 'idle') {
-      if (k <= 0 || S.step < B.until) return;
+    const J = S.bp || (S.bp = { st: 'idle', until: S.step + ri(300, 1500) });
+    if (J.st === 'idle') {
+      if (k <= 0 || S.step < J.until) return;
       const cs = S.candles.slice(-120), trend = cs.length > 10 ? cs[cs.length - 1].c - cs[0].o : 0;
       startProgram((S.fair - S.last) * 0.8 + trend * 0.1 + randn() * 12 >= 0 ? 1 : -1, false, false);
       return;
     }
-    const dir = B.dir as number, q = S.P.bp.q;
-    const filledNow = (q - (B.lastQ as number)) * dir; B.lastQ = q;
-    if (filledNow > 0) S.fair += dir * filledNow * 0.035;                 // permanent price impact of real demand/supply
-    const done = (q - (B.q0 as number)) * dir, total = B.total as number;
-    if (done >= total || S.step > (B.end as number) + 600 || k <= 0) {
+    const dir = J.dir as number, q = S.P.bp.q;
+    const filledNow = (q - (J.lastQ as number)) * dir; J.lastQ = q;
+    if (filledNow > 0) S.fair += dir * filledNow / B * (size ? 0.0216 : 0.035);                 // permanent price impact of real demand/supply
+    const done = (q - (J.q0 as number)) * dir, total = J.total as number;
+    if (done >= total || S.step > (J.end as number) + 600 || k <= 0) {
       cancelWhere(o => o.o === 'bp');
-      log('bpdone', `Big Player: ${dir > 0 ? 'BUY' : 'SELL'} program finished (${Math.max(0, done)} of ${total} lots)`);
+      log('bpdone', `Big Player: ${dir > 0 ? 'BUY' : 'SELL'} program finished (${Math.max(0, Math.round(done * U)).toLocaleString('en-IN')} of ${amount(total)})`);
       S.bp = { st: 'idle', until: S.step + Math.round(ri(1500, 4500) / Math.max(0.2, k)) };
       return;
     }
-    if (S.step < (B.next as number)) return;
-    B.next = S.step + (B.every as number) + ri(-1, 2);
-    const span = (B.end as number) - (B.start as number), plan = total * Math.min(1, (S.step - (B.start as number)) / span);
-    const child = Math.min(total - done, ri(4, 10)), ran = (S.last - (B.px0 as number)) * dir;
+    if (S.step < (J.next as number)) return;
+    J.next = S.step + (J.every as number) + ri(-1, 2);
+    const span = (J.end as number) - (J.start as number), plan = total * Math.min(1, (S.step - (J.start as number)) / span);
+    const child = Math.min(total - done, Z(ri(4, 10))), ran = (S.last - (J.px0 as number)) * dir;
     cancelWhere(o => o.o === 'bp');
     if (ran > 90 && done > plan * 0.6) {                                   // price ran away: do not chase, wait passively
       limit('bp', dir, dir > 0 ? (bestBid() ?? S.last - 1) - 1 : (bestAsk() ?? S.last + 1) + 1, child);
@@ -439,19 +480,19 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     if (cl && S.hf.st === 'idle' && S.ctl.hfOn && (!dir || cl.side === dir)) {
       startHunt(cl.side, cl.ext, 'flash move toward the biggest stop cluster', forced);
       S.hf.budget = (S.hf.budget as number) * 2.5;
-      log('flash', `Flash move: a large player drives the price ${cl.side > 0 ? 'up' : 'down'} into ${cl.q} lots of stops near ${fmt(cl.ext)}`);
+      log('flash', `Flash move: a large player drives the price ${cl.side > 0 ? 'up' : 'down'} into ${amount(cl.q)} of stops near ${fmt(cl.ext)}`);
       return;
     }
-    const d = dir || sgn(), q = ri(60, 140);
+    const d = dir || sgn(), q = Z(ri(60, 140));
     if (!S.P.bp) S.P.bp = { q: 0, c: 0 };
-    market('bp', d, q);
-    log('flash', `Flash move${forced ? ' (on your command)' : ''}: a ${q}-lot block ${d > 0 ? 'buy' : 'sell'} sweeps the book; price reaches ${fmt(S.last)}`);
+    market('bp', d, q); hot += 1.2;
+    log('flash', `Flash move${forced ? ' (on your command)' : ''}: a block of ${amount(q)} ${d > 0 ? 'buy' : 'sell'} sweeps the book; price reaches ${fmt(S.last)}`);
   }
   /** Event frequencies (model estimates, not measured NIFTY data): minor news about 1.5 a day, big news about once
    *  every 12 trading days (40 % of it leaks to the hedge fund first), flash moves about once every 8 trading days. */
   function eventsStep() {
     const nf = S.ctl.news ?? 1, ef = S.ctl.events ?? 1, D = DAY_STEPS();
-    if (nf > 0 && rnd() < nf * 1.5 / D) { const j = sgn() * ri(8, 22); S.fair += j; log('news', `Minor news: fair value shifts ${j > 0 ? 'up' : 'down'} about ${Math.abs(j)} pts`); }
+    if (nf > 0 && rnd() < nf * 1.5 / D) { const j = sgn() * ri(8, 22); S.fair += j; hot += 0.9; log('news', `Minor news: fair value shifts ${j > 0 ? 'up' : 'down'} about ${Math.abs(j)} pts`); }
     if (nf > 0 && !S.pending && rnd() < nf / (12 * D)) bigNews(sgn(), false);
     if (ef > 0 && rnd() < ef / (8 * D)) flash(0, false);
   }
@@ -462,7 +503,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
       log('leak', `Only the hedge fund knows: big ${j > 0 ? 'good' : 'bad'} news is coming in about 4–6 minutes`);
       return;
     }
-    S.fair += j;
+    S.fair += j; hot += 2.2;
     log('bignews', `Big news${forced ? ' (on your command)' : ''}: fair value jumps ${j > 0 ? 'up' : 'down'} about ${Math.abs(j)} pts. Market makers pull quotes, everyone reprices`);
   }
   function candleClose() {
@@ -471,14 +512,14 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
       const d: number[] = []; for (let i = 1; i < cs.length; i++) d.push(Math.log(cs[i].c / cs[i - 1].c));
       const m = d.reduce((a, b) => a + b, 0) / d.length;
       const sd = Math.sqrt(d.reduce((a, b) => a + (b - m) * (b - m), 0) / d.length);
-      S.iv = 0.88 * S.iv + 0.12 * Math.max(0.08, sd * Math.sqrt(375 * 252) * 1.1 + 0.01);
+      S.iv = 0.88 * S.iv + 0.12 * Math.max(0.08, sd * Math.sqrt(X.DAY * 252) * 1.1 + 0.01);
     }
   }
   function step() {
     if (S.ended) return;
     if (S.step % S.SPC === 0) {
       const t = S.candles.length;
-      if (t > 0 && t % S.dayLen === 0) newDay();
+      if (t > 0 && minute >= X.len(S.dayN)) { newDay(); minute = 0; }
       newCandle(); rtCandleStart();
     }
     const prev = S.last;
@@ -486,10 +527,10 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     S.fair += randn() * 2.4 * tod(S.cur!.m) * S.ctl.vol + (S.ctl.drift || 0);
     if (S.ctl.smart) eventsStep();
     else if (!S.pending && rnd() < 0.0009) S.pending = { at: S.step + ri(70, 130), j: (rnd() < 0.5 ? -1 : 1) * ri(18, 40) };
-    if (S.pending && S.step >= S.pending.at) { const j = S.pending.j; S.pending = null; S.fair += j; log('news', `News is out: fair value shifts ${j > 0 ? 'up' : 'down'} (~${Math.abs(j)} pts). The market maker moves its quotes that way and informed traders hit with market orders`); }
+    if (S.pending && S.step >= S.pending.at) { const j = S.pending.j; S.pending = null; S.fair += j; hot += Math.abs(j) > 60 ? 2.2 : 1; log('news', `News is out: fair value shifts ${j > 0 ? 'up' : 'down'} (~${Math.abs(j)} pts). The market maker moves its quotes that way and informed traders hit with market orders`); }
     mmStep(); nzStep(); rtStep(); hfStep(); if (S.ctl.smart) bpStep();
     S.volEW = 0.94 * S.volEW + 0.06 * Math.abs(S.last - prev);
-    S.flow *= 0.9;
+    S.flow *= 0.9; shove *= 0.97;
     S.step++;
     if (S.step % 5 === 0) lookAtBook();
     if (S.step % S.SPC === 0) candleClose();
@@ -505,7 +546,7 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
     const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
     const g = nd / (Sp * v), thY = -Sp * nd * iv / (2 * Math.sqrt(T));
-    const perMin = thY / (252 * 375);
+    const perMin = thY / (252 * X.DAY);
     return type === 'CE' ? { p: c, d: N(d1), g, th: perMin } : { p, d: N(d1) - 1, g, th: perMin };
   }
   S.fn = { step, market, limit, addStop, cancel, cancelStop, cancelWhere, bestBid, bestAsk, pnl, clock, bs, fmt, clusters, hfLevels, cmd };
