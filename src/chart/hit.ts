@@ -9,12 +9,14 @@ import { distToSegment, type Anchor, type Pt } from './drawings';
 export interface Box { x0: number; y0: number; x1: number; y1: number }
 /** x0/x1: the time of the first/second point; y0/y1: their price; the others are the sides of a Long/Short patch. */
 export type Edge = 'x0' | 'x1' | 'y0' | 'y1' | 'tp' | 'sl' | 'en' | 'l' | 'r';
-export interface Grip { h: number; x: number; y: number; cur: string }
+export interface Grip { h: number; x: number; y: number; cur: string; /** drags the whole drawing (the middle of a circle, a mark on the chart), 0.31.0 */ all?: boolean; /** its point is this far above or below it */ dy?: number }
 export interface Side { e: Edge; a: Pt; b: Pt; cur: string }
 export interface Shape {
   grips: Grip[]; sides: Side[]; lines: [Pt, Pt][];
   /** the inside; null = nothing to grab there (a line, or a box without background) */
   fill: Box | null;
+  /** outline of the inside when it is not a box (0.31.0): a circle, a triangle, a channel */
+  poly?: Pt[];
   /** the inside moves the drawing even when it is not selected (patch, text) */
   solid: boolean;
   /** cursor on its lines */
@@ -23,7 +25,7 @@ export interface Shape {
   labels: Box[];
 }
 export type Zone =
-  | { k: 'grip'; h: number; cur: string; d: number }
+  | { k: 'grip'; h: number; cur: string; d: number; all?: boolean }
   | { k: 'edge'; e: Edge; cur: string; d: number }
   | { k: 'line'; cur: string; d: number }
   | { k: 'fill'; cur: string; d: number };
@@ -33,6 +35,13 @@ export const MOUSE: Tol = { grip: 9, line: 6 }, TOUCH: Tol = { grip: 22, line: 1
 export const emptyShape = (cur = 'pointer'): Shape => ({ grips: [], sides: [], lines: [], fill: null, solid: false, cur, labels: [] });
 export const boxOf = (a: Pt, b: Pt): Box => ({ x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) });
 export const inBox = (b: Box, p: Pt, pad = 0) => p.x >= b.x0 - pad && p.x <= b.x1 + pad && p.y >= b.y0 - pad && p.y <= b.y1 + pad;
+/** Is a point inside a closed outline? */
+export function inPoly(q: Pt[], p: Pt): boolean {
+  let inside = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++) if ((q[i].y > p.y) !== (q[j].y > p.y) && p.x < (q[j].x - q[i].x) * (p.y - q[i].y) / (q[j].y - q[i].y) + q[i].x) inside = !inside;
+  return inside;
+}
+const inFill = (s: Shape, p: Pt) => !!s.fill && inBox(s.fill, p) && (!s.poly || inPoly(s.poly, p));
 export const areaOf = (b: Box) => Math.max(1, b.x1 - b.x0) * Math.max(1, b.y1 - b.y0);
 /** The diagonal resize cursor for a corner of a box. */
 export const cornerCursor = (c: Pt, mid: Pt) => ((c.x < mid.x) === (c.y < mid.y) ? 'nwse-resize' : 'nesw-resize');
@@ -40,10 +49,10 @@ export const cornerCursor = (c: Pt, mid: Pt) => ((c.x < mid.x) === (c.y < mid.y)
 /** The part of one drawing under a point. In a small box the points and sides reach less far inwards, so there is always
  *  room left in the middle to grab the whole drawing. */
 export function zoneAt(s: Shape, p: Pt, t: Tol): Zone | null {
-  const f = s.fill, inside = !!f && inBox(f, p), w = f ? f.x1 - f.x0 : Infinity, h = f ? f.y1 - f.y0 : Infinity;
+  const f = s.fill, inside = inFill(s, p), w = f ? f.x1 - f.x0 : Infinity, h = f ? f.y1 - f.y0 : Infinity;
   const rGrip = inside ? Math.min(t.grip, Math.max(4, Math.min(w, h) / 3)) : t.grip;
   let g: Zone | null = null;
-  for (const q of s.grips) { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d <= rGrip && (!g || d < g.d)) g = { k: 'grip', h: q.h, cur: q.cur, d }; }
+  for (const q of s.grips) { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d <= rGrip && (!g || d < g.d)) g = { k: 'grip', h: q.h, cur: q.cur, d, ...(q.all ? { all: true } : {}) }; }
   if (g) return g;
   let best: Zone | null = null;
   for (const e of s.sides) {
@@ -76,7 +85,7 @@ export function pickZone(list: Candidate[], p: Pt, t: Tol): Pick | null {
 /** The smallest box under a point: what a click selects when it hits no line. */
 export function smallestFill(list: Candidate[], p: Pt): string | null {
   let id: string | null = null, a = Infinity;
-  for (const c of list) if (c.shape.fill && inBox(c.shape.fill, p) && areaOf(c.shape.fill) < a) { a = areaOf(c.shape.fill); id = c.id; }
+  for (const c of list) if (inFill(c.shape, p) && areaOf(c.shape.fill!) < a) { a = areaOf(c.shape.fill!); id = c.id; }
   return id;
 }
 

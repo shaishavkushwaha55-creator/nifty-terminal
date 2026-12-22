@@ -1,6 +1,7 @@
 // Side panel › Objects: every drawing of this market, in folders, with hide, lock, rename, delete and timeframe visibility.
+import { tfClass, tfName } from '../chart/timeframes';
 import { useState } from 'react';
-import { ALL_TFS, TF_NAME, drawingTitle, isLocked, toolLabel, type Drawing, type DrawingSet, type Folder } from '../chart/drawings';
+import { ALL_TFS, drawingTitle, isLocked, toolLabel, type Drawing, type DrawingSet, type Folder } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 import { TOOL_ICON } from './DrawingToolbar';
 
@@ -51,7 +52,7 @@ export function ObjectTree({ ds, version, selected, onSelect, currentTf }: Props
                 onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
                 onBlur={e => { const v = e.target.value.trim(); ds.update(d.id, { name: v && v !== drawingTitle({ ...d, name: undefined }) ? v : undefined }); setRenaming(null); }} />
             : <button className="ot-name" onClick={e => pick(d.id, e)} onDoubleClick={() => setRenaming(d.id)} title="Click to select (Ctrl+click for several), double-click to rename, drag onto a folder">{drawingTitle(d)}
-                {d.tfs && <small className="muted"> · {d.tfs.map(t => TF_NAME[String(t)]).join(' ')}</small>}</button>}
+                {d.tfs && <small className="muted"> · {d.tfs.map(t => tfName(t)).join(' ')}</small>}</button>}
           <button className="ot-btn" aria-label={d.hidden ? 'Show' : 'Hide'} title={d.hidden ? 'Show' : 'Hide'} onClick={() => ds.update(d.id, { hidden: !d.hidden })}>{eye(!d.hidden)}</button>
           <button className={'ot-btn' + (d.locked ? ' on' : '')} aria-label={d.locked ? 'Unlock' : 'Lock'} title={d.locked ? 'Unlock' : 'Lock'} onClick={() => ds.update(d.id, { locked: !d.locked })}>{lock(d.locked)}</button>
           <button className="ot-btn" aria-expanded={open === d.id} aria-label="Settings" title="Name, folder, timeframes" onClick={() => setOpen(open === d.id ? null : d.id)}>⋯</button>
@@ -71,15 +72,15 @@ export function ObjectTree({ ds, version, selected, onSelect, currentTf }: Props
                 return <button key={String(t)} className={'chip-btn' + (on ? ' on' : '')} aria-pressed={on} onClick={() => {
                   const cur = d.tfs ?? [...ALL_TFS]; const next = on ? cur.filter(x => x !== t) : [...cur, t];
                   ds.update(d.id, { tfs: next.length === ALL_TFS.length ? null : ALL_TFS.filter(x => next.includes(x)) });
-                }}>{TF_NAME[String(t)]}</button>;
+                }}>{tfName(t)}</button>;
               })}
             </div>
             <div className="row-gap tight">
               <button className="btn small" onClick={() => ds.update(d.id, { tfs: null })}>All</button>
-              <button className="btn small" onClick={() => ds.update(d.id, { tfs: ALL_TFS.slice(ALL_TFS.indexOf(d.tf0)) })}>{TF_NAME[String(d.tf0)]} and higher</button>
-              <button className="btn small" onClick={() => ds.update(d.id, { tfs: [d.tf0] })}>Only {TF_NAME[String(d.tf0)]}</button>
+              <button className="btn small" onClick={() => ds.update(d.id, { tfs: ALL_TFS.slice(ALL_TFS.indexOf(tfClass(d.tf0))) })}>{tfName(d.tf0)} and higher</button>
+              <button className="btn small" onClick={() => ds.update(d.id, { tfs: [tfClass(d.tf0)] })}>Only {tfName(d.tf0)}</button>
             </div>
-            <p className="note tight">{toolLabel(d.kind)} drawn on {TF_NAME[String(d.tf0)]}.{d.tfs && !d.tfs.includes(currentTf) ? ` Not shown on ${TF_NAME[String(currentTf)]} (the chart's timeframe now).` : ''}</p>
+            <p className="note tight">{toolLabel(d.kind)} drawn on {tfName(d.tf0)}.{d.tfs && !d.tfs.includes(currentTf) && !d.tfs.includes(tfClass(currentTf)) ? ` Not shown on ${tfName(currentTf)} (the chart's timeframe now).` : ''}</p>
           </div>
         )}
       </li>

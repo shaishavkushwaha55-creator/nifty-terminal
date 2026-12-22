@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { ChartColors, SettingsV2, ThemeName } from '../core/storage/schemas';
+import type { SettingsV2, ThemeName } from '../core/storage/schemas';
 import { THEME_NAMES, palette } from '../chart/themes';
 import { APP_VERSION } from '../core/storage/docs';
 import { selfCheck } from '../selfcheck';
@@ -24,11 +24,11 @@ interface Props {
   /** What goes with the market when a new one starts. */
   trades?: number;
   /** Open the list of keys and mouse actions (0.29.0). */
-  onKeys?: () => void;
+  onKeys?: () => void; /** opens the chart settings window (0.32.0) */ onLook?: () => void;
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>('general');
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -61,8 +61,6 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
 
   const cap = Number(capital.replace(/[,₹\s]/g, ''));
   const capOk = Number.isFinite(cap) && cap >= 10000 && cap <= 100000000;
-  const pal = palette(settings.theme, settings.customColors);
-  const setColor = (k: keyof ChartColors, v: string) => onChange({ ...settings, customColors: { ...(settings.customColors || {}), [k]: v } });
   const checks = tab === 'diagnostics' ? selfCheck() : [];
 
   const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['alerts', 'Alerts'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
@@ -130,13 +128,8 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
                   );
                 })}
               </div>
-              <h3>Custom colours</h3>
-              <div className="color-grid">
-                {([['up', 'Up candle'], ['down', 'Down candle'], ['bg', 'Background'], ['grid', 'Grid'], ['text', 'Text']] as [keyof ChartColors, string][]).map(([k, label]) => (
-                  <label key={k} className="color-field">{label}<input type="color" value={k === 'down' ? pal.dn : (pal as unknown as Record<string, string>)[k]} onChange={e => setColor(k, e.target.value)} /></label>
-                ))}
-              </div>
-              <button className="btn" onClick={() => onChange({ ...settings, customColors: null })} disabled={!settings.customColors}>Reset to theme colours</button>
+              <p className="note">The theme colours the whole terminal. Candle colours, borders, scales, grid, crosshair and templates are in the chart settings, where you see the change on the chart at once.</p>
+              {onLook && <button className="btn primary" onClick={onLook}>Chart settings…</button>}
             </>)}
             {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} />}
             {tab === 'simulation' && (<>

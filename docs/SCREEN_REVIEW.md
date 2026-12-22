@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.30.1)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -20,15 +20,19 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 
 | Cheez | Faisla | Kyun |
 |---|---|---|
-| Timeframe 1m se M | Keep | |
-| Candles / Footprint | Improve ✓ | Footprint sirf SIM mein kaam ka hai. MULTI mein "no flow data" dikhata tha; ab wahan hai hi nahi. |
-| Overlays: Volume, VWAP | Keep | |
+| Timeframe 1m se M | Improve ✓ | 0.32.0: koi bhi minute (3m, 30m, 75m, 125m, 2h…), toolbar par kaunse dikhein wo aap chunte ho. |
+| Candles, hollow, bars, line, area, Heikin Ashi, Footprint | Improve ✓ | 0.32.0 mein paanch naye chart type. Footprint sirf SIM mein kaam ka hai. MULTI mein "no flow data" dikhata tha; ab wahan hai hi nahi. |
+| Indicators (pehle Overlays): Volume, VWAP | Improve ✓ | 0.32.0: 15 indicators apni settings, pane aur naam ke saath; indicators ka set save hota hai. PDA, FLOD/OD/LLOD, ST aur Gann Box ka kaam inse nahi hota, wo aap khud mark karte ho. |
+| Chart settings, template | Naya ✓ | 0.32.0: aapke TradingView jaisi window; "TradingView white (blue and grey)" aapke hi rang hain. |
+| ⊕ price axis par, line par ghanti | Naya ✓ | 0.32.0: us daam par alert, line, order ya plan. |
+| 1D se All, Buy CE / Buy PE (chart ke neeche) | Naya ✓ | 0.32.0: ticket bharta hai, order khud nahi bhejta. |
+| Saved layouts, apne shortcut | Naya ✓ | 0.32.0. |
 | Overlays: X-ray | Improve ✓ | SIM mein bots ke chhupe stops dikhata hai (seekhne ke liye). MULTI mein khaali tha; wahan se gaya. |
 | Bar Replay | Keep | Setup ki practice ka sabse seedha tareeka. Competition ke andar bhi chalta hai, uska paisa alag. |
 | Play / Pause, speed, +1 min | Keep | Sirf SIM. |
 | Ek ya do chart, side panel chhupana, full screen | Keep | HTF + execution TF saath dekhne ke liye. |
 | Time axis | Improve ✓ | Har naye din ki pehli candle par taareekh. Pehle zyada tar dinon mein nahi aati thi. |
-| Drawing ki patti (13 tools, magnet, templates, undo…) | Improve ✓ | 768 px laptop par Undo, Redo, Hide, Delete dikhte hi nahi the. Ab har height mein sab dikhte hain. |
+| Drawing ki patti (group wale tools, magnet, templates, undo…) | Improve ✓ | 0.32.0: 41 naye tool, TradingView jaise group. 768 px laptop par Undo, Redo, Hide, Delete dikhte hi nahi the. Ab har height mein sab dikhte hain. |
 | Favourites bar | Improve ✓ | Phone par sabse nayi candle iske peechhe chhup jaati thi. |
 | Long / Short patch | Keep | Aapke system ka dil: entry, TP, SL, lots, ₹ RR ek jagah. |
 | Band trade ke patch | Improve ✓ | Pehle 15:15 tak chart dhakte the. Ab entry se exit tak chhota box aur uska ₹. |
@@ -43,7 +47,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Trade: Positions, Open orders | Improve ✓ | Target/stop ab utne hi lots ke jitne haath mein hain. |
 | Trade: Closed trades | Keep | |
 | Option Chain | Keep | Δ, IV, Θ, Γ, Vega. OI Kite ke saath. |
-| Objects | Improve ✓ | Patch ke naam ka SL kat jaata tha. |
+| Objects | Improve ✓ | 0.32.0: Data window bhi yahin hai. Patch ke naam ka SL kat jaata tha. |
 | Market Lab (SIM) | Keep | Market ko thin, tez ya khabar wala banakar practice. |
 | **Status (SIM)** | **Remove?** | Date, time, open/closed sab neeche ki patti mein pehle se hai. Bacha hua (World seed, Engine steps) trader ke kaam ka nahi. |
 | Ranking (competition) | Improve ✓ | Pehle "Cup" likha tha. Apni jagah, news, paisa kahan gaya. |

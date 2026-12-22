@@ -2,8 +2,9 @@
 // selection bar. Tabs: Style, Text, Coordinates, Visibility. Changes show at once; Cancel puts everything back (one
 // undo step), OK keeps them (also one undo step). "Save as default" makes this look the start of every new drawing of
 // the same tool; "Use default" gives this drawing that look.
+import { CLASS_SPAN, tfClass, tfName } from '../chart/timeframes';
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { hasTextPos, isLocked, lineOf, textPosOf, toolLabel, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
+import { TOOL_OPTIONS, canExtend, canExtendSides, hasLevels, hasTextPos, hasZoneFill, isFree, isMark, isTimeOnly, optOf, toolPoints, isLocked, lineOf, textPosOf, toolLabel, type OptValue, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
 import { TF_LIST } from './format';
 import { NumBox, useDialog } from './inputs';
 
@@ -15,9 +16,12 @@ const DAY = 375;
 const pad = (n: number) => String(n).padStart(2, '0');
 const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const hhmm = (m: number) => { const t = 555 + m; return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`; };
-const hasFill = (k: ToolKind) => k === 'rect' || k === 'fib' || k === 'gann';
-const hasLine = (k: ToolKind) => k !== 'text';
-const pointNames = (k: ToolKind) => (k === 'hline' || k === 'hray' || k === 'vline' || k === 'text' ? ['Point'] : ['First point', 'Second point']);
+const hasFill = (k: ToolKind) => hasZoneFill(k) || hasLevels(k);
+const hasLine = (k: ToolKind) => k !== 'text' && k !== 'icon';
+const hasWidth = (k: ToolKind) => !isMark(k) || k === 'upm' || k === 'dnm';
+const NTH = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh'];
+/** Which points can be typed: none for a stroke drawn by hand; a circle's are its middle and its edge. */
+const pointNames = (k: ToolKind, n: number) => (isFree(k) ? [] : toolPoints(k) === 1 ? ['Point'] : k === 'circle' ? ['Centre', 'Edge'] : k === 'callout' ? ['Tip', 'Text box'] : Array.from({ length: Math.min(n, 20) }, (_, i) => (NTH[i] ? NTH[i] + ' point' : `Point ${i + 1}`)));
 
 interface Props {
   ds: DrawingSet; id: string; version: number; tab: SettingsTab; days: Date[];
@@ -43,9 +47,12 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
   const setStyle = (p: Partial<DrawStyle>) => apply({ style: { ...s, ...p, ...(p.line ? { dash: p.line !== 'solid' } : {}) } });
   const cancel = () => { if (changed.current) ds.undo(); onClose(); };
   cancelRef.current = cancel;
-  const lookOf = (): ToolDefault => ({ style: { ...s }, ...(k === 'trend' ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(k === 'rect' || k === 'fib' ? { extend: !!d.extend } : {}),
+  const lookOf = (): ToolDefault => ({ style: { ...s }, ...(canExtendSides(k) ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(canExtend(k) ? { extend: !!d.extend } : {}), ...(d.opt && TOOL_OPTIONS[k] ? { opt: { ...d.opt } } : {}),
+    ...(hasLevels(k) && d.levels ? { levels: d.levels.map(l => ({ ...l })) } : {}), ...(k === 'gann' && d.tlevels ? { tlevels: d.tlevels.map(l => ({ ...l })) } : {}), ...(d.reverse ? { reverse: true } : {}),
     ...(hasTextPos(k) && d.textH ? { textH: d.textH } : {}), ...(hasTextPos(k) && d.textV ? { textV: d.textV } : {}) });
-  const tabs: [SettingsTab, string][] = [['style', 'Style'], ['text', 'Text'], ['coords', 'Coordinates'], ['visibility', 'Visibility']];
+  const names = pointNames(k, d.pts.length), words = k === 'text' || k === 'note' || k === 'callout', noText = k === 'plabel' || k === 'icon' || k === 'range' || k === 'prange' || k === 'drange';
+  const tabs: [SettingsTab, string][] = [['style', 'Style'], ...(k === 'range' || k === 'prange' || k === 'drange' ? [] : [['text', noText ? 'Size' : 'Text']] as [SettingsTab, string][]), ...(names.length ? [['coords', 'Coordinates']] as [SettingsTab, string][] : []), ['visibility', 'Visibility']];
+  const setOpt = (key: string, v: OptValue) => apply({ opt: { ...d.opt, [key]: v } });
   const tfs = d.tfs ?? TF_LIST.map(t => t.tf);
   const pct = (v: number | undefined, def: number) => Math.round((v ?? def) * 100);
 
@@ -71,31 +78,42 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
             {hasLine(k) && <fieldset className="ds-set"><legend>Line</legend>
               <div className="ds-row"><label>Colour <input type="color" value={s.color} disabled={locked} onChange={e => setStyle({ color: e.target.value })} /></label>
                 <label className="ds-grow">Opacity <input type="range" min={10} max={100} step={5} value={pct(s.opacity, 1)} disabled={locked} onChange={e => setStyle({ opacity: Number(e.target.value) / 100 })} aria-label="Line opacity" /><span className="mono">{pct(s.opacity, 1)}%</span></label></div>
-              <div className="ds-row"><span className="ds-lbl">Width</span>
-                <div className="seg" role="group" aria-label="Line width">{([1, 2, 3, 4] as const).map(w => <button key={w} className={s.width === w ? 'on' : ''} aria-pressed={s.width === w} disabled={locked} onClick={() => setStyle({ width: w })}>{w}px</button>)}</div></div>
-              <div className="ds-row"><span className="ds-lbl">Style</span>
-                <div className="seg" role="group" aria-label="Line style">{(['solid', 'dashed', 'dotted'] as const).map(l => <button key={l} className={lineOf(s) === l ? 'on' : ''} aria-pressed={lineOf(s) === l} disabled={locked} onClick={() => setStyle({ line: l })}>{l[0].toUpperCase() + l.slice(1)}</button>)}</div></div>
+              {hasWidth(k) && <div className="ds-row"><span className="ds-lbl">{k === 'upm' || k === 'dnm' ? 'Size' : 'Width'}</span>
+                <div className="seg" role="group" aria-label="Line width">{([1, 2, 3, 4] as const).map(w => <button key={w} className={s.width === w ? 'on' : ''} aria-pressed={s.width === w} disabled={locked} onClick={() => setStyle({ width: w })}>{w}px</button>)}</div></div>}
+              {!isMark(k) && k !== 'marker' && <div className="ds-row"><span className="ds-lbl">Style</span>
+                <div className="seg" role="group" aria-label="Line style">{(['solid', 'dashed', 'dotted'] as const).map(l => <button key={l} className={lineOf(s) === l ? 'on' : ''} aria-pressed={lineOf(s) === l} disabled={locked} onClick={() => setStyle({ line: l })}>{l[0].toUpperCase() + l.slice(1)}</button>)}</div></div>}
             </fieldset>}
             {hasFill(k) && <fieldset className="ds-set"><legend>Background</legend>
-              <div className="ds-row"><label className="check"><input type="checkbox" checked={!!s.fill} disabled={locked} onChange={e => setStyle({ fill: e.target.checked })} /> {k === 'rect' ? 'Fill the zone' : 'Colour between the levels'}</label></div>
-              {k === 'rect' && <div className="ds-row"><label>Colour <input type="color" value={s.fillColor ?? s.color} disabled={locked || !s.fill} onChange={e => setStyle({ fillColor: e.target.value })} /></label>
+              <div className="ds-row"><label className="check"><input type="checkbox" checked={!!s.fill} disabled={locked} onChange={e => setStyle({ fill: e.target.checked })} /> {k === 'rect' ? 'Fill the zone' : hasZoneFill(k) ? 'Fill the shape' : 'Colour between the levels'}</label></div>
+              {hasZoneFill(k) && <div className="ds-row"><label>Colour <input type="color" value={s.fillColor ?? s.color} disabled={locked || !s.fill} onChange={e => setStyle({ fillColor: e.target.value })} /></label>
                 <label className="ds-grow">Opacity <input type="range" min={5} max={80} step={5} value={pct(s.fillOpacity, 0.16)} disabled={locked || !s.fill} onChange={e => setStyle({ fillOpacity: Number(e.target.value) / 100 })} aria-label="Background opacity" /><span className="mono">{pct(s.fillOpacity, 0.16)}%</span></label></div>}
             </fieldset>}
-            {(k === 'trend' || k === 'rect' || k === 'fib' || k === 'gann') && <fieldset className="ds-set"><legend>Lines</legend>
-              {k === 'trend' && <div className="ds-row">
+            {(canExtendSides(k) || canExtend(k) || hasLevels(k)) && <fieldset className="ds-set"><legend>Lines</legend>
+              {canExtendSides(k) && <div className="ds-row">
                 <label className="check"><input type="checkbox" checked={!!d.extendLeft} disabled={locked} onChange={e => apply({ extendLeft: e.target.checked })} /> Extend left</label>
                 <label className="check"><input type="checkbox" checked={!!d.extendRight} disabled={locked} onChange={e => apply({ extendRight: e.target.checked })} /> Extend right</label></div>}
-              {(k === 'rect' || k === 'fib') && <label className="check"><input type="checkbox" checked={!!d.extend} disabled={locked} onChange={e => apply({ extend: e.target.checked })} /> {k === 'rect' ? 'Continue the zone to the right edge' : 'Continue the level lines to the right edge'}</label>}
-              {(k === 'fib' || k === 'gann') && <div className="ds-row">
-                <label className="check"><input type="checkbox" checked={!!d.reverse} disabled={locked} onChange={e => apply({ reverse: e.target.checked })} /> Reverse</label>
+              {canExtend(k) && <label className="check"><input type="checkbox" checked={!!d.extend} disabled={locked} onChange={e => apply({ extend: e.target.checked })} /> {k === 'rect' ? 'Continue the zone to the right edge' : k === 'frvp' ? 'Continue the POC line to the right edge' : k === 'regress' ? 'Continue the lines to the right edge' : 'Continue the level lines to the right edge'}</label>}
+              {hasLevels(k) && <div className="ds-row">
+                {(k === 'fib' || k === 'gann' || k === 'fibext') && <label className="check"><input type="checkbox" checked={!!d.reverse} disabled={locked} onChange={e => apply({ reverse: e.target.checked })} /> Reverse</label>}
                 <button className="btn small" disabled={locked} onClick={() => { onClose(); onLevels(); }}>Levels…</button></div>}
             </fieldset>}
+            {TOOL_OPTIONS[k] && <fieldset className="ds-set"><legend>{toolLabel(k)}</legend>
+              {TOOL_OPTIONS[k]!.map(o => { const v = optOf(d, o.key)!; return (
+                <div key={o.key} className="ds-row">
+                  {o.type === 'check' ? <label className="check"><input type="checkbox" checked={!!v} disabled={locked} onChange={e => setOpt(o.key, e.target.checked)} /> {o.label}</label>
+                    : <label className="ds-opt"><span>{o.label}</span>
+                        {o.type === 'num' ? <NumBox min={o.min!} max={o.max!} step="any" value={Number(v)} disabled={locked} onValue={x => setOpt(o.key, x)} />
+                          : o.type === 'color' ? <input type="color" value={String(v)} disabled={locked} onChange={e => setOpt(o.key, e.target.value)} />
+                          : <select value={String(v)} disabled={locked} onChange={e => setOpt(o.key, e.target.value)}>{o.choices!.map(([c, l]) => <option key={c} value={c}>{l}</option>)}</select>}
+                      </label>}
+                </div>); })}
+            </fieldset>}
           </>)}
-          {tab === 'text' && <fieldset className="ds-set"><legend>{k === 'text' ? 'Text' : 'Label on the drawing'}</legend>
-            <textarea rows={3} value={empty ? '' : d.text ?? ''} disabled={locked} placeholder={k === 'text' ? 'Text' : 'Label (optional)'} aria-label="Text" autoFocus
-              onChange={e => { const t = e.target.value, none = k === 'text' && !t.trim(); setEmpty(none); if (!none) apply({ text: t || undefined }); }} onBlur={() => setEmpty(false)} />
+          {tab === 'text' && <fieldset className="ds-set"><legend>{noText ? 'Size and look' : words ? 'Text' : 'Label on the drawing'}</legend>
+            {!noText && <textarea rows={3} value={empty ? '' : d.text ?? ''} disabled={locked} placeholder={words ? 'Text' : 'Label (optional)'} aria-label="Text" autoFocus
+              onChange={e => { const t = e.target.value, none = k === 'text' && !t.trim(); setEmpty(none); if (!none) apply({ text: t || undefined }); }} onBlur={() => setEmpty(false)} />}
             <div className="ds-row">
-              <label>Size <NumBox min={8} max={40} value={s.textSize ?? (k === 'text' ? 12 + s.width : 12)} disabled={locked} onValue={v => setStyle({ textSize: v })} /></label>
+              <label>Size <NumBox min={8} max={k === 'icon' ? 120 : 40} value={s.textSize ?? (k === 'text' ? 12 + s.width : k === 'icon' ? 26 : 12)} disabled={locked} onValue={v => setStyle({ textSize: v })} /></label>
               <label className="check"><input type="checkbox" checked={s.bold !== false} disabled={locked} onChange={e => setStyle({ bold: e.target.checked ? undefined : false })} /> Bold</label>
               <label className="check"><input type="checkbox" checked={!!s.italic} disabled={locked} onChange={e => setStyle({ italic: e.target.checked })} /> Italic</label>
               <label>Colour <input type="color" value={s.textColor ?? s.color} disabled={locked} onChange={e => setStyle({ textColor: e.target.value })} /></label>
@@ -110,14 +128,14 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
                 <div className="seg" role="group" aria-label="Label position up or down">{V.map(([v, l]) => <button key={v} className={pos.v === v ? 'on' : ''} aria-pressed={pos.v === v} disabled={locked} onClick={() => apply({ textV: v })}>{l}</button>)}</div>
               </div>);
             })()}
-            {k !== 'text' && <p className="muted small">The label shows on the drawing in this size and colour{hasTextPos(k) ? ', where Position puts it' : ''}.</p>}
+            {!words && !noText && <p className="muted small">The label shows on the drawing in this size and colour{hasTextPos(k) ? ', where Position puts it' : ''}.</p>}
           </fieldset>}
           {tab === 'coords' && <fieldset className="ds-set"><legend>Coordinates</legend>
-            {d.pts.slice(0, pointNames(k).length).map((a, i) => {
+            {d.pts.slice(0, names.length).map((a, i) => {
               const day = Math.floor(a.g / DAY), min = ((a.g % DAY) + DAY) % DAY, date = days[day] ? dateKey(days[day]) : '';
               return (
-                <div className="ds-point" key={i}><b>{pointNames(k)[i]}</b>
-                  {k !== 'vline' && <label>Price <input type="number" step="0.05" defaultValue={a.p} key={'p' + a.p} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (Number(e.target.value) !== a.p) setPoint(i, 'p', e.target.value); }} /></label>}
+                <div className="ds-point" key={i}><b>{names[i]}</b>
+                  {!isTimeOnly(k) && <label>Price <input type="number" step="0.05" defaultValue={a.p} key={'p' + a.p} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (Number(e.target.value) !== a.p) setPoint(i, 'p', e.target.value); }} /></label>}
                   {k !== 'hline' && <label>Date <input type="date" defaultValue={date} min={days.length ? dateKey(days[0]) : undefined} max={days.length ? dateKey(days[days.length - 1]) : undefined} key={'d' + date} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== date) setPoint(i, 'date', e.target.value); }} /></label>}
                   {k !== 'hline' && <label>Time <input type="time" step={60} min="09:15" max="15:29" defaultValue={hhmm(min)} key={'t' + min} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== hhmm(min)) setPoint(i, 'time', e.target.value); }} /></label>}
                 </div>
@@ -127,17 +145,17 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
             <p className="muted small">Times are the market's (09:15 to 15:29). A drawing made on a daily or bigger chart keeps the day.</p>
           </fieldset>}
           {tab === 'visibility' && <fieldset className="ds-set"><legend>Show on these timeframes</legend>
-            <label className="check"><input type="checkbox" checked={!d.tfs} disabled={locked} onChange={e => apply({ tfs: e.target.checked ? null : [d.tf0] })} /> All timeframes</label>
+            <label className="check"><input type="checkbox" checked={!d.tfs} disabled={locked} onChange={e => apply({ tfs: e.target.checked ? null : [tfClass(d.tf0)] })} /> All timeframes</label>
             <div className="ds-tfs">{TF_LIST.map(t => (
-              <label key={String(t.tf)} className="check"><input type="checkbox" checked={tfs.includes(t.tf)} disabled={locked}
+              <label key={String(t.tf)} className="check" title={CLASS_SPAN[String(t.tf)]}><input type="checkbox" checked={tfs.includes(t.tf)} disabled={locked}
                 onChange={e => { const next = e.target.checked ? [...tfs, t.tf] : tfs.filter(x => x !== t.tf); apply({ tfs: next.length === TF_LIST.length ? null : next.length ? next : [t.tf] }); }} /> {t.label}</label>
             ))}</div>
-            <p className="muted small">Drawn on {TF_LIST.find(t => t.tf === d.tf0)?.label ?? String(d.tf0)}. At least one timeframe stays on; to hide it everywhere use the eye in the object tree.</p>
+            <p className="muted small">Drawn on {tfName(d.tf0)}. At least one timeframe stays on; to hide it everywhere use the eye in the object tree.</p>
           </fieldset>}
         </div>
         <div className="ds-foot">
           <button className="btn small" disabled={locked} onClick={() => { onDefaults({ ...defaults, [k]: lookOf() }); setSaved(`Saved: new ${toolLabel(k).toLowerCase()}s start like this.`); }} title={`New ${toolLabel(k).toLowerCase()}s start with this look`}>Save as default</button>
-          <button className="btn small" disabled={locked} onClick={() => { const t = defaults[k]; apply({ style: { ...base, ...(t?.style ?? {}) } as DrawStyle, ...(t && k === 'trend' ? { extendLeft: !!t.extendLeft, extendRight: !!t.extendRight } : {}) }); }}
+          <button className="btn small" disabled={locked} onClick={() => { const t = defaults[k]; apply({ style: { ...base, ...(t?.style ?? {}) } as DrawStyle, ...(t && canExtendSides(k) ? { extendLeft: !!t.extendLeft, extendRight: !!t.extendRight } : {}), ...(t && canExtend(k) ? { extend: !!t.extend } : {}), ...(TOOL_OPTIONS[k] ? { opt: t?.opt ? { ...t.opt } : undefined } : {}), ...(hasLevels(k) ? { levels: t?.levels?.map(l => ({ ...l })), reverse: !!t?.reverse } : {}) }); }}
             title={defaults[k] ? 'Give this drawing the saved default look' : 'Give this drawing the normal look'}>Use default</button>
           <span className="ds-saved small muted" role="status">{saved}</span>
           <span className="spacer" />

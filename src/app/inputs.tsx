@@ -1,5 +1,5 @@
 // Typing without surprises (0.26.3): what the terminal's windows and number boxes share.
-import { useEffect, useRef, useState, type InputHTMLAttributes, type Ref } from 'react';
+import { useEffect, useRef, useState, type InputHTMLAttributes, type Ref, type PointerEvent as ReactPointerEvent } from 'react';
 
 /** For a window (dialog): it takes the focus once, when it opens, and gives it back when it closes; Esc closes it.
  *  Before 0.26.3 the windows took the focus again at every redraw of the terminal (several times a second while the market
@@ -18,6 +18,19 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(onClose: () =>
     };
   }, []);
   return box;
+}
+
+/** A window that moves when its head is dragged (0.32.0), so the chart behind it stays in sight. Its head never leaves the screen. */
+export function useMove() {
+  const [at, setAt] = useState({ x: 0, y: 0 }), d = useRef<{ x: number; y: number; ax: number; ay: number; l: number; t: number; w: number } | null>(null);
+  return {
+    style: at.x || at.y ? { transform: `translate(${at.x}px, ${at.y}px)` } : undefined,
+    head: {
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => { if (e.button !== 0 || (e.target as HTMLElement).closest('button,input,select')) return; e.currentTarget.setPointerCapture(e.pointerId); const r = e.currentTarget.getBoundingClientRect(); d.current = { x: e.clientX, y: e.clientY, ax: at.x, ay: at.y, l: r.left, t: r.top, w: r.width }; },
+      onPointerMove: (e: ReactPointerEvent<HTMLElement>) => { const g = d.current; if (!g) return; const dx = Math.max(80 - g.l - g.w, Math.min(window.innerWidth - 80 - g.l, e.clientX - g.x)), dy = Math.max(-g.t, Math.min(window.innerHeight - 48 - g.t, e.clientY - g.y)); setAt({ x: g.ax + dx, y: g.ay + dy }); },
+      onPointerUp: () => { d.current = null; }, onPointerCancel: () => { d.current = null; }
+    }
+  };
 }
 
 interface NumBoxProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max' | 'type'> {

@@ -3,7 +3,8 @@
 // UI ko pata nahi hona chahiye ki data sim se aa raha hai ya Kite se.
 
 export type Env = 'SIM' | 'REAL';
-export type Timeframe = 1 | 5 | 15 | 60 | 240 | 'D' | 'W' | 'M';
+export type { TF as Timeframe } from '../../chart/timeframes';
+import type { TF as Timeframe } from '../../chart/timeframes';
 
 export interface Bar { g: number; d: number; m: number; o: number; h: number; l: number; c: number; v: number; hist?: boolean }
 export type MarketState = 'open' | 'closed';

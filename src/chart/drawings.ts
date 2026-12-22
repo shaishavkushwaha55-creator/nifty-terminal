@@ -1,10 +1,18 @@
 // Drawing tools (Stage 1, app 0.9.0). The model only: the chart renders and edits it, React lists it.
 // Every point is anchored to time and price, not to a bar number: g = global minute (trading day × 375 + minute
 // of the session, the same g the bars carry). So a line drawn on 5m sits at the same time on 15m, 1h or D.
+import { USUAL, tfClass } from './timeframes';
 import type { TF } from './Chart';
 import type { PatchData } from '../core/patch';
 
-export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann' | 'long' | 'short';
+export type ToolKind = 'trend' | 'ray' | 'arrow' | 'hline' | 'hray' | 'vline' | 'rect' | 'text' | 'range' | 'fib' | 'gann' | 'long' | 'short'
+  // 0.31.0: the rest of TradingView's tools (drawn by tools.ts)
+  | 'info' | 'xline' | 'angle' | 'cross' | 'channel' | 'regress' | 'fork'
+  | 'fibext' | 'fibchan' | 'fibtime' | 'fibfan' | 'fibcircle' | 'gannfan'
+  | 'xabcd' | 'abcd' | 'hs' | 'ell5' | 'ell3' | 'cycle'
+  | 'avwap' | 'frvp' | 'avp' | 'prange' | 'drange'
+  | 'brush' | 'marker' | 'upm' | 'dnm' | 'rrect' | 'path' | 'circle' | 'ellipse' | 'poly' | 'tri' | 'arc' | 'curve'
+  | 'note' | 'callout' | 'plabel' | 'flag' | 'icon';
 export interface Anchor { g: number; p: number }
 export interface DrawStyle {
   color: string; width: 1 | 2 | 3 | 4; dash: boolean; fill: boolean;
@@ -17,7 +25,10 @@ export interface DrawStyle {
 export const lineOf = (s: DrawStyle): 'solid' | 'dashed' | 'dotted' => s.line ?? (s.dash ? 'dashed' : 'solid');
 export const dashOf = (s: DrawStyle) => { const l = lineOf(s), w = s.width; return l === 'dashed' ? [6 + w, 4 + w] : l === 'dotted' ? [Math.max(1.5, w), 3 + w] : []; };
 /** A tool's own default (Save as default in the drawing's settings). */
-export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean; textH?: TextH; textV?: TextV }
+export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean; textH?: TextH; textV?: TextV; opt?: ToolOpts; levels?: Level[]; tlevels?: Level[]; reverse?: boolean }
+/** A tool's own settings (0.31.0): rows of a volume profile, arrow ends of a path… Missing = the default in TOOL_OPTIONS. */
+export type OptValue = number | boolean | string;
+export type ToolOpts = Record<string, OptValue>;
 /** Where a drawing's label sits (0.24.0, like TradingView's text alignment): along the line, and above / on / below it
  *  (inside a rectangle: top / middle / bottom). Missing = where labels always were. */
 export type TextH = 'left' | 'center' | 'right';
@@ -41,6 +52,7 @@ export interface Drawing {
   textH?: TextH; textV?: TextV; // where that label sits (0.24.0)
   extend?: boolean;            // rectangle: continue to the right edge (zones); Fib: level lines to the right edge
   extendLeft?: boolean; extendRight?: boolean;   // trend line: continue past its points (0.18.0)
+  opt?: ToolOpts;              // the tool's own settings (0.31.0)
   levels?: Level[];            // Fib, Gann Box price levels (0.11.0); missing = the defaults
   tlevels?: Level[];           // Gann Box time levels
   reverse?: boolean;           // Fib, Gann Box: levels counted from the other end
@@ -48,6 +60,7 @@ export interface Drawing {
   name?: string;               // user's name in the Object tree
   folder: string | null;       // folder id
   hidden: boolean; locked: boolean;
+  alert?: boolean;             // rings when NIFTY touches it (0.32.0; lines and zones)
   z?: number;                  // visual order (0.29.0): higher is in front; missing = 0, then by age
   tfs: TF[] | null;            // timeframes it shows on; null = all
   tf0: TF;                     // timeframe it was drawn on
@@ -55,38 +68,131 @@ export interface Drawing {
 }
 export interface Folder { id: string; name: string; hidden: boolean; locked: boolean; collapsed?: boolean }
 
-export const TOOLS: { kind: ToolKind; label: string; points: 1 | 2; key?: string }[] = [
+/** points: how many clicks a drawing takes; 0 = as many as wanted (double-click or Enter ends it), -1 = drawn by hand. */
+export const TOOLS: { kind: ToolKind; label: string; points: number; key?: string }[] = [
   { kind: 'trend', label: 'Trend line', points: 2, key: 'Alt+T' },
   { kind: 'ray', label: 'Ray', points: 2 },
-  { kind: 'arrow', label: 'Arrow', points: 2 },
+  { kind: 'info', label: 'Info line', points: 2 },
+  { kind: 'xline', label: 'Extended line', points: 2 },
+  { kind: 'angle', label: 'Trend angle', points: 2 },
   { kind: 'hline', label: 'Horizontal line', points: 1, key: 'Alt+H' },
-  { kind: 'hray', label: 'Horizontal ray', points: 1 },
+  { kind: 'hray', label: 'Horizontal ray', points: 1, key: 'Alt+J' },
   { kind: 'vline', label: 'Vertical line', points: 1, key: 'Alt+V' },
-  { kind: 'rect', label: 'Rectangle (zone)', points: 2 },
-  { kind: 'text', label: 'Text', points: 1 },
-  { kind: 'range', label: 'Price range', points: 2 },
+  { kind: 'cross', label: 'Cross line', points: 1, key: 'Alt+C' },
+  { kind: 'channel', label: 'Parallel channel', points: 3 },
+  { kind: 'regress', label: 'Regression trend', points: 2 },
+  { kind: 'fork', label: 'Pitchfork', points: 3 },
   { kind: 'fib', label: 'Fib retracement', points: 2, key: 'Alt+F' },
+  { kind: 'fibext', label: 'Trend-based Fib extension', points: 3 },
+  { kind: 'fibchan', label: 'Fib channel', points: 3 },
+  { kind: 'fibtime', label: 'Fib time zone', points: 2 },
+  { kind: 'fibfan', label: 'Fib speed resistance fan', points: 2 },
+  { kind: 'fibcircle', label: 'Fib circles', points: 2 },
   { kind: 'gann', label: 'Gann Box', points: 2 },
+  { kind: 'gannfan', label: 'Gann fan', points: 2 },
+  { kind: 'xabcd', label: 'XABCD pattern', points: 5 },
+  { kind: 'abcd', label: 'ABCD pattern', points: 4 },
+  { kind: 'hs', label: 'Head and shoulders', points: 7 },
+  { kind: 'ell5', label: 'Elliott impulse wave (12345)', points: 6 },
+  { kind: 'ell3', label: 'Elliott correction wave (ABC)', points: 4 },
+  { kind: 'cycle', label: 'Cyclic lines', points: 2 },
   { kind: 'long', label: 'Long position', points: 1 },
-  { kind: 'short', label: 'Short position', points: 1 }
+  { kind: 'short', label: 'Short position', points: 1 },
+  { kind: 'avwap', label: 'Anchored VWAP', points: 1 },
+  { kind: 'frvp', label: 'Fixed range volume profile', points: 2 },
+  { kind: 'avp', label: 'Anchored volume profile', points: 1 },
+  { kind: 'prange', label: 'Price range', points: 2 },
+  { kind: 'drange', label: 'Date range', points: 2 },
+  { kind: 'range', label: 'Date and price range', points: 2 },
+  { kind: 'brush', label: 'Brush', points: -1 },
+  { kind: 'marker', label: 'Highlighter', points: -1 },
+  { kind: 'arrow', label: 'Arrow', points: 2 },
+  { kind: 'upm', label: 'Arrow mark up', points: 1 },
+  { kind: 'dnm', label: 'Arrow mark down', points: 1 },
+  { kind: 'rect', label: 'Rectangle (zone)', points: 2, key: 'Alt+Shift+R' },
+  { kind: 'rrect', label: 'Rotated rectangle', points: 3 },
+  { kind: 'path', label: 'Path', points: 0 },
+  { kind: 'circle', label: 'Circle', points: 2 },
+  { kind: 'ellipse', label: 'Ellipse', points: 2 },
+  { kind: 'poly', label: 'Polyline', points: 0 },
+  { kind: 'tri', label: 'Triangle', points: 3 },
+  { kind: 'arc', label: 'Arc', points: 3 },
+  { kind: 'curve', label: 'Curve', points: 3 },
+  { kind: 'text', label: 'Text', points: 1 },
+  { kind: 'note', label: 'Note', points: 1 },
+  { kind: 'callout', label: 'Callout', points: 2 },
+  { kind: 'plabel', label: 'Price label', points: 1 },
+  { kind: 'flag', label: 'Flag mark', points: 1 },
+  { kind: 'icon', label: 'Icon', points: 1 }
 ];
+/** The drawing rail, like TradingView's: one button per group, its list opens beside it. */
+export const TOOL_GROUPS: { id: string; label: string; sets: { label: string; kinds: ToolKind[] }[] }[] = [
+  { id: 'lines', label: 'Lines', sets: [{ label: 'Lines', kinds: ['trend', 'ray', 'info', 'xline', 'angle', 'hline', 'hray', 'vline', 'cross'] }, { label: 'Channels and pitchfork', kinds: ['channel', 'regress', 'fork'] }] },
+  { id: 'fib', label: 'Fibonacci and Gann', sets: [{ label: 'Fibonacci', kinds: ['fib', 'fibext', 'fibchan', 'fibtime', 'fibfan', 'fibcircle'] }, { label: 'Gann', kinds: ['gann', 'gannfan'] }] },
+  { id: 'patterns', label: 'Patterns', sets: [{ label: 'Chart patterns', kinds: ['xabcd', 'abcd', 'hs'] }, { label: 'Elliott waves', kinds: ['ell5', 'ell3'] }, { label: 'Cycles', kinds: ['cycle'] }] },
+  { id: 'plan', label: 'Trade plan, volume and measure', sets: [{ label: 'Trade plan', kinds: ['long', 'short'] }, { label: 'Volume', kinds: ['avwap', 'frvp', 'avp'] }, { label: 'Measure', kinds: ['prange', 'drange', 'range'] }] },
+  { id: 'shapes', label: 'Shapes and brushes', sets: [{ label: 'Shapes', kinds: ['rect', 'rrect', 'path', 'circle', 'ellipse', 'poly', 'tri', 'arc', 'curve'] }, { label: 'Arrows', kinds: ['arrow', 'upm', 'dnm'] }, { label: 'Brushes', kinds: ['brush', 'marker'] }] },
+  { id: 'text', label: 'Text and notes', sets: [{ label: 'Text and notes', kinds: ['text', 'note', 'callout', 'plabel', 'flag'] }] }
+];
+export const groupOf = (k: ToolKind) => TOOL_GROUPS.find(g => g.sets.some(x => x.kinds.includes(k)))?.id ?? 'icons';
+/** Icons for the icon tool: marks a trader puts on a chart. */
+export const ICONS = ['⭐', '🎯', '✅', '❌', '⚠️', '🔥', '💡', '📌', '🚩', '🟢', '🔴', '🔵', '⬆️', '⬇️', '💰', '🛑', '👀', '🧠', '⏰', '📰', '🐂', '🐻', '🐳', '🙂', '😡', '❓', '❗', '1️⃣', '2️⃣', '3️⃣'];
 export const isPatch = (k: ToolKind): k is 'long' | 'short' => k === 'long' || k === 'short';
-export const toolPoints = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.points;
-export const toolLabel = (k: ToolKind) => TOOLS.find(t => t.kind === k)!.label;
-export const ALL_TFS: TF[] = [1, 5, 15, 60, 240, 'D', 'W', 'M'];
-export const TF_NAME: Record<string, string> = { 1: '1m', 5: '5m', 15: '15m', 60: '1h', 240: '4h', D: 'D', W: 'W', M: 'M' };
+const BY_KIND = new Map(TOOLS.map(t => [t.kind, t]));
+export const toolPoints = (k: ToolKind) => BY_KIND.get(k)?.points ?? 2;
+export const toolLabel = (k: ToolKind) => BY_KIND.get(k)?.label ?? 'Drawing';
+/** Free-hand strokes keep the exact place of the pen, not whole candles. */
+export const isFree = (k: ToolKind) => k === 'brush' || k === 'marker';
+/** Tools whose two points are the corners of a box. */
+export const isBox = (k: ToolKind) => k === 'rect' || k === 'gann' || k === 'range' || k === 'prange' || k === 'drange' || k === 'ellipse';
+/** Small marks and words: they can be picked up anywhere, also when they are not selected. */
+export const isMark = (k: ToolKind) => k === 'text' || k === 'note' || k === 'callout' || k === 'plabel' || k === 'flag' || k === 'icon' || k === 'upm' || k === 'dnm';
+/** A background of its own colour and strength; the Fib and Gann tools colour the space between their levels instead. */
+export const hasZoneFill = (k: ToolKind) => k === 'rect' || k === 'rrect' || k === 'circle' || k === 'ellipse' || k === 'poly' || k === 'tri' || k === 'arc' || k === 'channel' || k === 'regress' || k === 'fork' || k === 'xabcd' || k === 'abcd' || k === 'hs';
+export const canExtendSides = (k: ToolKind) => k === 'trend' || k === 'channel' || k === 'fibchan';
+export const canExtend = (k: ToolKind) => k === 'rect' || k === 'fib' || k === 'fibext' || k === 'regress' || k === 'frvp';
+/** Shift keeps these level, upright or at 45°. */
+export const isLiney = (k: ToolKind) => k === 'trend' || k === 'ray' || k === 'arrow' || k === 'info' || k === 'xline' || k === 'angle' || k === 'channel' || k === 'fibchan' || k === 'path' || k === 'poly' || k === 'rrect';
+/** Only its time counts, not its price. */
+export const isTimeOnly = (k: ToolKind) => k === 'vline' || k === 'drange' || k === 'fibtime' || k === 'cycle' || k === 'frvp' || k === 'regress' || k === 'avp' || k === 'avwap';
+export interface ToolOption { key: string; label: string; type: 'check' | 'num' | 'choice' | 'color'; def: OptValue; min?: number; max?: number; choices?: [string, string][] }
+const PROFILE: ToolOption[] = [
+  { key: 'rows', label: 'Rows', type: 'num', def: 24, min: 5, max: 200 }, { key: 'width', label: 'Width (% of the range)', type: 'num', def: 30, min: 5, max: 100 },
+  { key: 'va', label: 'Value area (%)', type: 'num', def: 70, min: 10, max: 100 }, { key: 'side', label: 'Bars start at', type: 'choice', def: 'left', choices: [['left', 'Left'], ['right', 'Right']] },
+  { key: 'split', label: 'Buy and sell volume apart', type: 'check', def: true }, { key: 'poc', label: 'Point of control (POC) line', type: 'check', def: true }, { key: 'val', label: 'Value area high and low lines', type: 'check', def: false },
+  { key: 'up', label: 'Up volume', type: 'color', def: '#26a69a' }, { key: 'dn', label: 'Down volume', type: 'color', def: '#ef5350' }
+];
+/** The tools' own settings, shown in the settings window under Style. */
+export const TOOL_OPTIONS: Partial<Record<ToolKind, ToolOption[]>> = {
+  path: [{ key: 'a0', label: 'Arrow at the start', type: 'check', def: false }, { key: 'a1', label: 'Arrow at the end', type: 'check', def: true }],
+  poly: [{ key: 'closed', label: 'Closed shape', type: 'check', def: false }],
+  channel: [{ key: 'mid', label: 'Middle line', type: 'check', def: true }],
+  regress: [{ key: 'dev', label: 'Deviations', type: 'num', def: 2, min: 0, max: 5 }, { key: 'r', label: "Show Pearson's R", type: 'check', def: true }],
+  fork: [{ key: 'type', label: 'Type', type: 'choice', def: 'std', choices: [['std', 'Standard'], ['schiff', 'Schiff'], ['mod', 'Modified Schiff']] }, { key: 'half', label: 'Lines at 0.5', type: 'check', def: true }],
+  avwap: [{ key: 'bands', label: 'Bands (standard deviations)', type: 'choice', def: '0', choices: [['0', 'None'], ['1', '1'], ['2', '1, 2'], ['3', '1, 2, 3']] }],
+  frvp: PROFILE, avp: PROFILE,
+  xabcd: [{ key: 'ratio', label: 'Show the ratios', type: 'check', def: true }], abcd: [{ key: 'ratio', label: 'Show the ratios', type: 'check', def: true }]
+};
+export const optOf = (d: Pick<Drawing, 'kind' | 'opt'>, key: string): OptValue | undefined => d.opt?.[key] ?? TOOL_OPTIONS[d.kind]?.find(o => o.key === key)?.def;
+/** The look a tool starts with when the user has not saved one of his own: only where the last used colour would be wrong. */
+export const KIND_STYLE: Partial<Record<ToolKind, Partial<DrawStyle>>> = {
+  upm: { color: '#089981' }, dnm: { color: '#f23645' }, marker: { color: '#ffd54f', width: 4 }, plabel: { color: '#2962ff' }, icon: { textSize: 26 }, frvp: { color: '#ff9800', width: 2 }, avp: { color: '#ff9800', width: 2 }, avwap: { color: '#00bcd4', width: 2 }
+};
+export const ALL_TFS: TF[] = USUAL;
 /** Saved documents: one row per drawing (drawings/sim/<market>/<id>) and one for the folders. */
 export const drawingsPrefix = (wk: string) => `drawings/sim/${wk}/`;
 export const drawingPath = (wk: string, id: string) => `${drawingsPrefix(wk)}${id}`;
 export const foldersPath = (wk: string) => `${drawingsPrefix(wk)}folders`;
 export type MagnetMode = 'off' | 'weak' | 'strong';
 /** A saved style for one tool ("template" in TradingView). */
-export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean; textH?: TextH; textV?: TextV }
+export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; opt?: ToolOpts; extendLeft?: boolean; extendRight?: boolean; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean; textH?: TextH; textV?: TextV }
 const copyLevels = (l?: Level[]) => (l ? l.map(x => ({ ...x })) : undefined);
 /** What a template puts on a drawing (style, extend, levels, reverse), as fresh copies. */
 export function presetPatch(p: Preset): Partial<Drawing> {
   const o: Partial<Drawing> = { style: { ...p.style } };
-  if (p.kind === 'rect' || p.kind === 'fib') o.extend = !!p.extend;
+  if (canExtend(p.kind)) o.extend = !!p.extend;
+  if (canExtendSides(p.kind) && (p.extendLeft != null || p.extendRight != null)) { o.extendLeft = !!p.extendLeft; o.extendRight = !!p.extendRight; }
+  if (TOOL_OPTIONS[p.kind]) o.opt = p.opt ? { ...p.opt } : undefined;
   if (hasLevels(p.kind)) { o.levels = copyLevels(p.levels); o.reverse = !!p.reverse; if (p.kind === 'gann') o.tlevels = copyLevels(p.tlevels); }
   if (hasTextPos(p.kind) && (p.textH || p.textV)) { o.textH = p.textH; o.textV = p.textV; }
   return o;
@@ -94,14 +200,16 @@ export function presetPatch(p: Preset): Partial<Drawing> {
 /** A new template from a drawing's look. */
 export function presetFrom(name: string, d: Drawing): Preset {
   const p: Preset = { id: newId('p'), name, kind: d.kind, style: { ...d.style } };
-  if (d.kind === 'rect' || d.kind === 'fib') p.extend = !!d.extend;
+  if (canExtend(d.kind)) p.extend = !!d.extend;
+  if (canExtendSides(d.kind)) { p.extendLeft = !!d.extendLeft; p.extendRight = !!d.extendRight; }
+  if (d.opt && TOOL_OPTIONS[d.kind]) p.opt = { ...d.opt };
   if (hasLevels(d.kind)) { p.levels = copyLevels(levelsOf(d)); p.reverse = !!d.reverse; if (d.kind === 'gann') p.tlevels = copyLevels(tlevelsOf(d)); }
   if (hasTextPos(d.kind) && (d.textH || d.textV)) { if (d.textH) p.textH = d.textH; if (d.textV) p.textV = d.textV; }
   return p;
 }
 
 // ----- Fib retracement and Gann Box (Stage 2, app 0.11.0) -----
-export const hasLevels = (k: ToolKind) => k === 'fib' || k === 'gann';
+export const hasLevels = (k: ToolKind) => k === 'fib' || k === 'gann' || k === 'fibext' || k === 'fibchan' || k === 'fibtime' || k === 'fibfan' || k === 'fibcircle';
 const L = (v: number, color: string, on = true): Level => ({ v, on, color });
 /** TradingView's Fib levels: 1 at the first point, 0 at the second. Extensions beyond 1 are off except 1.618. */
 export const FIB_LEVELS: Level[] = [
@@ -110,7 +218,14 @@ export const FIB_LEVELS: Level[] = [
 ];
 /** TradingView's Gann Box levels, for price and for time: 0 at the first point, 1 at the second. */
 export const GANN_LEVELS: Level[] = [L(0, '#787b86'), L(0.25, '#ff9800'), L(0.382, '#00bcd4'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.75, '#2962ff'), L(1, '#787b86')];
-export const levelsOf = (d: Pick<Drawing, 'kind' | 'levels'>): Level[] => d.levels ?? (d.kind === 'fib' ? FIB_LEVELS : GANN_LEVELS);
+/** 0.31.0. Extension: 0 at the third point, 1 = as far as the first move went. Time zone: the Fibonacci numbers, in steps of the first two points. */
+export const EXT_LEVELS: Level[] = [L(0, '#787b86'), L(0.236, '#f23645', false), L(0.382, '#ff9800', false), L(0.5, '#4caf50', false), L(0.618, '#089981'), L(0.786, '#00bcd4', false), L(1, '#787b86'), L(1.272, '#9c27b0'), L(1.618, '#2962ff'), L(2, '#e91e63', false), L(2.618, '#f23645'), L(3.618, '#9c27b0', false), L(4.236, '#e91e63', false)];
+export const CHAN_LEVELS: Level[] = [L(0, '#787b86'), L(0.236, '#f23645', false), L(0.382, '#ff9800'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.786, '#00bcd4', false), L(1, '#787b86'), L(1.618, '#2962ff'), L(2.618, '#f23645', false)];
+export const TIME_LEVELS: Level[] = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89].map((v, i) => L(v, ['#787b86', '#2962ff', '#2962ff', '#2962ff', '#089981', '#089981', '#ff9800', '#ff9800', '#f23645', '#f23645', '#9c27b0'][i]));
+export const FAN_LEVELS: Level[] = [L(0.25, '#ff9800'), L(0.382, '#00bcd4'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.75, '#2962ff'), L(1, '#787b86')];
+export const CIRCLE_LEVELS: Level[] = [L(0.236, '#f23645'), L(0.382, '#ff9800'), L(0.5, '#4caf50'), L(0.618, '#089981'), L(0.786, '#00bcd4'), L(1, '#787b86'), L(1.618, '#2962ff'), L(2.618, '#f23645', false)];
+export const defaultLevels = (k: ToolKind): Level[] => (k === 'fib' ? FIB_LEVELS : k === 'fibext' ? EXT_LEVELS : k === 'fibchan' ? CHAN_LEVELS : k === 'fibtime' ? TIME_LEVELS : k === 'fibfan' ? FAN_LEVELS : k === 'fibcircle' ? CIRCLE_LEVELS : GANN_LEVELS);
+export const levelsOf = (d: Pick<Drawing, 'kind' | 'levels'>): Level[] => d.levels ?? defaultLevels(d.kind);
 export const tlevelsOf = (d: Pick<Drawing, 'tlevels'>): Level[] => d.tlevels ?? GANN_LEVELS;
 /** Fib: level 1 = first point, 0 = second point (TradingView); reverse swaps the ends. */
 export function fibPrice(pts: Anchor[], v: number, reverse = false): number {
@@ -174,8 +289,10 @@ export const COLORS = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#
 export const DEFAULT_STYLE: DrawStyle = { color: '#2962ff', width: 2, dash: false, fill: true };
 
 export const visibleOn = (d: Drawing, tf: TF, folders: Record<string, Folder>) =>
-  !d.hidden && !(d.folder && folders[d.folder]?.hidden) && (!d.tfs || d.tfs.includes(tf));
-export const isLocked = (d: Drawing, folders: Record<string, Folder>) => d.locked || !!(d.folder && folders[d.folder]?.locked);
+  !d.hidden && !(d.folder && folders[d.folder]?.hidden) && (!d.tfs || d.tfs.includes(tf) || d.tfs.includes(tfClass(tf)));
+/** "Lock all drawings" (0.31.0): nothing can be moved or deleted while it is on; each drawing keeps its own lock. */
+export const lockAll = { on: false };
+export const isLocked = (d: Drawing, folders: Record<string, Folder>) => lockAll.on || d.locked || !!(d.folder && folders[d.folder]?.locked);
 
 let seq = 0;
 export const newId = (prefix = 'd') => prefix + Date.now().toString(36) + (seq++).toString(36) + Math.random().toString(36).slice(2, 6);
@@ -184,7 +301,7 @@ export const newId = (prefix = 'd') => prefix + Date.now().toString(36) + (seq++
 export function drawingTitle(d: Drawing): string {
   if (d.name) return d.name;
   const base = baseTitle(d);
-  return d.text && d.kind !== 'text' ? `${base} “${d.text.slice(0, 24)}”` : base;
+  return d.text && !['text', 'note', 'callout', 'icon'].includes(d.kind) ? `${base} “${d.text.slice(0, 24)}”` : base;
 }
 function baseTitle(d: Drawing): string {
   const p = (x: number) => x.toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -196,6 +313,11 @@ function baseTitle(d: Drawing): string {
     case 'fib': return `Fib ${p(d.pts[0].p)} → ${p(d.pts[1].p)}`;
     case 'long': case 'short': return `${d.patch?.pid ?? ''} ${d.kind === 'long' ? 'Long' : 'Short'} ${p(d.pts[0].p)} · TP ${p(d.pts[1].p)} · SL ${p(d.pts[2].p)}${d.patch?.inTrade ? ' · IN' : ''}`.trim();
     case 'gann': return `Gann Box ${p(Math.min(d.pts[0].p, d.pts[1].p))}–${p(Math.max(d.pts[0].p, d.pts[1].p))}`;
+    case 'cross': case 'plabel': return `${toolLabel(d.kind)} ${p(d.pts[0].p)}`;
+    case 'fibext': return `Fib extension ${p(d.pts[0].p)} → ${p(d.pts[1]?.p ?? d.pts[0].p)}`;
+    case 'prange': return `Price range ${p(Math.abs(d.pts[1].p - d.pts[0].p))} pts`;
+    case 'note': case 'callout': return `${toolLabel(d.kind)} “${(d.text || 'Text').slice(0, 24)}”`;
+    case 'icon': return `Icon ${d.text || ICONS[0]}`;
     default: return toolLabel(d.kind);
   }
 }

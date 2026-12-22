@@ -6,7 +6,8 @@ import { REPLAY_RATES } from '../core/data/ReplaySource';
 import type { ReplayCtl } from './useReplay';
 import { replayTradeId } from '../core/replayJournal';
 import { TradeMarks, type MarkBook } from './TradeMarks';
-import { TF_LIST, f2, inr } from './format';
+import { tfName } from '../chart/timeframes';
+import { f2, inr } from './format';
 
 const iso = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const dayText = (s: string) => new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -48,7 +49,7 @@ const I = (d: string) => <svg width="15" height="15" viewBox="0 0 24 24" fill="c
 
 /** narrow: a phone; two rows, shorter words, and the live market only when it holds a position. */
 export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number }; narrow?: boolean; marks?: MarkBook }) {
-  const s = r.src, tfName = TF_LIST.find(t => t.tf === tf)?.label ?? '';
+  const s = r.src, tfText = tfName(tf);
   const done = (e: { currentTarget: HTMLElement }) => e.currentTarget.blur();     // the replay keys work again right after a choice
   if (r.state === 'pick') return (
     <div className="replay-bar pick" role="region" aria-label="Bar Replay">
@@ -71,7 +72,7 @@ export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF
         <button className="icon-btn" onClick={r.step} aria-label={`Next ${s.unit === 'minute' ? 'minute' : 'candle'}`} title="Next (Shift+→)">{I('M15 5h2v14h-2zM5 5v14l9-7z')}</button>
       </span>
       <select aria-label="Replay step" title="One step shows a whole candle of the active chart, or one minute of it" value={s.unit} onChange={e => { r.setUnit(e.target.value as 'candle' | 'minute'); done(e); }}>
-        <option value="candle">{narrow ? '1 candle' : `Step: 1 candle (${tfName})`}</option><option value="minute">{narrow ? '1 minute' : 'Step: 1 minute'}</option>
+        <option value="candle">{narrow ? '1 candle' : `Step: 1 candle (${tfText})`}</option><option value="minute">{narrow ? '1 minute' : 'Step: 1 minute'}</option>
       </select>
       <select aria-label="Replay speed" title="Steps while playing" value={s.currentSpeed} onChange={e => { r.setRate(Number(e.target.value)); done(e); }}>
         {REPLAY_RATES.map(x => <option key={x} value={x}>{rateText(x)}</option>)}

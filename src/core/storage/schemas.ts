@@ -4,8 +4,11 @@ import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
 import type { PaperSnapshot } from '../data/SimSource';
+import type { IndKind, Indicator } from '../../chart/indicators';
+import type { ChartLook, ChartTemplate, ChartType } from '../../chart/look';
 import type { Drawing, Folder, MagnetMode, Preset, ToolDefault, ToolKind } from '../../chart/drawings';
 import type { AlertPrefs } from '../alerts';
+import type { Workspace } from '../workspaces';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
 export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
@@ -15,7 +18,7 @@ export interface SettingsV2 {
   theme: ThemeName;
   customColors: Partial<ChartColors> | null;   // user overrides on top of the theme
   chart: {
-    tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean;
+    tf: Timeframe; type: ChartType; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean;
     /** Drawing tools (0.9.0+): show drawings; magnet off/weak/strong (0.10.0; old magnet:true = strong); favourites bar. */
     drawings?: boolean; magnetMode?: MagnetMode; favorites?: string[]; favBar?: boolean; favPos?: { x: number; y: number };
     /** Where the bar of the selected drawing floats (0.29.0). */
@@ -25,23 +28,37 @@ export interface SettingsV2 {
     /** Mini live monitor open (0.14.0). */
     monitor?: boolean;
     /** Two charts (0.17.0): one chart, two side by side, or two stacked; the second chart's timeframe and type. */
-    layout?: 'one' | 'side' | 'stack'; tf2?: Timeframe; type2?: 'candle' | 'flow';
+    layout?: 'one' | 'side' | 'stack'; tf2?: Timeframe; type2?: ChartType;
     /** Share of the first chart in a two-chart layout, 0.2–0.8 (0.17.1). */
     split?: number;
     /** Each drawing tool's own default look (0.18.0, "Save as default" in a drawing's settings). */
     toolDefaults?: Partial<Record<ToolKind, ToolDefault>>;
     /** Stay in drawing mode (0.24.0): the tool stays on after each drawing, for several levels in a row. */
     stayDraw?: boolean;
+    /** 0.31.0: the tool each group of the drawing rail shows (the one used last), and "Lock all drawings". */
+    lastTools?: Record<string, ToolKind>; lockAll?: boolean;
+    /** 0.32.0: how the chart looks and measures (Chart settings), and the buttons 1D…All under it. */
+    look?: ChartLook; ranges?: boolean;
+    /** The timeframes on the toolbar, when the user changed them (0.32.0). */
+    tfs?: Timeframe[];
+    /** Indicators on the chart, the user's defaults for new ones, and saved sets (0.32.0). */
+    indicators?: Indicator[]; indDefaults?: Partial<Record<IndKind, Pick<Indicator, 'p' | 's'>>>; indSets?: { id: string; name: string; list: Indicator[] }[];
   };
   paper: { capital: number };
   sim: { breakSec: number };        // real-time pause between sessions (15:30 → next 09:15)
   risk: { minLoss: number; maxLoss: number; rr: number; chargesInPnl: boolean;
     /** Daily guardrails (0.22.0): max loss and max trades per trading day; missing or 0 = off. */
     day?: { maxLoss?: number; maxTrades?: number; rule?: 'warn' | 'block' } };
+  /** Keyboard shortcuts the user changed: action → keys, '' = none (0.32.0). */
+  keys?: Record<string, string>;
+  /** Saved looks of the chart (0.32.0). */
+  chartTemplates?: ChartTemplate[];
   /** Patch alerts (0.15.0); missing fields take the defaults (alertPrefsOf). */
   alerts?: Partial<AlertPrefs>;
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
-  layout: { dockWidth: number; dockOpen: boolean; chartHeight: number };
+  layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
+  /** Saved layouts, and the one that was opened or saved last (0.32.0). */
+  workspaces?: Workspace[]; workspace?: string;
 }
 
 export const SETTINGS: DocDef<SettingsV2> = {

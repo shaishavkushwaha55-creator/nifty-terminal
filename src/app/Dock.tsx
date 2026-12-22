@@ -12,6 +12,7 @@ import type { DayLimits } from '../core/calc/guard';
 import { TradePanel, type TicketPreset } from './TradePanel';
 import type { RiskPrefs } from '../core/patch';
 import { ObjectTree } from './ObjectTree';
+import { DataWindow } from './DataWindow';
 import type { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 
@@ -49,7 +50,7 @@ interface Props {
   /** Quick marks for the journal next to each closed trade (0.28.0). */
   marks?: MarkBook;
   /** Open this tab now (Object tree… in a drawing's menu, 0.29.0). */
-  openTab?: { tab: 'objects'; n: number } | null;
+  openTab?: { tab: 'objects' | 'trade'; n: number } | null;
 }
 
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole }: Props) {
@@ -62,6 +63,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   useEffect(() => { if (((multi || replay) && tab === 'lab') || (!arena && tab === 'cup') || (!desk && tab === 'desk')) setTabState(arena ? 'cup' : 'chain'); else if (arena && tab === 'sim') setTabState('cup'); }, [multi, replay, tab, arena, desk]);   // Multiplayer and a replay have no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   useEffect(() => { if (openTab && openTab.n > lastOpen) { lastOpen = openTab.n; setTab(openTab.tab); } }, [openTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [data, setData] = useState(false);                          // Objects: the tree, or the data window (0.32.0)
   const [expIdx, setExpIdx] = useState(0);
   const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');
   const expiries = src.expiryList();
@@ -115,7 +117,8 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} />}
       {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
       {tab === 'desk' && arena && desk && <DeskTab key={arena.hello!.me!.role} feed={arena} />}
-      {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
+      {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
+        {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}
       {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}
       {tab === 'sim' && replay && (
         <section className="card" aria-label="Replay status">

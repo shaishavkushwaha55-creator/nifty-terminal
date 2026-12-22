@@ -21,7 +21,7 @@ describe('copy, paste and clone drawings (0.23.0)', () => {
     expect(out[0].patch).toEqual({ pid: 'P8', contract: { type: 'CE', K: 24000, exp: 5, side: 'buy' }, lots: 4, inTrade: false });
   });
   it('typed timeframes like TradingView', () => {
-    expect(['1', '5', '15', '60', '1h', '240', '4H', 'd', 'W', 'm', '7', '30', ''].map(parseInterval)).toEqual([1, 5, 15, 60, 60, 240, 240, 'D', 'W', 'M', null, null, null]);
+    expect(['1', '5', '15', '60', '1h', '240', '4H', 'd', 'W', 'm', '7', '30', ''].map(parseInterval)).toEqual([1, 5, 15, 60, 60, 240, 240, 'D', 'W', 'M', 7, 30, null]);
     expect([pasteShift(1), pasteShift(240), pasteShift('D')]).toEqual([10, 2400, 3750]);
   });
 });

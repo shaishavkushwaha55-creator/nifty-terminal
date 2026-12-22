@@ -24,13 +24,14 @@ import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar } from './TopBar';
-import { ChartPanel, chartActions } from './ChartPanel';
+import { ChartPanel, chartActions, type SavedLayouts } from './ChartPanel';
 import { Dock } from './Dock';
 import { SettingsDialog } from './SettingsDialog';
 import { createPortal } from 'react-dom';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { drawingMenu } from './chartMenu';
 import { GoToDate, Shortcuts } from './Shortcuts';
+import { ChartSettings } from './ChartSettings';
 import { SimClock } from './SimClock';
 import { Splitter } from './Splitter';
 import { JournalView } from './JournalView';
@@ -45,9 +46,14 @@ import { useReplay } from './useReplay';
 import { openPnl } from '../core/calc/pnl';
 import { usePresets } from './usePresets';
 import { magnetModeOf } from './ChartPanel';
-import { DEFAULT_STYLE, drawingsPrefix, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
+import { DEFAULT_STYLE, drawingTitle, newId, drawingsPrefix, presetsPath, type Drawing, type DrawStyle, type Folder, type Preset, type ToolKind } from '../chart/drawings';
 import { contractOf, contractText, geoOf, whenText } from '../core/patch';
-import { AlertEngine, alertPrefsOf, type AlertPatch } from '../core/alerts';
+import { AlertEngine, alertPrefsOf, type AlertEvent, type AlertPatch } from '../core/alerts';
+import { LineAlerts } from '../core/lineAlerts';
+import { keyText, own as ownKeys } from './keys';
+import { Front } from './Front';
+import { changedSince, openWorkspace, takeWorkspace } from '../core/workspaces';
+import { READY_TEMPLATES } from '../chart/look';
 import { AlertBell, AlertToasts, sticky, type AlertItem } from './Alerts';
 import { notifyDesktop, playTone, strongest, unlockAudioOnFirstGesture } from './sound';
 import type { TicketPreset } from './TradePanel';
@@ -59,7 +65,7 @@ function useMediaQuery(q: string) {
   return m;
 }
 const iso10 = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const typingIn = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+
 import { clockTime, f2, speedLabel } from './format';
 
 interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null;
@@ -281,11 +287,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
   const { presets, save: savePresets, applyRemote: applyRemotePresets } = usePresets(store);
-  const [menu, setMenu] = useState<{ x: number; y: number; price: number | null; g: number | null; drawing?: string } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; price: number | null; g: number | null; drawing?: string; plus?: boolean } | null>(null);
   /** A short message over the chart that goes by itself (0.29.0); the banner is for what needs an answer. */
   const [toast, setToast] = useState<{ text: string; act?: { label: string; run: () => void } } | null>(null);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), toast.act ? 8000 : 5000); return () => clearTimeout(t); }, [toast]);
-  const [showKeys, setShowKeys] = useState(false), [showGoTo, setShowGoTo] = useState(false), [dockOpenTab, setDockOpenTab] = useState<{ tab: 'objects'; n: number } | null>(null);
+  const [showChart, setShowChart] = useState(false), [activeChart, setActiveChart] = useState<0 | 1>(0);
+  const [showKeys, setShowKeys] = useState(false), [showGoTo, setShowGoTo] = useState(false), [dockOpenTab, setDockOpenTab] = useState<{ tab: 'objects' | 'trade'; n: number } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
   const chartRef = useRef<Chart | null>(null);
@@ -475,7 +482,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // Patch alerts (0.15.0): every device reads the same 1-minute bars, so a device that follows rings too.
   const alertPrefs = useMemo(() => alertPrefsOf(settings.alerts), [settings.alerts]);
   // another market (or a rebuilt one) starts fresh; it watches from the minute it opened, not from when the drawings arrived
-  const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now), [src]);
+  const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now), [src]), lineEng = useMemo(() => new LineAlerts(), [src]); // eslint-disable-line react-hooks/exhaustive-deps
   const alertNow = useRef<number | null>(null), alertSeq = useRef(0), lastSound = useRef(0);
   const [alertLog, setAlertLog] = useState<AlertItem[]>([]);
   const [toasts, setToasts] = useState<AlertItem[]>([]);
@@ -496,7 +503,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     }
     alertNow.current = now;
     const m1 = src.mk.bars(1) as { bars: { g: number; h: number; l: number; c: number }[]; n: number };
-    const evs = alertEng.check(items, m1.bars, m1.n, now, m.spot, alertPrefs);
+    const evs: AlertEvent[] = alertEng.check(items, m1.bars, m1.n, now, m.spot, alertPrefs);
+    const rang = lineEng.check(ds.list(), m1.bars, m1.n, now, m.spot);                    // lines and zones with a bell (0.32.0)
+    if (alertPrefs.on && alertPrefs.kinds.line) for (const e of rang) { const d = ds.items[e.id]; if (d) evs.push({ key: `${e.id}|line|${e.edge}|${e.g}`, id: e.id, pid: '', kind: 'line', tone: 'warn', g: e.g, level: e.level, title: `NIFTY at ${f2(e.level)}`, text: d.text || d.name || drawingTitle(d) }); }
     if (!evs.length) return;
     const born = Date.now();
     const got: AlertItem[] = evs.map(e => ({ ...e, when: whenText(m, e.g, now), seq: ++alertSeq.current, born }));
@@ -541,19 +550,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     return () => { document.removeEventListener('visibilitychange', h); window.removeEventListener('pagehide', save); };
   }, [persistWorld, sync]);
 
-  // keyboard: Alt+R resets the chart view, Shift+F toggles full screen
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyR' || e.key === 'r')) { e.preventDefault(); chartRef.current?.reset(); }
-      else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'F' || e.key === 'f') && !typingIn(e.target)) { e.preventDefault(); toggleFsRef.current(); }
-    };
-    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
-  }, []);
 
   // the capital and the break belong to the own SIM market: in Multiplayer a change of the theme put the SIM capital on the screen (0.30.0)
   const toMarket = (s: SettingsV2) => { if (multi) return; src.setCapital(s.paper.capital); src.breakMs = s.sim.breakSec * 1000; };
   toMarketRef.current = toMarket;
-  const update = (s: SettingsV2) => { setSettings(s); toMarket(s); setTickKey(k => k + 1); };
+  // the settings as they are now, also between two changes of the same click: the second one must not undo the first (0.32.0)
+  const latest = useRef(settings); latest.current = settings;
+  const update = (s: SettingsV2) => { latest.current = s; setSettings(s); toMarket(s); setTickKey(k => k + 1); };
   const togglePlay = () => {
     if (!holding) { void takeOver(); return; }                 // Play on a device that does not run the market takes it over
     if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(src.currentSpeed); setPlaying(true); }   // the speed just chosen, even before the screen has re-drawn
@@ -603,7 +606,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   };
 
   // ----- layout -----
-  const setLayout = (l: Partial<typeof layout>) => update({ ...settings, layout: { ...layout, ...l } });
+  const setLayout = (l: Partial<typeof layout>) => { const s = latest.current; update({ ...s, layout: { ...layout, ...s.layout, ...l } }); };
   const toggleFs = () => {
     const el = cardRef.current; if (!el) return;
     if (document.fullscreenElement) { document.exitFullscreen().catch(() => undefined); return; }
@@ -614,10 +617,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const toggleFsRef = useRef(toggleFs); toggleFsRef.current = toggleFs;
   useEffect(() => { if (!fs || document.fullscreenElement) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setFs(false); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [fs]);
   const openSettings = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined); setFs(false); setShowSettings(true); };
-  const resetLayout = () => { setDockW(DEFAULT_LAYOUT.dockWidth); setChartH(DEFAULT_LAYOUT.chartHeight); setLayout(DEFAULT_LAYOUT); };
+  const resetLayout = () => { setDockW(DEFAULT_LAYOUT.dockWidth); setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ ...DEFAULT_LAYOUT, dockSide: undefined }); };
   const maxDock = Math.max(260, Math.min(760, winW - 480));
   const dockWidth = Math.min(dockW, maxDock);
-  const dockOpen = layout.dockOpen || narrow;
+  const dockOpen = layout.dockOpen || narrow, dockLeft = layout.dockSide === 'left';
 
   /** Alert popups lie over the older candles on the left of the chart; on a phone at the top of the screen, the ticket is below. */
   const alertAt = () => { if (ws === 'journal') return { top: 'auto', bottom: narrow ? 12 : 52 }; const r = !narrow ? cardRef.current?.getBoundingClientRect() : null; return r && r.width > 460 ? { top: Math.round(r.top + 188), left: Math.round(r.left + 48), right: 'auto', width: 290 } : undefined; };
@@ -627,23 +630,57 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     const c = chartRef.current; if (!c) return; const blob = await c.snapshot(); if (!blob) { setNotice('The chart image could not be made.'); return; }
     const t = view.tick(), name = `maarg-${settings.chart.tf}-${iso10(new Date())}-${String(t.time ?? '').replace(':', '')}.png`; await download(name, blob, 'image/png'); if (!claudeHost()) setToast({ text: `Saved ${name} in your downloads.` });
   };
-  const menuItems: MenuItem[] = menu ? menu.drawing && chartActions.current ? drawingMenu(vds, selDrawing.includes(menu.drawing) ? selDrawing : [menu.drawing], chartActions.current,
-    { tf: settings.chart.tf, onObjects: openObjects, onRemoved: ids => setSelDrawing(s => s.filter(x => !ids.includes(x))), onNote: (text, act) => setToast({ text, act }) }) : [
+  ownKeys.keys = settings.keys;                                              // for the menus and tips drawn below
+  // saved layouts (0.32.0)
+  const spaces = settings.workspaces ?? [], spaceNow = spaces.find(w => w.id === settings.workspace);
+  const savedLayouts: SavedLayouts = {
+    list: spaces, now: spaceNow?.id ?? null, changed: !!spaceNow && changedSince(settings, spaceNow), dockLeft, onDockLeft: left => setLayout({ dockSide: left ? 'left' : undefined }),
+    open: id => { const w = spaces.find(x => x.id === id); if (!w) return; const next = openWorkspace(settings, w); update(next); setDockW(next.layout.dockWidth); setChartH(next.layout.chartHeight); setToast({ text: `Layout “${w.name}” opened.`, act: { label: 'Undo', run: () => { update(settings); setDockW(settings.layout.dockWidth); setChartH(settings.layout.chartHeight); } } }); },
+    save: (name, id) => { const old = spaces.find(x => x.id === id || x.name === name), w = takeWorkspace(settings, name, old?.id); update({ ...settings, workspaces: old ? spaces.map(x => (x.id === old.id ? w : x)) : [...spaces, w], workspace: w.id }); setToast({ text: `Layout “${name}” saved.` }); },
+    remove: id => { const before = settings; update({ ...settings, workspaces: spaces.filter(x => x.id !== id), ...(settings.workspace === id ? { workspace: undefined } : {}) }); setToast({ text: 'Layout deleted.', act: { label: 'Undo', run: () => update(before) } }); }
+  };
+  /** The shortcuts that are not about the chart alone. */
+  const onAction = (id: string) => {
+    const ticket = (kind: 'CE' | 'PE') => { if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true }); setTicketReq({ kind, strike: view.getOptionChain(0).atm, side: 1, nonce: Date.now() }); };
+    if (id === 'reset') chartRef.current?.reset(); else if (id === 'live') chartRef.current?.goLive(); else if (id === 'goto') setShowGoTo(true); else if (id === 'help') setShowKeys(true); else if (id === 'chart') setShowChart(true);
+    else if (id === 'image') void saveImage(); else if (id === 'full') toggleFs(); else if (id === 'dock') { if (!narrow) setLayout({ dockOpen: !layout.dockOpen }); } else if (id === 'buyce') ticket('CE'); else if (id === 'buype') ticket('PE');
+    else if (id === 'ticket') { if (!layout.dockOpen) setLayout({ dockOpen: true }); setDockOpenTab(t => ({ tab: 'trade', n: (t?.n ?? 0) + 1 })); }
+    else if (id === 'play' && !rp.src && !multi && holding) togglePlay();
+  };
+  /** What can be done at a price of the chart (0.32.0): from the ⊕ at the axis, or in the right-click menu. */
+  const lineAt = (price: number, alert: boolean) => {
+    const now = new Date().toISOString(), id = newId(), g = view.patchMarket().now;
+    vds.add({ id, kind: 'hline', pts: [{ g, p: price }], style: { ...drawStyle, ...(alert ? { color: '#ffb020', width: 1, line: 'dashed' as const, dash: true } : {}) }, ...(alert ? { alert: true } : {}), folder: null, hidden: false, locked: false, tfs: null, tf0: settings.chart.tf, created: now, updated: now }); setSelDrawing([id]);
+  };
+  const orderAt = (price: number, side: 1 | -1, type: 'LMT' | 'SL') => { setTicketReq({ kind: 'FUT', strike: 0, side, type, price, nonce: Date.now() }); if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true }); if (narrow) setTimeout(() => document.querySelector('.ticket')?.scrollIntoView({ block: 'center' }), 60); };
+  const atPrice = (price: number): MenuItem[] => { const t = f2(price), above = price > view.tick().spot; return [
+    ...(rp.src ? [] : [{ label: `Alert at ${t}`, hint: keyText('alert'), onClick: () => lineAt(price, true) }]), { label: `Horizontal line at ${t}`, onClick: () => lineAt(price, false) },
+    { label: `Buy futures at ${t}, ${above ? 'stop' : 'limit'}…`, sep: true, onClick: () => orderAt(price, 1, above ? 'SL' : 'LMT') }, { label: `Sell futures at ${t}, ${above ? 'limit' : 'stop'}…`, onClick: () => orderAt(price, -1, above ? 'LMT' : 'SL') },
+    { label: `Long plan from ${t} (CE)`, onClick: () => chartActions.current?.planAt('long', price) }, { label: `Short plan from ${t} (PE)`, onClick: () => chartActions.current?.planAt('short', price) }
+  ]; };
+  const lookMenu: MenuItem[] = [{ id: '', name: 'MAARG standard', theme: 'graphite' as const, colors: null, look: undefined }, ...READY_TEMPLATES, ...(settings.chartTemplates ?? [])].map(t => ({ label: t.name, onClick: () => update({ ...settings, theme: t.theme, customColors: t.colors ? { ...t.colors } : null, chart: { ...settings.chart, look: t.look ? { ...t.look } : undefined } }) }));
+  const menuItems: MenuItem[] = menu ? menu.plus && menu.price != null ? [...atPrice(menu.price), { label: `Copy price ${f2(menu.price)}`, sep: true, onClick: () => { navigator.clipboard?.writeText(menu.price!.toFixed(2)); } }]
+    : menu.drawing && chartActions.current ? drawingMenu(vds, selDrawing.includes(menu.drawing) ? selDrawing : [menu.drawing], chartActions.current,
+    { tf: settings.chart.tf, alerts: !rp.src, onObjects: openObjects, onRemoved: ids => setSelDrawing(s => s.filter(x => !ids.includes(x))), onNote: (text, act) => setToast({ text, act }) }) : [
     ...(chartActions.current?.canPaste() ? [{ label: 'Paste', hint: 'Ctrl+V', onClick: () => chartActions.current?.paste() }] : []),
     ...(!rp.src && menu.g != null ? [{ label: 'Bar Replay from this candle', onClick: () => rp.startAt(menu.g as number) }] : []),
-    { label: 'Reset chart view', hint: 'Alt+R', onClick: () => chartRef.current?.reset() },
+    ...(menu.price != null ? [{ label: `At ${f2(menu.price)}`, sub: atPrice(menu.price) }] : []),
+    { label: 'Reset chart view', hint: keyText('reset'), onClick: () => chartRef.current?.reset() },
     { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },
     { label: rp.src ? 'Go to the latest candle' : 'Go to live', onClick: () => chartRef.current?.goLive() },
-    { label: 'Go to date…', hint: 'Alt+G', onClick: () => setShowGoTo(true) },
-    ...(vds.list().length ? [{ label: settings.chart.drawings === false ? 'Show all drawings' : 'Hide all drawings', hint: 'Ctrl+Alt+H', sep: true, onClick: () => update({ ...settings, chart: { ...settings.chart, drawings: settings.chart.drawings === false } }) }] : []),
+    { label: 'Go to date…', hint: keyText('goto'), onClick: () => setShowGoTo(true) },
+    ...(menu.g != null || chartActions.current?.locked() ? [{ label: 'Lock vertical cursor line by time', checked: !!chartActions.current?.locked(), onClick: () => chartActions.current?.lockCursor(chartActions.current.locked() ? null : menu.g) }] : []),
+    ...(vds.list().length ? [{ label: settings.chart.drawings === false ? 'Show all drawings' : 'Hide all drawings', hint: keyText('hide'), sep: true, onClick: () => update({ ...settings, chart: { ...settings.chart, drawings: settings.chart.drawings === false } }) }] : []),
+    ...(vds.list().length ? [{ label: 'Object tree…', onClick: openObjects }, { label: `Remove ${vds.list().length} drawing${vds.list().length === 1 ? '' : 's'}`, danger: true, onClick: () => chartActions.current?.removeAll() }] : []),
     { label: `Magnet: ${({ off: 'Off', weak: 'Weak', strong: 'Strong' })[magnetModeOf(settings.chart)]} (click for ${({ off: 'Weak', weak: 'Strong', strong: 'Off' })[magnetModeOf(settings.chart)]})`,
       onClick: () => { const m = ({ off: 'weak', weak: 'strong', strong: 'off' } as const)[magnetModeOf(settings.chart)]; update({ ...settings, chart: { ...settings.chart, magnetMode: m, magnet: m !== 'off' } }); } },
-    { label: 'Save chart as an image', hint: 'Alt+S', sep: true, onClick: () => { void saveImage(); } },
-    { label: fs ? 'Exit full screen' : 'Full screen chart', hint: 'Shift+F', onClick: toggleFs },
+    { label: 'Save chart as an image', hint: keyText('image'), sep: true, onClick: () => { void saveImage(); } },
+    { label: fs ? 'Exit full screen' : 'Full screen chart', hint: keyText('full'), onClick: toggleFs },
     ...(narrow ? [] : [{ label: layout.dockOpen ? 'Hide side panel' : 'Show side panel', onClick: () => setLayout({ dockOpen: !layout.dockOpen }) }]),
     { label: 'Reset layout', onClick: resetLayout },
-    { label: 'Keyboard and mouse…', hint: '?', sep: true, onClick: () => setShowKeys(true) },
-    { label: 'Chart settings…', onClick: openSettings }
+    { label: 'Keyboard and mouse…', hint: keyText('help'), sep: true, onClick: () => setShowKeys(true) },
+    { label: 'Chart template', sub: lookMenu },
+    { label: 'Chart settings…', hint: keyText('chart'), onClick: () => setShowChart(true) }
   ] : [];
 
   const mpLabel = multi ? multi.label() : null;            // Multiplayer: the gatekeeper's clock says open or closed
@@ -690,17 +727,17 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
         onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
-      <main className={'workspace' + (narrow ? ' narrow' : '')} hidden={ws !== 'trade'}
-        style={narrow ? undefined : { gridTemplateColumns: dockOpen ? `minmax(0, 1fr) 10px ${dockWidth}px` : 'minmax(0, 1fr)' }}>
+      <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
+        style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
         <ChartPanel feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
-          onChart={c => update({ ...settings, chart: { ...settings.chart, ...c } })}
+          onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}
           onPlay={togglePlay} onSpeed={setSpeed} onStep={step} onContext={setMenu} onHelp={() => setShowKeys(true)} onGoTo={() => setShowGoTo(true)} onSnapshot={() => { void saveImage(); }} chartRef={chartRef}
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
           ds={vds} dsVersion={vds.version} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
-          presets={presets} onPresets={savePresets} picked={picked}
+          presets={presets} onPresets={savePresets} picked={picked} onNote={(text, act) => setToast({ text, act })} onChartSettings={() => setShowChart(true)} saved={savedLayouts} keys={settings.keys} onAction={onAction} onActive={setActiveChart} onAlertAt={price => { if (rp.src) setToast({ text: 'Alerts are for the live market. Leave the replay first.' }); else lineAt(price, true); }}
           onTradePatch={(d, r) => {
             if (d.patch) vds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
             setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, niftyTarget: d.pts[1].p, niftyStop: d.pts[2].p, from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
@@ -711,7 +748,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {narrow
           ? <Splitter orientation="horizontal" value={chartH} min={300} max={Math.max(400, Math.round(window.innerHeight * 0.9))} dir={1} label="Chart height"
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
-          : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={-1} label="Side panel width"
+          : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={dockLeft ? 1 : -1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
         {dockOpen && <Dock key={rp.src ? rp.id : 'live'} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
@@ -735,13 +772,14 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       </footer>
       {menu && menuItems.length > 0 && <ContextMenu key={menu.x + ':' + menu.y} x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
       {toast && createPortal(<div className="toast" role="status"><span>{toast.text}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
-      {showKeys && <Shortcuts touch={navigator.maxTouchPoints > 0} onClose={() => setShowKeys(false)} />}
-      {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <GoToDate first={r.first} last={r.last} start={r.last} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} />; })()}
+      {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
+      {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
+      {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onHello={h => onHello?.(h)} onOpenArena={openArena} />}
       {showModes && <ModeDialog mode={mode} multi={multiStatus} onMode={(m, older) => onMode?.(m, older)} onComp={() => { setShowModes(false); setShowComp(true); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showComp && account && <CompDialog key={String(showComp)} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
-      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
+      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
   );

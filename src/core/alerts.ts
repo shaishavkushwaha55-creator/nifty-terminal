@@ -16,7 +16,7 @@
 //    missed at 3,600x, and a device that follows another one rings for the same moves.
 import { patchProgress, barsBetween, type PatchGeo, type PatchProgress } from './patch';
 
-export type AlertKind = 'entry' | 'back-entry' | 'gann' | 'half-sl' | 'near-tp' | 'tp' | 'sl' | 'time';
+export type AlertKind = 'entry' | 'back-entry' | 'gann' | 'half-sl' | 'near-tp' | 'tp' | 'sl' | 'time' | 'line';
 export const ALERT_KINDS: { kind: AlertKind; name: string; hint: string }[] = [
   { kind: 'entry', name: 'Entry reached', hint: 'Price touches the entry of a patch whose entry was not filled yet' },
   { kind: 'back-entry', name: 'Back at entry', hint: 'Price comes back to the entry after the entry was filled' },
@@ -25,10 +25,11 @@ export const ALERT_KINDS: { kind: AlertKind; name: string; hint: string }[] = [
   { kind: 'near-tp', name: 'Near TP', hint: 'A set % of the way from entry to TP (off by default)' },
   { kind: 'tp', name: 'TP hit', hint: 'Target reached (first touch, 1-minute bars)' },
   { kind: 'sl', name: 'SL hit', hint: 'Stop-loss reached (first touch, 1-minute bars)' },
-  { kind: 'time', name: 'Time up', hint: 'An IN patch reached its end without TP or SL' }
+  { kind: 'time', name: 'Time up', hint: 'An IN patch reached its end without TP or SL' },
+  { kind: 'line', name: 'Lines with a bell', hint: 'NIFTY touches a line or zone whose alert is on (right-click the price axis or the line)' }
 ];
 export type AlertTone = 'tp' | 'sl' | 'info' | 'warn';
-export const TONE_OF: Record<AlertKind, AlertTone> = { entry: 'info', 'back-entry': 'info', gann: 'info', 'half-sl': 'warn', 'near-tp': 'info', tp: 'tp', sl: 'sl', time: 'warn' };
+export const TONE_OF: Record<AlertKind, AlertTone> = { entry: 'info', 'back-entry': 'info', gann: 'info', 'half-sl': 'warn', 'near-tp': 'info', tp: 'tp', sl: 'sl', time: 'warn', line: 'warn' };
 
 export interface AlertPrefs {
   /** Alerts at all. */
@@ -44,7 +45,7 @@ export interface AlertPrefs {
 }
 export const DEFAULT_ALERTS: AlertPrefs = {
   on: true,
-  kinds: { entry: true, 'back-entry': true, gann: true, 'half-sl': true, 'near-tp': false, tp: true, sl: true, time: true },
+  kinds: { entry: true, 'back-entry': true, gann: true, 'half-sl': true, 'near-tp': false, tp: true, sl: true, time: true, line: true },
   nearTpPct: 80, sound: true, volume: 0.6, desktop: false, pause: 'off'
 };
 /** Saved prefs with any missing field filled in (older settings have none). */

@@ -85,6 +85,7 @@ Time to expiry counts trading minutes only (375 per day, 252 days a year). An op
 - Tell me your daily limits (max loss ₹ and max trades) if you want item 6.
 
 ## 6. Progress since this evaluation
+- 0.32.0: customizable indicators, chart settings and templates, timeframes, saved layouts, shortcuts, panel side, quick buy buttons and the missing TradingView tools (the requests of 21 Dec 2026 that had been postponed or left out). Opinion: indicators and 55 drawing tools do not make a setup better; use the few your system needs, and hide the rest from the favourites bar.
 - 0.30.0: competitions with a live market that the players move (roles, capital, limits, a closed circle of money; needs Darbaan 4), registration with one code, and a full test round as nine kinds of user (`docs/TEST_ROUND_0.30.0.md`, `docs/SCREEN_REVIEW.md`). Serious mistakes of earlier versions that it found: a target or stop kept the full number of lots after a part exit and then opened a position the other way; the balance left out the charges; in Multiplayer any changed setting put the SIM capital on the screen, and "Start new market" replaced the own SIM market. Lesson: earlier tests checked each feature in its own market; the mistakes were where two of them meet (part exit and bracket, settings and Multiplayer).
 - 0.15.1: 3.1 fixed (stops/targets see every trade, checked every step). Also found and fixed: option IV depended on how often prices were read.
 - 0.15.2: found and fixed: live sync reloaded everything in its first seconds and restarted the market device (Darbaan 2.1).

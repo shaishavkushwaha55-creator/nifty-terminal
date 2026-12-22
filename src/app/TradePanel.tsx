@@ -14,12 +14,14 @@ import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/
 import { openPnl } from '../core/calc/pnl';
 
 export interface TicketPreset {
-  kind: 'CE' | 'PE'; strike: number; nonce: number;
+  kind: 'CE' | 'PE' | 'FUT'; strike: number; nonce: number;
+  /** An order at a price of the chart (0.32.0): futures, waiting at that price. */
+  type?: OType; price?: number;
   /** From a patch ("Trade this patch", 0.13.0): expiry, side, lots and a NIFTY-level target and stop. */
   exp?: number; side?: 1 | -1; lots?: number; niftyTarget?: number; niftyStop?: number; from?: string; patchEnd?: number;
 }
 type Kind = 'CE' | 'PE' | 'FUT';
-type OType = 'MKT' | 'LMT' | 'SL';
+export type OType = 'MKT' | 'LMT' | 'SL';
 
 interface Props {
   src: SimSource; tickKey: number; canTrade: boolean; chargesInPnl: boolean;
@@ -69,9 +71,11 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   // a click on the option chain fills the ticket
   useEffect(() => {
     if (!preset) return;
+    setOtype('MKT'); setPrice(''); setBracket(false); setTgt(''); setStop('');          // another contract: the price, target and stop typed for the last one are not for it (0.32.0)
     setKind(preset.kind); setStrike(preset.strike); setExp(preset.exp ?? expiries[0]?.d ?? exp); setSide(preset.side ?? 1); setMsg(null);
     if (preset.lots) setLots(String(preset.lots));
     setPatchEnd(preset.patchEnd ?? null);
+    if (preset.type) { setOtype(preset.type); setPrice(preset.price != null ? String(preset.price) : ''); setBracket(false); setMsg({ ok: true, text: 'Filled from the chart: check the lots and place it.' }); }
     if (preset.niftyTarget != null || preset.niftyStop != null) {
       setOtype('MKT'); setBracket(true); setBmode('nifty');
       setTgt(preset.niftyTarget != null ? String(preset.niftyTarget) : ''); setStop(preset.niftyStop != null ? String(preset.niftyStop) : '');
