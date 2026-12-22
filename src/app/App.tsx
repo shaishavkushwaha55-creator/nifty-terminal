@@ -5,6 +5,7 @@ import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
 import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
 import { BrowserOutbox, type Outbox } from '../core/storage/Outbox';
+import { Seat } from '../core/seat';
 import { saveSign } from './saveSign';
 import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
 import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
@@ -78,6 +79,8 @@ interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: Sim
   multi?: MultiFeed | ArenaFeed | null }
 /** Which market this device shows: the private simulator or the shared Multiplayer market (remembered per device). */
 export type MarketMode = 'sim' | 'multi';
+/** How the other tab is called where another device would have its name. */
+const TAB = 'another tab of this browser';
 const MODE_KEY = 'maarg-mode';
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
@@ -150,6 +153,10 @@ async function boot(remote: RemoteStore | null, driveError: string | null, local
   return { store, settings: s.data, world: { ...w.data, steps: src.steps, actions: src.actions }, src, notice, drive: driveError, late };
 }
 
+/** This tab's seat at the SIM market of the signed-in person (0.33.1): it stays through a restart of the market, and is given back in Multiplayer and at signing out. */
+let seat: Seat | null = null;
+const seatOf = (id: string) => { const name = 'maarg-market:' + id.toLowerCase(); if (seat?.name !== name) { seat?.leave(); seat = new Seat(name); } return seat; };
+
 export default function App() {
   return claudeHost() ? <ClaudeApp /> : <SiteApp />;
 }
@@ -177,7 +184,7 @@ function SiteApp() {
     const gate = new Gateway(login.url, login.token), boxed = BrowserOutbox.open(login.id);
     const syncNow = () => (open.current?.store instanceof SyncStore ? open.current.store : null);
     const signOut = (m?: string) => {
-      syncNow()?.stop(); clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
+      syncNow()?.stop(); seat?.leave(); clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
       void boxed.then(async box => {                                    // after signing out this device holds nothing of the account
         if (!box) return; const left = (await box.all()).filter(x => x.path !== PATHS.live).length; await box.clear();
         if (left) setMsg(`${m ? m + ' ' : ''}${left === 1 ? 'One change that' : left + ' changes that'} had not reached Google Drive ${left === 1 ? 'was' : 'were'} removed from this device.`);
@@ -309,7 +316,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     setTimeout(() => setToast({ text: 'New: competitions with roles and capital in one live market, at any hour. Friends join with a code.', act: { label: 'Create one', run: () => setShowControl('multi') } }), 1_500);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const wasIn = useRef(!!hello?.me), openArena = () => { setShowComp(false); setShowControl(false); if (!arena) onMode?.('multi', false); };
-  useEffect(() => { const now = !!hello?.me; if (now && !wasIn.current && !arena) setToast({ text: `You are in ${hello!.name} as ${ROLES[hello!.me!.role].name}.`, act: { label: 'Open the market', run: openArena } }); if (!now && wasIn.current && hello?.out === 'removed') setToast({ text: 'The Master removed you from this competition. You can still watch it.' }); wasIn.current = now; }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const now = !!hello?.me; if (now && !wasIn.current && !arena) setToast({ text: `You are in ${hello!.name} as ${ROLES[hello!.me!.role].name}.`, act: { label: 'Go to the market', run: openArena } }); if (!now && wasIn.current && hello?.out === 'removed') setToast({ text: 'The Master removed you from this competition. You can still watch it.' }); wasIn.current = now; }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the Master opened the market while this player is somewhere else (0.33.1)
+  const wasSt = useRef(hello?.st);
+  useEffect(() => { const a = wasSt.current, b = hello?.st; wasSt.current = b; if (!arena && !multi && hello?.me && b === 'live' && (a === 'paused' || a === 'lobby')) setToast({ text: `${hello.name}: the market is open.`, act: { label: 'Go to the market', run: openArena } }); }, [hello?.st]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
@@ -383,14 +393,22 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     sync.onSignedOut = () => account?.signOut('This device was signed out. Please sign in again.');
   }, [sync, src, account]);
   useEffect(() => {
+    if (multi) seat?.leave();                                   // another tab of this browser may run it now
     if (!sync || multi) return;                                 // Multiplayer never takes the private market's lock
     (async () => {
+      const s = account ? seatOf(account.id) : null;
+      if (s && !(await s.ask())) { setOther({ deviceId: myId, label: TAB, at: new Date().toISOString() }); setHolding(false); s.watch(); return; }
       const lock = await sync.readLock(false);
       if (lock && lock.deviceId !== myId && Date.now() - Date.parse(lock.at) < LOCK_STALE_MS) { setOther(lock); setHolding(false); }
       else { await claimNow(); setHolding(true); }
     })().catch(e => setSyncState({ kind: 'error', message: errText(e) }));
   }, [sync]); // eslint-disable-line react-hooks/exhaustive-deps
-  const takeOver = async () => { try { await claimNow(); restart(); } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); } };
+  // two tabs of one browser (0.33.1): one runs the market, the other follows it like another device; when the first is closed, the other goes on by itself
+  useEffect(() => {
+    if (!account || !sync || multi) return; const s = seatOf(account.id);
+    s.onFree = restart; s.onLost = () => { const last = persistWorld(); src.pause(); setPlaying(false); setHolding(false); setOther({ deviceId: myId, label: TAB, at: new Date().toISOString() }); void last.then(() => sync.flush()); s.watch(); };
+  });
+  const takeOver = async () => { try { if (account) { const s = seatOf(account.id); if (!s.mine) { await s.take(); await new Promise(r => setTimeout(r, 400)); } } await claimNow(); restart(); } catch (e) { setSyncState({ kind: 'error', message: errText(e) }); } };
 
   // ----- live sync between devices (0.14.0) -----
   // The device that runs the market writes where it is (sim/live) every 2 s while playing; every device asks the
@@ -751,13 +769,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         </button> : undefined}
         mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && !mayOpen && !multiInfo) setShowComp(true); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen && !multiInfo) setShowComp(true); else setShowModes(true); }}
         comp={<ArenaPill hello={hello} inside={!!arena} onClick={() => { if (isOrganizer && (hello?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
-      {arena ? <ArenaStrip feed={arena} onOpen={() => setShowComp(true)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => setShowControl('multi') : undefined} />}
+      {arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => setShowComp(true)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => setShowControl('multi') : undefined} />}
       <AlertToasts live={!!rp.src} items={ws === 'journal' ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && !rp.src && (
         <div className="banner warn" role="status">
           <span>{liveStatus === 'on'
-            ? `Following the market on ${other.label} live${followSpeed === 0 ? ' (paused there)' : followSpeed ? ` (${speedLabel(followSpeed)})` : ''}. Drawings, patches and settings you change here go there too. To play, pause or trade here, take the market over.`
-            : `This market is running on another device (${other.label}, last saved ${clockTime(new Date(other.at))}). ${liveStatus === 'unsupported' ? 'Live following needs the gatekeeper update (Darbaan v2). ' : ''}The market here does not move until you take it over.`}</span>
+            ? `Following the market ${other.label === TAB ? 'in ' + TAB : 'on ' + other.label} live${followSpeed === 0 ? ' (paused there)' : followSpeed ? ` (${speedLabel(followSpeed)})` : ''}. Drawings, patches and settings you change here go there too. To play, pause or trade here, take the market over.`
+            : `This market is running ${other.label === TAB ? 'in ' + TAB : `on another device (${other.label}, last saved ${clockTime(new Date(other.at))})`}. ${liveStatus === 'unsupported' ? 'Live following needs the gatekeeper update (Darbaan v2). ' : ''}The market here does not move until you take it over.`}</span>
           <button className="btn primary" onClick={() => void takeOver()}>Use the market here</button>
         </div>
       )}

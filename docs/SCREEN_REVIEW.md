@@ -83,6 +83,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control: Competition | Improve ✓ | Start, pause, speed, end, requests, roles, capital. "Remove?" jaisa sawaal ab screen par hi rehta hai, chahe list kitni lambi ho. |
 | Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
 | Settings: Invite friends (0.33.0) | Naya ✓ | Code jab chaho, link mein code saath jata hai; sirf aapko dikhta hai. |
+| Open market / Close market (0.33.1) | Naya ✓ | Chart ke upar ek button, sabka market ek saath. "Pause" shabd se samajh nahi aata tha. |
 | Upar ka "Saved" nishan (0.33.0) | Improve ✓ | Hara: Drive mein. Peela: is device par, Drive baaki. Laal: kahin nahi. |
 | **Purana Multiplayer (asli ghadi wala, 0.21)** | **Remove?** | Naya competition uska sab kaam karta hai. Abhi wala (22 Dec) khatam hone ke baad hataana behtar, warna do tarah ke competition uljhan denge. |
 

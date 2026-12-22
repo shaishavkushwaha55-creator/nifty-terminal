@@ -55,7 +55,7 @@ export function ModeDialog({ mode, multi, onMode, onComp, onMaster, onClose }: P
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
-              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: 'Live now', paused: 'Paused', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
+              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: 'Live now', paused: 'Market closed', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
             <p>One simulated NIFTY for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
             {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
             {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}

@@ -23,7 +23,17 @@ interface DayView { k: number; date: string; prev: number; open: number; close: 
 export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
 
-export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q);
+/** The server speaks of a pause; on the screens it is the market that closes and opens (0.33.1). One place for the words. */
+export const WORDS: Record<string, string> = {
+  'The Master paused the competition.': 'The Master closed the market.', 'The competition goes on.': 'The market is open again.',
+  'Started.': 'The market is open for everybody. Day 1 begins at 09:15.', 'Paused.': 'The market is closed for everybody. Positions, orders and the clock wait.', 'Running again.': 'The market is open for everybody.',
+  'The Master paused the competition. Orders are possible again when it goes on.': 'The Master closed the market. Orders are possible again when it opens.', 'The competition has not started yet.': 'The market is not open yet.',
+  'It has already started.': 'The market is open already.', 'It is not running.': 'The market is closed already.', 'It is not paused.': 'The market is open already.',
+};
+const say = (t: string) => WORDS[t] ?? t;
+export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q).then(r => {
+  if (r.r?.msg) r.r.msg = say(r.r.msg); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
+});
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 /** One request that changes something. The connection may break on the way: it is sent again with the same mark, and the server
@@ -107,7 +117,7 @@ export class ArenaFeed {
 
   start(visibleMs = 2500, hiddenMs = 15_000) {
     if (!this.stopped) return; this.stopped = false; this.pacer = setInterval(() => this.pace(), 60);
-    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'live' ? visibleMs : st === 'ended' ? 30_000 : 4000); };
+    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
     document.addEventListener('visibilitychange', this.wake); this.timer = setTimeout(loop, 600);
   }
   /** Back on this screen: look at once. */
@@ -117,7 +127,7 @@ export class ArenaFeed {
   /** Milliseconds until the next market day opens (between two days). */
   toOpen() { return this.view.until == null ? null : Math.max(0, this.view.until - (Date.now() + this.skew)); }
   label(): { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } {
-    const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Waiting for the start' }; if (v.st === 'paused') return { state: 'closed', text: 'PAUSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
+    const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Not open yet' }; if (v.st === 'paused') return { state: 'closed', text: 'CLOSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
     if (v.until != null) { const s = Math.ceil((this.toOpen() ?? 0) / 1000); return { state: 'closed', text: `CLOSED · next day in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; }
     return { state: 'live', text: 'LIVE', extra: v.speed > 1 ? v.speed + 'x' : '' };
   }
@@ -125,7 +135,7 @@ export class ArenaFeed {
   get closedText(): string {
     if (this.status === 'error') return 'Reconnecting… Orders wait until the server answers.'; const v = this.view;
     if (!this.hello?.me) return this.hello?.out === 'removed' ? 'The Master removed you from this competition. You can still watch it.' : 'You manage this competition but do not play in it. Give yourself a role in Master Control to trade.';
-    return v.st === 'lobby' ? 'The competition has not started yet. The Master starts it.' : v.st === 'paused' ? 'The Master paused the competition. Orders are possible again when it goes on.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? 'The market is closed. The next market day opens in a moment.' : 'The market opens in a moment.';
+    return v.st === 'lobby' ? 'The market is not open yet. The Master opens it for everybody in the same moment.' : v.st === 'paused' ? 'The Master closed the market. Positions and orders stay as they are; it opens again for everybody in the same moment.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? 'The market is closed. The next market day opens in a moment.' : 'The market opens in a moment.';
   }
 }
 export type { Closed, Feed, Row, Tools };

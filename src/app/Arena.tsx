@@ -14,7 +14,7 @@ const DAY = 375, SPC = 20;
 export const stepTime = (step: number, today?: number) => { const s = Math.max(0, step - 1), k = Math.floor(s / (DAY * SPC)), m = 555 + Math.floor((s % (DAY * SPC)) / SPC), t = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; return today != null && k !== today ? `Day ${k + 1} ${t}` : t; };
 const ret = (v: number) => sgn(v) + '%', cls = (v: number) => (v > 0 ? 'up' : v < 0 ? 'dn' : 'muted');
 const day = dayYear, span = (a: number, b: number) => (day(a) === day(b) ? day(a) : `${day(a)} to ${day(b)}`);
-const stateWord = (h: Hello) => ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Paused', ended: 'Over' })[h.st];
+const stateWord = (h: Hello) => ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Market closed', ended: 'Over' })[h.st];
 
 /** The sign in the top bar: there is a competition. A click opens the window to join it (or its results). */
 export function ArenaPill({ hello, inside, onClick }: { hello: Hello | null; /** its market is on this screen: the line under the top bar says it all */ inside: boolean; onClick: () => void }) {
@@ -27,7 +27,22 @@ export function ArenaPill({ hello, inside, onClick }: { hello: Hello | null; /**
 }
 
 /** The line under the top bar while a competition is open. */
-export function ArenaStrip({ feed, onOpen, onResults }: { feed: ArenaFeed; onOpen: () => void; onResults: () => void }) {
+/** The Master's own switch (0.33.1): the market opens and closes for every player in the same moment, at any hour. Positions, orders and the
+ *  market's clock wait while it is closed. It stands over the chart; before, it was "Pause" and "Resume" inside Master Control. */
+function MarketSwitch({ feed }: { feed: ArenaFeed }) {
+  const v = feed.view, [sure, setSure] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(''), n = v.players;
+  useEffect(() => { setSure(false); setErr(''); }, [v.st]);
+  if (v.st === 'ended') return null;
+  const go = async (a: 'start' | 'pause' | 'resume') => { if (busy) return; setBusy(true); setErr(''); const r = await feed.send({ a }); setBusy(false); setSure(false); if (!r.ok) setErr(r.msg ?? 'That did not work.'); };
+  return (<span className="mk-switch" role="group" aria-label="Market for all players">
+    {err && <span className="err">{err}</span>}
+    {v.st !== 'live' ? <button type="button" className="btn small primary" disabled={busy} onClick={() => void go(v.st === 'lobby' ? 'start' : 'resume')} title={`Opens the market for ${n === 1 ? 'everybody' : `all ${n} players`} in the same moment`}>{busy ? 'Opening…' : 'Open market'}</button>
+      : !sure ? <button type="button" className="btn small danger" disabled={busy} onClick={() => setSure(true)} title="Closes the market for all players in the same moment. Nothing is lost: positions, orders and the clock wait until you open it.">{v.until != null ? 'Keep it closed' : 'Close market'}</button>
+      : <><span>Close it for {n === 1 ? 'everybody' : `all ${n} players`}?</span><button type="button" className="btn small danger" disabled={busy} onClick={() => void go('pause')}>{busy ? 'Closing…' : 'Yes, close'}</button><button type="button" className="btn small" disabled={busy} onClick={() => setSure(false)}>No</button></>}
+  </span>);
+}
+/** master: this is the owner's screen. */
+export function ArenaStrip({ feed, master, onOpen, onResults }: { feed: ArenaFeed; master?: boolean; onOpen: () => void; onResults: () => void }) {
   const v = feed.view, me = feed.rows.find(r => r.uid === feed.uid), g: Group = me?.group ?? 'retail', top = feed.rows.filter(r => r.group === g && r.n > 0).slice(0, 3), role = feed.hello?.me?.role;
   return (
     <div className="mp-strip" role="region" aria-label="Competition">
@@ -38,6 +53,7 @@ export function ArenaStrip({ feed, onOpen, onResults }: { feed: ArenaFeed; onOpe
       {v.st === 'ended' && <button type="button" className="btn small primary" onClick={onResults}>Results</button>}
       <span className="mp-players"><b className="mono">{v.players}</b> <span className="muted">player{v.players === 1 ? '' : 's'}</span></span>
       {feed.status === 'error' && <span className="err mp-err">Reconnecting…</span>}
+      {master && <MarketSwitch feed={feed} />}
     </div>);
 }
 
@@ -63,7 +79,7 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
             {inIt ? (
               <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{ROLES[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}
-                {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={onOpen}>Open the market</button>}</section>
+                {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={onOpen}>Go to the market</button>}</section>
             ) : (<>
               {master && <section className="comp-box"><h3>You are the Master</h3><p>Start, pause and end it, answer requests and give roles in Master Control.</p><div className="row-gap tight"><button className="btn primary" onClick={onMaster}>Open Master Control</button>{!inMarket && <button className="btn" onClick={onOpen}>Watch the market</button>}</div></section>}
               {h.codeOn && <form className="comp-box" onSubmit={e => { e.preventDefault(); if (code.trim()) void act({ a: 'join', code: code.trim() }); }}>

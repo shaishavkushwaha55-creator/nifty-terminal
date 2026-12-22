@@ -1,7 +1,8 @@
 // A competition on a player's screen (0.30.0): the screen shows exactly what the server has. Same candles, same option prices, same balance.
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadGatekeeper } from './gasMock';
-import { ArenaFeed } from '../src/core/arena/ArenaFeed';
+import { readFileSync } from 'node:fs';
+import { ArenaFeed, WORDS } from '../src/core/arena/ArenaFeed';
 import { ArenaHost } from '../src/core/arena/host';
 import { marginOf } from '../src/core/arena/margin';
 import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
@@ -48,4 +49,21 @@ describe('a player\'s screen and the server', () => {
     const fut = marginOf(null, S) * 65; expect(fut).toBeCloseTo(was - h.money(h.s.accts[f.uid], { inst: { type: 'FUT' }, q: 65, px: S }).free, 0);
     const opt = marginOf({ K, type: 'CE', prem: q.bid, value: x => h.P.value(inst, x) }, S) * 65; expect(Math.abs(opt - (was - h.money(h.s.accts[f.uid], { inst, q: -65, px: q.bid }).free))).toBeLessThan(5);
   });
+});
+
+describe('the Master opens and closes the market for everybody (0.33.1)', () => {
+  it('one press, every screen; the clock, prices, orders and positions wait', async () => {
+    const w = await world(1), M = (await ArenaFeed.open(w.gate(w.admin), 'devM', w.uid(w.admin)))!, A = (await ArenaFeed.open(w.gate(w.a), 'dev1', w.uid(w.a)))!, news: string[] = []; A.onNews = t => news.push(t);
+    for (let i = 0; i < 12; i++) { w.g.clock.t += 2500; await A.poll(); } expect(A.label().state).toBe('live'); const ord = await A.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(ord.ok).toBe(true);
+    const c = await M.send({ a: 'pause' }); expect(c).toMatchObject({ ok: true, msg: 'The market is closed for everybody. Positions, orders and the clock wait.' }); await A.poll(); expect(A.label()).toMatchObject({ state: 'closed', text: 'CLOSED by the Master' }); expect(A.open).toBe(false); expect(news).toContain('The Master closed the market.');
+    const G = A.view.G, px = A.src.tick().spot, bal = A.bal!.equity; w.g.clock.t += 9 * 3_600_000; await A.poll(); expect([A.view.G, A.src.tick().spot, A.bal!.equity]).toEqual([G, px, bal]);      // a night later
+    const no = await A.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(no).toMatchObject({ ok: false, msg: 'The Master closed the market. Orders are possible again when it opens.' });
+    expect((await M.send({ a: 'pause' })).msg).toBe('The market is closed already.'); expect((await M.send({ a: 'resume' })).msg).toBe('The market is open for everybody.'); await A.poll(); expect(A.label().state).toBe('live'); expect(news).toContain('The market is open again.');
+    w.g.clock.t += 3000; await A.poll(); expect(A.view.G - G).toBeGreaterThan(0); expect(A.view.G - G).toBeLessThan(4); expect(Object.keys((A.acct as any).state.pos)).toHaveLength(1);
+  });
+  it('the end: any number of days or never, also while it runs; not fewer than are already over', async () => {
+    const w = await world(1), M = (await ArenaFeed.open(w.gate(w.admin), 'devM', w.uid(w.admin)))!; expect(M.hello!.days).toBe(0);
+    for (const d of [1, 7, 250, 0]) { expect((await M.send({ a: 'conf', days: d })).ok).toBe(true); expect(M.hello!.days).toBe(d); } for (const d of [251, -1, 'x']) expect((await M.send({ a: 'conf', days: d })).ok).toBe(false); expect(M.hello!.days).toBe(0);
+  });
+  it('the words of the switch are for sentences the server really says', () => { const src = readFileSync('src/core/arena/host.ts', 'utf8'); for (const k of Object.keys(WORDS)) expect(src.includes(`'${k}'`), k).toBe(true); });
 });
