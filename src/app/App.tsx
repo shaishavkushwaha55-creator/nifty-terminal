@@ -59,7 +59,9 @@ import { Front } from './Front';
 import { changedSince, openWorkspace, takeWorkspace } from '../core/workspaces';
 import { READY_TEMPLATES } from '../chart/look';
 import { AlertBell, AlertToasts, sticky, type AlertItem } from './Alerts';
-import { notifyDesktop, playTone, strongest, unlockAudioOnFirstGesture } from './sound';
+import { soundPrefsOf } from '../core/sounds';
+import { notifyDesktop, setSounds, sound, unlockAudioOnFirstGesture } from './sound';
+import { useCupSounds, useMarginWarning, useScreenSounds, useTradeSounds } from './useSounds';
 import type { TicketPreset } from './TradePanel';
 
 const DEFAULT_LAYOUT = { dockWidth: 340, dockOpen: true, chartHeight: 520 };
@@ -545,9 +547,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => { const s = [src, rp.src]; for (const x of s) if (x) x.onNote = text => setToast({ text }); return () => { for (const x of s) if (x) x.onNote = null; }; }, [src, rp.src]);
   // Patch alerts (0.15.0): every device reads the same 1-minute bars, so a device that follows rings too.
   const alertPrefs = useMemo(() => alertPrefsOf(settings.alerts), [settings.alerts]);
+  // Sounds (0.38.0): his own orders and trades (also those of a practice replay), competitions, buttons
+  const soundPrefs = useMemo(() => soundPrefsOf(settings.sounds, settings.alerts), [settings.sounds, settings.alerts]);
+  useEffect(() => { setSounds(soundPrefs); }, [soundPrefs]);
+  useTradeSounds(src, `${tickKey}:${paperKey}`); useTradeSounds(rp.src, `${rp.key}:${paperKey}`); useCupSounds(hello, arena); useMarginWarning(arena, tickKey, text => setToast({ text })); useScreenSounds();
   // another market (or a rebuilt one) starts fresh; it watches from the minute it opened, not from when the drawings arrived
   const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now), [src]), lineEng = useMemo(() => new LineAlerts(), [src]); // eslint-disable-line react-hooks/exhaustive-deps
-  const alertNow = useRef<number | null>(null), alertSeq = useRef(0), lastSound = useRef(0);
+  const alertNow = useRef<number | null>(null), alertSeq = useRef(0);
   const [alertLog, setAlertLog] = useState<AlertItem[]>([]);
   const [toasts, setToasts] = useState<AlertItem[]>([]);
   const [unread, setUnread] = useState(0);
@@ -581,7 +587,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       while (all.length > 3) { const i = all.findIndex(a => !sticky(a) || ds.items[a.id]?.patch?.closed); all.splice(i >= 0 ? i : 0, 1); }
       return all;
     });
-    if (alertPrefs.sound && born - lastSound.current > 1500 && playTone(strongest(got.map(a => a.tone)), alertPrefs.volume)) lastSound.current = born;
+    if (alertPrefs.sound) sound('alert');
     if (alertPrefs.desktop) got.slice(-3).forEach(a => notifyDesktop(a.title, `${a.text} · ${a.when}`, a.key, () => { setWs('trade'); setSelDrawing([a.id]); }));
     const stop = alertPrefs.pause === 'all' || (alertPrefs.pause === 'tpsl' && got.some(a => a.kind === 'tp' || a.kind === 'sl'));
     if (stop && holdingRef.current && src.playing) {
@@ -768,7 +774,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   return (
     <div className="app">
       <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); setWs(w); }}
-        bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
+        bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} sounds={{ mute: soundPrefs.mute, toggle: () => update({ ...latest.current, sounds: { ...soundPrefs, mute: !soundPrefs.mute } }) }} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}

@@ -2,8 +2,8 @@
 import { SaveNote } from './inputs';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { ALERT_KINDS, type AlertEvent, type AlertPrefs, type AlertTone } from '../core/alerts';
-import { askDesktopPermission, desktopPermission, playTone } from './sound';
+import { ALERT_KINDS, type AlertEvent, type AlertPrefs } from '../core/alerts';
+import { askDesktopPermission, desktopPermission } from './sound';
 
 export interface AlertItem extends AlertEvent { when: string; seq: number; born: number }
 /** TP, SL and warnings stay until closed; the others go after 10 seconds. */
@@ -37,8 +37,8 @@ export function AlertToasts({ items, onDismiss, onPick, live, at }: { items: Ale
     </div>, document.fullscreenElement ?? document.body);
 }
 
-export function AlertBell({ log, unread, onOpen, onClear, onPick, on }: {
-  log: AlertItem[]; unread: number; onOpen: () => void; onClear: () => void; onPick: (a: AlertItem) => void; on: boolean;
+export function AlertBell({ log, unread, onOpen, onClear, onPick, on, sounds }: {
+  log: AlertItem[]; unread: number; onOpen: () => void; onClear: () => void; onPick: (a: AlertItem) => void; on: boolean; /** the mute for everything (0.38.0) */ sounds?: { mute: boolean; toggle: () => void };
 }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
@@ -59,6 +59,7 @@ export function AlertBell({ log, unread, onOpen, onClear, onPick, on }: {
       {open && (
         <div ref={box} className="alert-log" role="dialog" aria-label="Alert log" style={r ? { top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) } : undefined}>
           <div className="al-head"><b>Alerts</b><span className="muted small">{log.length ? `${log.length} this session` : ''}</span>
+            {sounds && <button className="sbt" aria-pressed={sounds.mute} title={sounds.mute ? 'All sounds are off' : 'Turns every sound of the terminal off'} onClick={sounds.toggle}>{sounds.mute ? 'Unmute' : 'Mute sounds'}</button>}
             <button className="sbt" disabled={!log.length} onClick={onClear}>Clear</button></div>
           {!log.length
             ? <p className="muted small al-empty">Nothing yet. Every patch rings at its entry, Gann 0.5, halfway to SL, TP, SL and when its time is up. Choose which in Settings → Alerts; the bell on a patch turns its alerts off.</p>
@@ -72,13 +73,11 @@ export function AlertBell({ log, unread, onOpen, onClear, onPick, on }: {
 }
 
 /** Settings → Alerts. */
-export function AlertsTab({ prefs, onChange }: { prefs: AlertPrefs; onChange: (p: AlertPrefs) => void }) {
+export function AlertsTab({ prefs, onChange, onSounds }: { prefs: AlertPrefs; onChange: (p: AlertPrefs) => void; /** opens Settings → Sounds (0.38.0) */ onSounds?: () => void }) {
   const [perm, setPerm] = useState(desktopPermission());
   const [pct, setPct] = useState(String(prefs.nearTpPct));
   const pctN = Number(pct), pctOk = Number.isFinite(pctN) && pctN >= 10 && pctN <= 99;
   const set = (p: Partial<AlertPrefs>) => onChange({ ...prefs, ...p });
-  const [tested, setTested] = useState<string | null>(null);
-  const test = (t: AlertTone) => setTested(playTone(t, prefs.volume) ? null : 'The browser blocked the sound. Click anywhere on the page once, then try again.');
   return (<>
     <h3>Patch alerts</h3>
     <label className="check"><input type="checkbox" checked={prefs.on} onChange={e => set({ on: e.target.checked })} /> Alerts on</label>
@@ -98,14 +97,8 @@ export function AlertsTab({ prefs, onChange }: { prefs: AlertPrefs; onChange: (p
       <SaveNote changed={pctN !== prefs.nearTpPct} ok={pctOk} saved={false} />
     </form>
     <h3>Sound</h3>
-    <label className="check"><input type="checkbox" checked={prefs.sound} onChange={e => set({ sound: e.target.checked })} /> Play a sound (TP rises, SL falls twice, others ping)</label>
-    <label className="field">Volume<input type="range" min={0} max={100} step={5} value={Math.round(prefs.volume * 100)} disabled={!prefs.sound} onChange={e => set({ volume: Number(e.target.value) / 100 })} aria-label="Alert volume" /></label>
-    <div className="row-btns">
-      <button className="btn" disabled={!prefs.sound} onClick={() => test('tp')}>Test TP sound</button>
-      <button className="btn" disabled={!prefs.sound} onClick={() => test('sl')}>Test SL sound</button>
-      <button className="btn" disabled={!prefs.sound} onClick={() => test('info')}>Test level sound</button>
-    </div>
-    {tested && <p className="small warn-t" role="alert">{tested}</p>}
+    <label className="check"><input type="checkbox" checked={prefs.sound} onChange={e => set({ sound: e.target.checked })} /> An alert is heard</label>
+    {onSounds && <button className="btn" onClick={onSounds}>Volume and sounds…</button>}
     <h3>Desktop notifications</h3>
     <p className="muted small">{perm === 'unsupported' ? 'This browser has no desktop notifications (most phones). The sound and the pop-up still work while the terminal is open.'
       : perm === 'denied' ? 'Blocked in this browser. Allow notifications for this site in the browser’s site settings, then come back here.'

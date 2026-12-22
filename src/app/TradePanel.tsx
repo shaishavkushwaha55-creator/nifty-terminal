@@ -15,6 +15,7 @@ import { OrderHistory, WorkingOrder } from './Exits';
 import { PositionsCard } from './Positions';
 import type { Trades } from './tradeLines';
 import type { DrawingSet } from '../chart/drawings';
+import { sound } from './sound';
 
 export interface TicketPreset {
   kind: 'CE' | 'PE' | 'FUT'; strike: number; nonce: number;
@@ -69,6 +70,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   const [tgt, setTgt] = useState('');
   const [stop, setStop] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string; /** the card with the button that was pressed (0.30.1); without it the order ticket */ at?: 'pos' | 'ord' } | null>(null);
+  useEffect(() => { if (msg && !msg.ok) sound('rejected'); }, [msg]);      // also what the ticket refuses by itself (0.38.0)
   const [patchEnd, setPatchEnd] = useState<number | null>(null);       // the patch's end, when the ticket came from a patch
 
   // an expiry that has passed drops out of the list: fall back to the nearest one
@@ -184,6 +186,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
         <div className="head"><h2>{replay ? 'Replay order' : 'Paper order'}</h2><span className={'pill sim' + (replay ? ' rp' : src.multi ? ' multi' : '')}>{replay ? 'REPLAY' : src.multi ? 'MULTI' : 'SIM'}</span></div>
         {replay && <p className="note tight">This replay's own practice account. Your live paper account is not touched. Orders fill at the last candle shown; targets and stops are played minute by minute.</p>}
         {!canTrade && <p className="note warn-note">{lockedText ?? 'This market is running on another device. Take it over to trade here.'}</p>}
+        {arena?.acct?.wind != null && <p className="note warn-note">The Master took your role back. Here you can only close your open positions; then your Retail account starts with {inr(arena.acct.wind)}.</p>}
         <fieldset disabled={!canTrade}>
           <div className="seg full" role="group" aria-label="Instrument">
             {(['CE', 'PE', 'FUT'] as Kind[]).map(k => <button key={k} className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>{k}</button>)}

@@ -339,7 +339,7 @@ export class DrawingSet {
   putRemote(d: Drawing) { this.items[d.id] = d; this.version++; }
   dropRemote(id: string) { if (this.items[id]) { delete this.items[id]; this.version++; } }
   foldersRemote(list: Folder[]) { this.folders = {}; for (const f of list) this.folders[f.id] = f; this.version++; }
-  list(): Drawing[] { return Object.values(this.items).sort((a, b) => a.created.localeCompare(b.created)); }
+  list(): Drawing[] { return Object.values(this.items).sort((a, b) => (a.created ?? '').localeCompare(b.created ?? '')); }
   private ord: { v: number; l: Drawing[] } | null = null;
   /** From the back to the front: the order they are drawn in (0.29.0). */
   order(): Drawing[] { if (this.ord?.v !== this.version) this.ord = { v: this.version, l: this.list().sort((a, b) => (a.z ?? 0) - (b.z ?? 0)) }; return this.ord.l; }

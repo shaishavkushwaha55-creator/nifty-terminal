@@ -8,13 +8,15 @@ import { DRIVE } from '../core/storage/driveConfig';
 import { AccountTab } from './AccountTab';
 import { Invites } from './Invites';
 import { AlertsTab } from './Alerts';
+import { SoundsTab } from './SoundsTab';
+import { soundPrefsOf } from '../core/sounds';
 import { alertPrefsOf } from '../core/alerts';
 import { limitsOf } from '../core/calc/guard';
 import type { Account } from './App';
 import { SaveNote, useDialog } from './inputs';
 import type { SaveSign } from './saveSign';
 
-type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'invite' | 'diagnostics';
+type Tab = 'general' | 'chart' | 'alerts' | 'sounds' | 'simulation' | 'data' | 'account' | 'invite' | 'diagnostics';
 
 interface Props {
   /** The part to begin with (the sign "Saved to Drive" opens Data & Backup). */
@@ -70,7 +72,7 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
   const checks = tab === 'diagnostics' ? selfCheck() : [];
 
   const owner = account && account.profile.role === 'admin' && account.profile.version >= 3 ? account : null;      // codes for new accounts: the owner only (0.33.0)
-  const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['alerts', 'Alerts'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
+  const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['alerts', 'Alerts'], ['sounds', 'Sounds'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
     ...(account ? [['account', 'Account'] as [Tab, string]] : []), ...(owner ? [['invite', 'Invite friends'] as [Tab, string]] : []), ['diagnostics', 'Diagnostics']];
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -139,7 +141,8 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
               <p className="note">The theme colours the whole terminal. Candle colours, borders, scales, grid, crosshair and templates are in the chart settings, where you see the change on the chart at once.</p>
               {onLook && <button className="btn primary" onClick={onLook}>Chart settings…</button>}
             </>)}
-            {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} />}
+            {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} onSounds={() => setTab('sounds')} />}
+            {tab === 'sounds' && <SoundsTab prefs={soundPrefsOf(settings.sounds, settings.alerts)} onChange={s => onChange({ ...settings, sounds: s })} />}
             {tab === 'simulation' && (<>
               <h3>SIM market hours</h3>
               <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>

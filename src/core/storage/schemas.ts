@@ -8,6 +8,7 @@ import type { IndKind, Indicator } from '../../chart/indicators';
 import type { ChartLook, ChartTemplate, ChartType } from '../../chart/look';
 import type { Drawing, Folder, MagnetMode, Preset, ToolDefault, ToolKind } from '../../chart/drawings';
 import type { AlertPrefs } from '../alerts';
+import type { SoundPrefs } from '../sounds';
 import type { Workspace } from '../workspaces';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
@@ -57,6 +58,8 @@ export interface SettingsV2 {
   chartTemplates?: ChartTemplate[];
   /** Patch alerts (0.15.0); missing fields take the defaults (alertPrefsOf). */
   alerts?: Partial<AlertPrefs>;
+  /** Sounds (0.38.0): sets, volumes, mute; missing fields take the defaults (soundPrefsOf). */
+  sounds?: SoundPrefs;
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
   layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
   /** Saved layouts, and the one that was opened or saved last (0.32.0). */

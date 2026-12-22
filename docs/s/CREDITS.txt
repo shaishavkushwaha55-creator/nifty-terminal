@@ -1,0 +1,9 @@
+Sounds of MAARG
+
+ocean.pack   Ocean Sound Theme, KDE. https://invent.kde.org/plasma/ocean-sound-theme   CC BY-SA 4.0
+yaru.pack    Yaru, Ubuntu. https://github.com/ubuntu/yaru   CC BY-SA 4.0
+snd01.pack, snd02.pack   SND, Dentsu: "sine" by Yasuhiro Tsuchiya, "piano" by Ayako Taniguchi. https://snd.dev   free to use, the rights stay with the authors
+kenney.pack  Interface Sounds, Kenney. https://kenney.nl/assets/interface-sounds   CC0 1.0
+
+Changes: shortened (events to 0.95 s, buttons to 0.14 s), silence at the start removed, matched in loudness, saved as MP3 and put together in one file for each set
+(scripts/sounds.mjs takes them apart again). The changed files of Ocean and Yaru are under the same licence, CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/

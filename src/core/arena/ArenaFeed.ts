@@ -46,6 +46,8 @@ export async function sendArena(gate: Gateway, m: Record<string, unknown>, more:
   for (let go = 0; ; go++) { try { return await askArena(gate, q); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer')) throw e; await wait(go ? 4000 : 1200); } }
 }
 
+/** Requests about the player's own trading: a refusal is heard (0.38.0). */
+const MINE = new Set(['order', 'exit', 'exitAll', 'exits', 'move', 'cancel', 'cancelAll', 'adv', 'ord', 'reverse', 'trail', 'tool']);
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ArenaFeed {
   readonly kind = 'arena' as const;
@@ -83,7 +85,7 @@ export class ArenaFeed {
 
   // ---------------------------------------------------------------- requests
   async send(m: Record<string, unknown>): Promise<Reply> {
-    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); return r.r ?? { ok: false, msg: 'No answer.' }; }
+    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); if (r.r && !r.r.ok && MINE.has(String(m.a))) this.src.onRefused?.(); return r.r ?? { ok: false, msg: 'No answer.' }; }
     catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); } return { ok: false, msg: (e as Error).message }; }
   }
   private async order(m: Record<string, unknown>): Promise<OrderResult> { const r = await this.send(m); return { ok: r.ok, message: r.msg ?? null }; }

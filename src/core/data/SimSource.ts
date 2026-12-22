@@ -325,7 +325,11 @@ export class SimSource implements DataSource {
   }
   static inst(i: OrderRequest['instrument']) { return i.type === 'FUT' ? { type: 'FUT' as const } : { type: i.type, K: i.strike, exp: i.expiry }; }
 
-  placeOrder(o: OrderRequest): OrderResult {
+  /** An order, an exit or a change of the player was refused: the screen shows why, and it is heard (0.38.0). */
+  onRefused: (() => void) | null = null;
+  private told<T extends OrderResult>(r: T): T { if (!r.ok) this.onRefused?.(); return r; }
+  placeOrder(o: OrderRequest): OrderResult { return this.told(this.place1(o)); }
+  private place1(o: OrderRequest): OrderResult {
     if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) to place orders.' };
     if (this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
     const inst = SimSource.inst(o.instrument);
@@ -354,13 +358,13 @@ export class SimSource implements DataSource {
   async setExits(key: string, e: ExitChange): Promise<OrderResult> {
     if (this.multi) return this.remote?.exits ? this.remote.exits(key, e) : { ok: false, message: 'The server of this Multiplayer market cannot change a target or stop yet.' };
     if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) first.' };
-    const bad = this.mk.setExits(key, e); this.paperChanged(); this.emit(); return { ok: bad === null, message: bad };
+    const bad = this.mk.setExits(key, e); this.paperChanged(); this.emit(); return this.told({ ok: bad === null, message: bad });
   }
   /** Moves an order that waits: its price, and the target and stop it brings along. */
   async moveOrder(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> {
     if (this.multi) return this.remote?.move ? this.remote.move(id, e) : { ok: false, message: 'The server of this Multiplayer market cannot move an order yet. Cancel it and place a new one.' };
     if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) first.' };
-    const bad = this.mk.moveOrder(id, e); this.paperChanged(); this.emit(); return { ok: bad === null, message: bad };
+    const bad = this.mk.moveOrder(id, e); this.paperChanged(); this.emit(); return this.told({ ok: bad === null, message: bad });
   }
   quote(i: OrderRequest['instrument']) { return this.mk.quote(SimSource.inst(i) as never); }
   /** Strikes around the money for one expiry (day index from expiryList). */

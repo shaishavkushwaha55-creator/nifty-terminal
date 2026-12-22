@@ -86,6 +86,8 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Advanced panel: Desk (0.37.0) | Naya ✓ | Sirf role wale players ko. Ladder, order form (pehle se andaza: average, asar, margin), sab orders ek list mein. "Wide" button se do column. |
 | Purana Desk: Program aur Iceberg card (0.30) | Remove ✓ | Naya panel dono karta hai, aur ek se zyada order ek saath. |
 | Chart par ladder ke orders (0.37.0) | Naya ✓ | 10 bade label ki jagah patli lines; pointer le jaane par poora label. |
+| Settings → Sounds (0.38.0) | Naya ✓ | Asli recordings, 3 set. Trade, alert aur button ka alag volume, ek mute (bell ke peeche bhi). Sirf aapke apne trades sunai dete hain. |
+| Settings → Alerts: volume aur 3 test buttons (0.38.0) | Remove ✓ | Sounds tab mein chale gaye; yahan ek button wahan le jaata hai. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |
 | Exit: poora, hissa, sab (0.36.0) | Naya ✓ | Ek click = poora exit. Teer se hissa. "Exit all" ek sawaal ke baad. |
