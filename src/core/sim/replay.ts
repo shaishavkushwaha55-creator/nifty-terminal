@@ -3,21 +3,18 @@
 // practice account, so the live market, the live paper account and a competition are never touched.
 // It needs only 1-minute candles and a list of trading days: SIM and MULTI today, REAL once Kite delivers them.
 // Prices use the same option model and account code as everywhere else (pricing.ts, paper.ts).
+// Since 0.34.0 it can stand inside a minute, tick by tick (ticks.ts): the minute in progress and the candle around it on every timeframe
+// are as unfinished as a live market's, and a finished one is the market's own candle again.
 import type { Bar, Instrument, Market, Quote } from './market';
+import { TICKS, minuteWay, type MinuteWay } from './ticks';
+export { TICKS, minutePath } from './ticks';
 import { expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
 import { cancelOrder, check, closePos, mtm, newAccount, place, setState, stateOf, tidy, type PaperMarket } from './paper';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type ReplayTf = number | 'D' | 'W' | 'M';
-/** What a saved replay needs to go on: its minute, the last minute its account changed, and the account. */
-export interface ReplayState { g: number; lockG: number | null; paper: unknown }
-
-/** The way price is taken to have moved inside a 1-minute candle, whose inside is not recorded: open, then the nearer
- *  extreme, then the other one, then the close (the usual rule of chart back-testers). Decides whether a target or a
- *  stop came first when one minute touched both. */
-export function minutePath(b: { o: number; h: number; l: number; c: number }): number[] {
-  return b.h - b.o < b.o - b.l ? [b.o, b.h, b.l, b.c] : [b.o, b.l, b.h, b.c];
-}
+/** What a saved replay needs to go on: its minute (and how many of its ticks were shown, when it is not finished), the last minute its account changed, and the account. */
+export interface ReplayState { g: number; k?: number; lockG: number | null; paper: unknown }
 
 export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const { M, days, DAY, HD, hhmm, dlabel } = mk;
@@ -26,7 +23,9 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   /** The first minute a replay can stand on: the end of the first day that has 1-minute candles. */
   const FIRST = DAY - 1;
   let i = Math.max(FIRST, last());               // the last minute shown
-  let px: number | null = null;                  // the price inside minute i while its orders are played
+  let k = TICKS, way: MinuteWay | null = null;   // how much of it: all its ticks, or the first k of its way
+  let part: Bar | null = null, seen = 0;         // minute i as far as it is shown (its first `seen` ticks); null when it is finished
+  let px: number | null = null;                  // the price inside minute i
   let lockI = -1;                                // the account changed at this minute: the replay never goes back before it
   const clamp = (j: number) => Math.max(FIRST, Math.min(last(), j));
 
@@ -35,13 +34,14 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
 
   // ---------- candles ----------
   /** One candle from the minutes a..b (the same fields and sums as the market's own candles). */
+  const bar = (j: number): any => (j === i && part ? part : M[j]);
   function candle(a: number, b: number, g: number): Bar {
-    const c0 = M[a];
+    const c0 = bar(a);
     const r: any = { g, d: c0.d, m: c0.m, o: c0.o, h: c0.h, l: c0.l, c: c0.c, v: c0.v, buyV: c0.buyV || 0, sellV: c0.sellV || 0, stopV: c0.stopV || 0,
       fp: c0.fp ? Object.fromEntries(Object.keys(c0.fp).map(k => [k, c0.fp[k].slice()])) : null,
       agg: c0.agg ? { ...c0.agg } : null, pas: c0.pas ? { ...c0.pas } : null, ev: c0.ev ? c0.ev.slice() : [], i0: a, i1: a, hist: !!c0.hist };
     for (let j = a + 1; j <= b; j++) {
-      const c = M[j];
+      const c = bar(j);
       r.h = Math.max(r.h, c.h); r.l = Math.min(r.l, c.l); r.c = c.c; r.v += c.v; r.i1 = j;
       if (c.fp) {
         r.buyV += c.buyV; r.sellV += c.sellV; r.stopV += c.stopV; if (!r.fp) r.fp = {};
@@ -64,21 +64,35 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     }
     return out;
   }
-  /** The market's own finished candles up to the replay's moment (shared, so this costs a copy of references), and the
-   *  candle the replay stands in built from its minutes so far. */
-  function cut(all: Bar[]): Bar[] {
-    let lo = 0, hi = all.length - 1, k = -1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1, b = all[mid]; if (b.i0 == null || b.i0 <= i) { k = mid; lo = mid + 1; } else hi = mid - 1; }
-    const b = all[k];
-    return b.i1 === i ? all.slice(0, k + 1) : [...all.slice(0, k), candle(b.i0 as number, i, b.g)];
+  // One list of candles per timeframe, kept while time goes on: only its last candle is made again with every tick.
+  const lists = new Map<string, Bar[]>();
+  /** The list for `key` with the first n candles of `all` (the market's own, shared) and then `now`, the candle in progress (null: none). */
+  function listOf(key: string, all: Bar[], n: number, now: Bar | null): Bar[] {
+    let l = lists.get(key);
+    if (!l || l.length > n + 1 || (l.length > 1 && l[0] !== all[0])) { l = all.slice(0, n); lists.set(key, l); }
+    else { const from = Math.max(0, l.length - 1); l.length = from; for (let j = from; j < n; j++) l.push(all[j]); }
+    if (now) l.push(now); return l;
   }
-  const cache = new Map<string, { i: number; bars: Bar[] }>();
+  /** The market's own finished candles up to the replay's moment, and the candle the replay stands in built from what is shown of it. */
+  function cut(tf: string, all: Bar[]): Bar[] {
+    let lo = 0, hi = all.length - 1, at = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1, b = all[mid]; if (b.i0 == null || b.i0 <= i) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+    const b = all[at];
+    return b.i1 === i && !part ? listOf(tf, all, at + 1, null) : listOf(tf, all, at, candle(b.i0 as number, i, b.g));
+  }
+  const cache = new Map<string, { i: number; k: number; n: number; bars: Bar[] }>();
   function bars(tf: number | string): { bars: Bar[]; n: number } {
-    if (tf === 1) return { bars: M, n: i + 1 };
-    const c = cache.get(String(tf)); if (c && c.i === i) return { bars: c.bars, n: c.bars.length };
-    const b = tf === 'W' ? groupBy(bars('D').bars, x => weekKey(x.d)) : tf === 'M' ? groupBy(bars('D').bars, x => monthKey(x.d)) : cut(mk.bars(tf).bars);
-    cache.set(String(tf), { i, bars: b });
+    if (tf === 1) return part ? { bars: listOf('1', M as Bar[], i, part), n: i + 1 } : { bars: M, n: i + 1 };
+    const c = cache.get(String(tf)); if (c && c.i === i && c.k === k) return { bars: c.bars, n: c.n };
+    const b = tf === 'W' ? groupBy(bars('D').bars, x => weekKey(x.d)) : tf === 'M' ? groupBy(bars('D').bars, x => monthKey(x.d)) : cut(String(tf), mk.bars(tf).bars);
+    cache.set(String(tf), { i, k, n: b.length, bars: b });
     return { bars: b, n: b.length };
+  }
+  /** The session's average price by volume up to minute j; inside the minute in progress with what is shown of it. */
+  function vwapAt(j: number): number {
+    if (j !== i || !part) return mk.vwapAt(j);
+    const tp = (part.h + part.l + part.c) / 3; let v = 0; for (let q = j - 1; q >= 0 && M[q].d === M[j].d; q--) v += M[q].v;
+    return v + part.v ? ((v ? mk.vwapAt(j - 1) * v : 0) + tp * part.v) / (v + part.v) : part.c;
   }
   function prevClose(): number {
     const d = now().d - 1;
@@ -135,32 +149,64 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const busy = () => holds() || A.orders.length > 0;
 
   // ---------- time ----------
-  /** Plays the inside of minute i for the open orders: along minutePath, stopping exactly on every NIFTY-level exit and at
-   *  least every 2 points, so an exit fills at its level and not at the minute's close. */
-  function playMinute() {
-    const pts = minutePath(M[i]);
-    const at = (p: number) => { px = p; check(A, view, p, p); };
-    at(pts[0]);
-    for (let s = 1; s < pts.length && A.orders.length; s++) {
-      const a = pts[s - 1], b = pts[s], n = Math.ceil(Math.abs(b - a) / 2), dir = Math.sign(b - a);
-      const levels = (A.orders as any[]).filter(x => x.type === 'ULX' && (x.lvl - a) * dir > 0 && (b - x.lvl) * dir > 0).map(x => x.lvl as number);
-      const way = [...levels, ...Array.from({ length: n }, (_, k) => a + (b - a) * (k + 1) / n)].sort((x, y) => (x - y) * dir);
-      for (const p of way) { if (!A.orders.length) break; at(p); }
-    }
-    px = null;
+  const share = (o: Record<string, number> | null | undefined, f: number) => (o ? Object.fromEntries(Object.entries(o).map(([q, x]) => [q, x * f])) : null);
+  /** Minute i as it looks after k of its ticks: the price, the high and low so far and the volume so far. */
+  function show() {
+    const w = way!, c = M[i], P = w.p, f = w.v[k - 1], was = part && part.g === c.g ? part : null; let h = was ? was.h : P[0], l = was ? was.l : P[0];
+    for (let q = was ? seen : 0; q < k; q++) { if (P[q] > h) h = P[q]; if (P[q] < l) l = P[q]; } seen = k;
+    const fp: any = c.fp ? {} : null; if (fp) for (const q in c.fp) if (+q >= l && +q <= h) fp[q] = [Math.round(c.fp[q][0] * f), Math.round(c.fp[q][1] * f)];
+    part = { g: c.g, d: c.d, m: c.m, o: c.o, h, l, c: P[k - 1], v: Math.floor(c.v * f), buyV: Math.floor((c.buyV || 0) * f), sellV: Math.floor((c.sellV || 0) * f), stopV: Math.floor((c.stopV || 0) * f),
+      fp, agg: share(c.agg, f) as Bar['agg'], pas: share(c.pas, f) as Bar['pas'], ev: [], hist: !!c.hist };
+    px = P[k - 1];
   }
+  /** Minute i is over: it is the market's own candle from now on. */
+  function finish() { k = TICKS; way = null; part = null; px = null; }
+  let halt = false;                              // stop at once when the market closes a position by itself
+  const autoExits = () => (A.closed as any[]).filter(t => t.exitWhy !== 'Manual exit').length;
+  /** Plays minute i up to tick `to` for the open orders: along its way, exactly on every NIFTY-level exit it crosses, at both extremes and at
+   *  every fourth tick. Which moments are looked at depends on the way alone, never on how fast it is played. False: stopped by an exit. */
+  function play(to: number): boolean {
+    const w = way ?? (way = minuteWay(M[i])), P = w.p, was = halt ? autoExits() : 0;
+    const at = (p: number) => { px = p; const v = A.ver; check(A, view, p, p); if (A.ver === v) return true; lockI = i; return !halt || autoExits() === was; };
+    while (k < to) {
+      if (!A.orders.length) { k = to; break; }
+      const p = P[k];
+      if (k > 0) {
+        const q = P[k - 1], dir = Math.sign(p - q), hit = (A.orders as any[]).filter(x => x.type === 'ULX' && (x.lvl - q) * dir > 0 && (p - x.lvl) * dir > 0).map(x => x.lvl as number).sort((x, y) => (x - y) * dir);
+        for (const lvl of hit) if (!at(lvl)) { k++; return false; }
+      }
+      const look = k === 0 || k === w.a || k === w.b || (k + 1) % 4 === 0 || (A.orders as any[]).some(x => x.type === 'ULX' && x.lvl === p); k++;
+      if (look && A.orders.length && !at(p)) return false;
+    }
+    return true;
+  }
+  /** The end of minute i: its close, and expiry at the end of a day. */
+  function close_() { finish(); const v = A.ver; if (A.orders.length || (M[i].m === DAY - 1 && holds())) check(A, view, M[i].c, M[i].c); if (A.ver !== v) lockI = i; }
   /** Shows the minutes up to index j (never past the market's last finished minute), playing every order and expiry on the way. */
   function forward(j: number): number {
-    j = clamp(j);
+    j = clamp(j); halt = false;
+    if (part && j >= i) { play(TICKS); close_(); }
     while (i < j) {
       if (!A.orders.length && !holds()) { i = j; break; }
-      i++;
-      const v = A.ver;
-      if (A.orders.length) playMinute();
-      if (A.orders.length || (M[i].m === DAY - 1 && holds())) check(A, view, M[i].c, M[i].c);     // the close, and expiry at the end of a day
-      if (A.ver !== v) lockI = i;
+      i++; k = 0; way = null; if (A.orders.length) play(TICKS);
+      close_();
     }
-    return i;
+    finish(); return i;
+  }
+  /** Goes on by n ticks (0.34.0), minute after minute, like a live market. stop: ends at once where the market closes a position by itself.
+   *  Gives how many ticks were played: fewer than n at such an exit, and at the last finished minute of the market. */
+  function ticks(n: number, stop = false): number {
+    const L = last(); let left = Math.floor(n); halt = stop;
+    while (left > 0) {
+      if (!part) {
+        if (i >= L) break;
+        if (left >= TICKS && !A.orders.length && !holds()) { const m = Math.min(Math.floor(left / TICKS), L - i); i += m; left -= m * TICKS; finish(); continue; }      // nobody waits for a price: whole minutes at once
+        i++; k = 0; way = null;
+      }
+      const from = k, to = Math.min(TICKS, k + left), ok = play(to); left -= k - from; way ??= minuteWay(M[i]);
+      if (k >= TICKS) { const was = autoExits(); close_(); if (!ok || (stop && autoExits() !== was)) break; } else { show(); if (!ok) break; }
+    }
+    halt = false; return Math.floor(n) - left;
   }
   const sameCandle = (tf: ReplayTf, a: number, b: number) => {
     const x = M[a], y = M[b];
@@ -174,7 +220,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   /** Where one candle back ends; null when the replay cannot go there (the first day, or a trade or order in between). */
   function backTarget(tf: ReplayTf): number | null { const j = candleStart(tf, i) - 1; return j < FIRST || j < lockI ? null : j; }
   /** Puts the replay on minute j without playing anything (only with no position and no order). */
-  function seek(j: number) { if (busy()) throw new Error('replay: a position or an order is open'); i = clamp(j); px = null; }
+  function seek(j: number) { if (busy()) throw new Error('replay: a position or an order is open'); i = clamp(j); finish(); }
 
   const off = () => { throw new Error('Not in a replay.'); };
   return {
@@ -182,7 +228,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     S: { get cursor() { return M[i].g as number; }, gen: 0 },
     isLive: () => true, frontierG: () => M[i].g as number, curIdx: () => i,
     sync: off, liveSteps: off, fwdMinute: off, backMinute: off as () => boolean, setCursor: off, goLive: off,
-    bars, spot, now, prevClose, expiries, T, minsLeft, iv, ivAtm, quote, chain, A,
+    bars, spot, now, vwapAt, prevClose, expiries, T, minsLeft, iv, ivAtm, quote, chain, A,
     place: (x: any): string | null => lock(() => place(A, view, x)),
     check: () => lock(() => check(A, view, spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),
@@ -190,11 +236,13 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     mtm: () => mtm(A, view), busy,
     paperState: () => stateOf(A), setPaperState: (st: any) => setState(A, st),
     // ----- only a replay has these -----
-    FIRST, last, forward, seek, candleEnd, candleStart, backTarget, dayStamp,
+    FIRST, last, forward, ticks, seek, candleEnd, candleStart, backTarget, dayStamp,
+    /** How many ticks of the last minute are shown (TICKS: it is finished). */
+    shown: () => k,
     /** The minute the account last changed (−1: never). */
     lockIndex: () => lockI,
-    state: (): ReplayState => ({ g: M[i].g, lockG: lockI < 0 ? null : M[lockI].g, paper: stateOf(A) }),
-    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); px = null; lockI = s.lockG == null ? -1 : mk.idxOfG(s.lockG); if (s.paper) { setState(A, s.paper); tidy(A); } }
+    state: (): ReplayState => ({ g: M[i].g, ...(part ? { k } : {}), lockG: lockI < 0 ? null : M[lockI].g, paper: stateOf(A) }),
+    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); finish(); if (s.k && s.k > 0 && s.k < TICKS && M[i].g === s.g) { k = Math.floor(s.k); way = minuteWay(M[i]); show(); } lockI = s.lockG == null ? -1 : mk.idxOfG(s.lockG); if (s.paper) { setState(A, s.paper); tidy(A); } }
   };
 }
 export type ReplayMarket = ReturnType<typeof makeReplay>;

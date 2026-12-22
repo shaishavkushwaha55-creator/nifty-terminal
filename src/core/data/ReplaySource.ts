@@ -1,15 +1,18 @@
 // Bar Replay as a data source (0.27.0): the same interface as the live simulator, standing at a moment in the past.
 // The chart, option chain, patches, order ticket and positions work on it unchanged; its practice account is its own.
 import type { ChartFeed } from '../../chart/Chart';
-import { makeReplay, type ReplayMarket, type ReplayState, type ReplayTf } from '../sim/replay';
+import { TICKS, makeReplay, type ReplayMarket, type ReplayState, type ReplayTf } from '../sim/replay';
 import type { Market } from '../sim/market';
 import type { Tick } from './DataSource';
 import { SimSource, type ClosedTrade, type SessionInfo } from './SimSource';
 
 /** What one step shows: a whole candle of the chart, or one minute of it. */
 export type ReplayUnit = 'candle' | 'minute';
-/** Steps per second while playing. */
+/** Candles (or minutes) per second while playing. Since 0.34.0 a candle forms tick by tick during its time, at every speed; a short candle
+ *  (the last hour of a day) takes as long as a full one. */
 export const REPLAY_RATES = [0.1, 0.2, 0.5, 1, 2, 3, 5, 10];
+/** How long the button "next" takes to form its candle, and how often the numbers around the chart follow while it moves. */
+const STEP_MS = 320, SAY_MS = 100;
 
 export class ReplaySource extends SimSource {
   readonly rm: ReplayMarket;
@@ -27,36 +30,56 @@ export class ReplaySource extends SimSource {
     this.rm = this.mk as unknown as ReplayMarket;
   }
 
-  // ----- the clock: a finished minute reads as the next minute's :00 -----
-  get atClose() { return this.rm.now().m === this.rm.DAY - 1; }
-  private get hm() { return this.rm.hhmm(this.rm.now().m + 1); }
+  // ----- the clock: a finished minute reads as the next minute's :00, one in progress as its own seconds -----
+  /** Seconds of the last minute that are shown; 60 when it is finished. */
+  private get secs() { return Math.floor(this.rm.shown() * 60 / TICKS); }
+  get atClose() { return this.rm.now().m === this.rm.DAY - 1 && this.secs === 60; }
+  private get hm() { return this.rm.hhmm(this.rm.now().m + (this.secs === 60 ? 1 : 0)); }
+  private get hms() { return this.hm + ':' + String(this.secs % 60).padStart(2, '0'); }
   tick(): Tick {
     const n = this.rm.now();
-    return { spot: this.rm.spot(), time: this.rm.hhmm(n.m), date: this.rm.dayStamp(), live: true, clock: this.hm + ':00', market: this.atClose ? 'closed' : 'open' };
+    return { spot: this.rm.spot(), time: this.rm.hhmm(n.m), date: this.rm.dayStamp(), live: true, clock: this.hms, market: this.atClose ? 'closed' : 'open' };
   }
-  sessionSeconds() { return null; }
+  /** For the time left in the candle in progress; none at the end of a day. */
+  sessionSeconds() { return this.atClose ? null : this.rm.now().m * 60 + this.secs; }
   session(): SessionInfo { return { market: 'open', nextOpen: null, reopensInMs: null }; }
-  fineClock() { return this.hm + ':00'; }
+  fineClock() { return this.hms; }
   dayStamp() { return this.rm.dayStamp(); }
   /** "Thu 14 Mar '24 · 10:35". */
-  label() { const n = this.rm.now(); return `${this.rm.WD[n.date.getDay()]} ${this.rm.dayStamp()} · ${this.hm}`; }
+  label() { const n = this.rm.now(); return `${this.rm.WD[n.date.getDay()]} ${this.rm.dayStamp()} · ${this.playing || this.secs % 60 ? this.hms : this.hm}`; }
   chartFeed(): ChartFeed { return { ...super.chartFeed(), label: this.parent.multi ? 'NIFTY MULTI' : 'NIFTY SIM', isLive: () => false, stops: () => null }; }
 
   // ----- moving -----
-  get atEnd() { return this.rm.curIdx() >= this.rm.last(); }
+  /** The chart follows every movement; everything else on the screen is told by emit(), ten times a second while it plays. */
+  private frames = new Set<() => void>();
+  onFrame(f: () => void) { this.frames.add(f); return () => { this.frames.delete(f); }; }
+  protected emit() { super.emit(); for (const f of this.frames) f(); }
+
+  get atEnd() { return this.rm.curIdx() >= this.rm.last() && this.secs === 60; }
   private moved(before: number) {
     this.paperChanged();
     const own = (this.closedTrades()).slice(0, Math.max(0, this.closedTrades().length - before)).filter(t => t.exitWhy !== 'Manual exit');
-    if (own.length) { this.pause(); this.onExit(own); }
-    if (this.atEnd) { this.pause(); this.onEnd(); }
+    if (own.length || this.atEnd) { this.going = null; this.stopTimer(); }                            // it stays exactly where it happened
+    if (own.length) this.onExit(own);
+    if (this.atEnd) this.onEnd();
     this.emit();
+    return own.length > 0;
   }
-  /** The next candle of the chart, or the next minute. */
+  /** The minute that ends the next step: the end of the candle in progress, or of the next one when that is finished. */
+  private stepEnd(unit: ReplayUnit) { const j = this.rm.curIdx() + (this.secs === 60 ? 1 : 0); return unit === 'minute' ? j : this.rm.candleEnd(this.tf(), j); }
+  /** The next candle of the chart (or the rest of the one in progress), or the next minute, at once. */
   step(unit: ReplayUnit = this.unit) {
     if (this.atEnd) { this.pause(); this.onEnd(); return; }
-    const n = this.closedTrades().length, j = this.rm.curIdx() + 1;
-    this.rm.forward(unit === 'minute' ? j : this.rm.candleEnd(this.tf(), j));
+    const n = this.closedTrades().length;
+    this.rm.forward(this.stepEnd(unit));
     this.moved(n);
+  }
+  /** The same, formed on the screen in a third of a second: a candle never just appears. Pressed again meanwhile: this one is finished at once. */
+  stepSmooth(unit: ReplayUnit = this.unit) {
+    if (this.going) { const t = this.going; this.going = null; this.stopTimer(); const n = this.closedTrades().length; this.rm.forward(t.to); if (this.moved(n)) return; }
+    if (this.atEnd) { this.pause(); this.onEnd(); return; }
+    const to = this.stepEnd(unit), left = (to - this.rm.curIdx()) * TICKS + TICKS - this.rm.shown();
+    this.going = { to, perMs: left / STEP_MS }; this.start();
   }
   /** One candle (or minute) back; not before the last trade or order of this replay. */
   private backTo(unit: ReplayUnit) { return this.rm.backTarget(unit === 'minute' ? 1 : this.tf()); }
@@ -66,16 +89,50 @@ export class ReplaySource extends SimSource {
   goForward(j: number) { const n = this.closedTrades().length; this.pause(); this.rm.forward(j); this.moved(n); }
   seek(j: number) { this.pause(); this.rm.seek(j); this.emit(); }
 
-  // ----- playing -----
+  // ----- playing: every candle (or minute) takes the same time, also the short last hour of a day; each picture shows where the market is by then -----
+  /** A step that is forming: up to minute `to`, so many ticks in a millisecond. */
+  private going: { to: number; perMs: number } | null = null;
+  /** The candle that is forming while playing: its first and last minute and all its ticks. */
+  private leg: { tf: ReplayTf; a: number; end: number; ticks: number } | null = null;
+  private owed = 0; private at = 0; private said = 0;
+  private forming(): { end: number; ticks: number } {
+    const j = this.rm.curIdx() + (this.secs === 60 ? 1 : 0); if (this.unit === 'minute') return { end: j, ticks: TICKS };
+    const tf = this.tf(), l = this.leg; if (l && l.tf === tf && j >= l.a && j <= l.end) return l;
+    const a = this.rm.candleStart(tf, j), end = this.rm.candleEnd(tf, j); this.leg = { tf, a, end, ticks: (end - a + 1) * TICKS }; return this.leg;
+  }
+  private now() { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
+  private start() {
+    this.stopTimer(); this.owed = 0; this.leg = null; this.at = this.now();
+    this.timer = setInterval(() => { const t = this.now(), dt = t - this.at; this.at = t; this.run(Math.min(dt, 1000)); }, 16);      // a computer that slept does not play the night at once
+  }
+  private stopTimer() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+  /** dt real milliseconds of playing (the timer; tests call it directly). */
+  run(dt: number) {
+    if (!this.timer) return;
+    const g = this.going, n = this.closedTrades().length, ver = this.mk.A.ver; let any = false, stop = false, over = false; this.owed += dt;
+    while (!this.atEnd) {
+      const f = g ? null : this.forming(), per = g ? g.perMs : this.rate * f!.ticks / 1000, left = ((g ? g.to : f!.end) - this.rm.curIdx()) * TICKS + TICKS - this.rm.shown();
+      const want = Math.min(left, Math.floor(this.owed * per + 1e-6)); if (want < 1) break;
+      this.owed = Math.max(0, this.owed - want / per); const done = this.rm.ticks(want, true); any = true;
+      if (done < want || this.mk.A.ver !== ver) { stop = true; break; }
+      if (g && want === left) { over = true; break; }
+      if (want < left) break;
+    }
+    if (over || stop || this.atEnd) { if (over) { this.going = null; this.stopTimer(); } this.moved(n); this.said = this.now(); return; }
+    if (!any) return; for (const f of this.frames) f();
+    const t = this.now(); if (t - this.said >= SAY_MS) { this.said = t; super.emit(); }
+  }
   play(rate = this.rate) {
     this.pause(); this.rate = rate;
     if (this.atEnd) { this.onEnd(); return; }
-    this.timer = setInterval(() => this.step(), 1000 / rate);
-    this.emit();
+    this.start(); this.emit();
   }
-  pause() { if (this.timer) clearInterval(this.timer); this.timer = null; }
-  setSpeed(rate: number) { this.rate = rate; if (this.playing) this.play(rate); }
+  /** Stops where it is, also in the middle of a candle; a step that is forming is finished first. */
+  pause() { const g = this.going; this.going = null; this.stopTimer(); if (g) { const n = this.closedTrades().length; this.rm.forward(g.to); if (this.closedTrades().length !== n) this.paperChanged(); } }
+  setSpeed(rate: number) { this.rate = rate; }
   get currentSpeed() { return this.rate; }
+  /** Playing, not only forming one step. */
+  get playing() { return this.timer !== null && !this.going; }
   /** The live market's own controls do nothing here. */
   pump() { /* a replay moves by candles */ }
   openNextSession() { /* the next candle opens the next day */ }

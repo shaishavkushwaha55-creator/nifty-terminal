@@ -118,6 +118,8 @@ export interface ReplayDoc {
   id: string; created: string; updated: string;
   /** Minutes in the market's numbering: where it started, where it is, and the last one its account changed. */
   startG: number; g: number; lockG: number | null;
+  /** The last minute is not finished: so many of its ticks were shown (0.34.0). */
+  k?: number;
   capital: number; paper: unknown; drawings: Drawing[]; folders: Folder[];
   /** For the list: closed trades, and "Thu 14 Mar '24 · 10:35". */
   trades: number; label: string;

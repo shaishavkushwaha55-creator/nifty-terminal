@@ -383,6 +383,7 @@ export function ChartPanel(p: Props) {
   const topPad = narrow && favBar && p.replay.state !== 'pick' ? 38 : 0;
   useEffect(() => { charts.current[0]?.set({ topPad }); }, [topPad, p.feed, p.ds]);
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => p.replay.src?.onFrame(() => { for (const c of charts.current) c?.requestDraw(); }), [p.replay.src]);      // a playing replay moves the chart with every picture; the rest of the screen follows ten times a second (0.34.0)
 
   /** 1D, 5D, 1M…: its timeframe, then its candles fill the width. */
   const showRange = (id: string) => { const r = RANGES.find(x => x.id === id)!, i = act; p.onChart(i === 1 ? { tf2: r.tf } : { tf: r.tf }); requestAnimationFrame(() => requestAnimationFrame(() => { const c = charts.current[i]; if (!c) return; if (c.st.tf !== r.tf) c.set({ tf: r.tf }); c.showRange(id); })); };

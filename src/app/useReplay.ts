@@ -73,7 +73,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
 
   // ----- saving -----
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0);
-  const docOf = (s: Session): ReplayDoc => { const st = s.src.save(); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
+  const docOf = (s: Session): ReplayDoc => { const st = s.src.save(); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, ...(st.k ? { k: st.k } : {}), lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
     drawings: s.ds.list(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
   const write = useCallback(async (s: Session | null = curRef.current) => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
@@ -115,7 +115,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
       if (!doc && old.length) { setAll(allRef.current.filter(d => !old.includes(d))); for (const d of old) await store.remove(replayPrefix(wk) + d.id).catch(() => undefined); }
     })();
     const rs = new ReplaySource(src, doc ? doc.capital : capital), ds = new DrawingSet();
-    if (doc) { ds.load(doc.drawings, doc.folders); rs.load({ g: doc.g, lockG: doc.lockG, paper: doc.paper }); } else rs.rm.seek(j);
+    if (doc) { ds.load(doc.drawings, doc.folders); rs.load({ g: doc.g, k: doc.k, lockG: doc.lockG, paper: doc.paper }); } else rs.rm.seek(j);
     const s: Session = { id, created: doc ? doc.created : new Date().toISOString(), startG: doc ? doc.startG : rs.rm.S.cursor, src: rs, ds };
     rs.tf = () => tf.current as ReplayTf;
     rs.onExit = (t: ClosedTrade[]) => {
@@ -159,7 +159,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     if (s?.id === id) {                                          // the same replay went on elsewhere: this screen takes it over, unless it is moving itself
       if (!d || s.src.playing || timer.current) return true;
       quiet.current = true;
-      try { s.src.load({ g: d.g, lockG: d.lockG, paper: d.paper }); s.ds.load(d.drawings, d.folders); bump(); } finally { quiet.current = false; }
+      try { s.src.load({ g: d.g, k: d.k, lockG: d.lockG, paper: d.paper }); s.ds.load(d.drawings, d.folders); bump(); } finally { quiet.current = false; }
       setNote({ good: true, text: 'Moved on from another device.' });
     }
     if (d) putDoc({ ...REPLAY.defaults(), ...d }); else setAll(allRef.current.filter(x => x.id !== id));
@@ -185,15 +185,17 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
       go(candle(mk.idxOfG(g)));
     },
     goTo: (date, time) => {
-      const [h, mi] = time.split(':').map(Number), m = Math.max(0, Math.min(mk.DAY - 1, (h || 0) * 60 + (mi || 0) - 555));
+      const [h, mi] = time.split(':').map(Number), m = Math.max(0, Math.min(mk.DAY, (h || 0) * 60 + (mi || 0) - 555));
       let d = mk.INTRA0; const end = mk.M[L].d as number; while (d < end && dk(mk.days[d]) < date) d++;     // a holiday or a weekend: the next trading day
-      go(candle(mk.idxOfG(d * mk.DAY + m)));
+      // the clock stands at exactly the time that was asked for (0.34.0): 11:15 shows everything up to 11:15 on every timeframe, and a longer candle is unfinished
+      const j = Math.max(probe.FIRST, Math.min(L, mk.idxOfG(d * mk.DAY) + m - 1)); go(j);
+      if (m === 0 && j < L && mk.M[j].d === d - 1) setNote({ good: true, text: `${mk.WD[mk.days[d].getDay()]} ${mk.dlabel(d)} opens at 09:15 with the next candle.` });
     },
     random: () => { const d0 = mk.INTRA0 + 20, d1 = Math.max(d0, (mk.M[L].d as number) - 1), d = d0 + Math.floor(Math.random() * (d1 - d0 + 1)); go(candle(mk.idxOfG(d * mk.DAY + Math.floor(Math.random() * 330)))); },
     firstDay: () => go(probe.FIRST),
     pickAgain: () => { setNote(null); setPicking(true); },
     resume: () => { if (saved) open(0, saved); },
-    step: () => { setNote(null); cur?.src.pause(); cur?.src.step(); },
+    step: () => { setNote(null); if (cur?.src.playing) cur.src.pause(); cur?.src.stepSmooth(); },
     back: () => { setNote(null); if (cur && !cur.src.canBack()) { setNote({ good: false, text: cur.src.rm.busy() ? 'Close the position (or cancel the order) before going back.' : 'A replay does not go back past your last trade. Choose an earlier start for a new one.' }); return; } cur?.src.back(); },
     playPause: () => { if (!cur) return; setNote(null); if (cur.src.playing) { cur.src.pause(); bump(); soon(400); } else cur.src.play(); },
     setRate: n => { cur?.src.setSpeed(n); bump(); },

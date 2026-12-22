@@ -466,8 +466,9 @@ export class Chart {
   private countdown(): string | null {
     const sec = this.cb.sessionSeconds?.(); if (sec == null) return null;
     const tf = this.st.tf, n = tf === 'D' ? 375 : typeof tf === 'number' ? tf : 0; if (!n) return null;
-    const m = Math.floor(sec / 60), start = Math.floor(m / n) * n, end = Math.min(start + n, 375);
-    const left = Math.max(0, end * 60 - sec), h = Math.floor(left / 3600), mm = Math.floor(left % 3600 / 60), ss = left % 60;
+    const lb = this.B[this.NB - 1], m = lb && typeof tf === 'number' ? lb.m : 0, end = Math.min(Math.floor(m / n) * n + n, 375);      // of the last candle on the chart
+    const left = end * 60 - sec; if (left <= 0) return null;                                    // it is finished (a replay that stands between two candles)
+    const h = Math.floor(left / 3600), mm = Math.floor(left % 3600 / 60), ss = left % 60;
     const two = (x: number) => String(Math.floor(x)).padStart(2, '0');
     return h ? `${h}:${two(mm)}:${two(ss)}` : `${two(mm)}:${two(ss)}`;
   }
