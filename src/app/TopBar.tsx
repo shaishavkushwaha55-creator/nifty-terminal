@@ -1,7 +1,8 @@
 import { f2, inr, pct } from './format';
+import type { SaveSign } from './saveSign';
 
 interface Props {
-  spot: number; change: number; /** null: this person has no account in this market (the Master who only manages) */ paperBalance: number | null; saveText: string; saveOk: boolean;
+  spot: number; change: number; /** null: this person has no account in this market (the Master who only manages) */ paperBalance: number | null; save: SaveSign; /** opens Settings › Data & Backup */ onSave: () => void;
   onSettings: () => void;
   /** The alerts bell (0.15.0). */
   bell?: React.ReactNode;
@@ -21,7 +22,7 @@ interface Props {
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay }: Props) {
+export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay }: Props) {
   const multi = mode === 'multi';
   return (
     <header className="topbar">
@@ -46,9 +47,9 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
             title={multi ? 'You are here. Click: all markets and competitions' : multiOn ? 'The shared Multiplayer market: the same simulated NIFTY for every player' : 'No Multiplayer market is open for you yet. Click for details.'}>MULTI</button>
         </div>
         {paperBalance != null && <span className="chip paper" title={replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono">{inr(paperBalance)}</b></span>}
-        <span className={'chip small save ' + (saveOk ? '' : 'warn')} title={saveText}>
-          <span className={'dot ' + (saveOk ? 'ok' : 'bad')} aria-hidden="true" /><span className="save-text">{saveText}</span>
-        </span>
+        <button type="button" className={'chip small save ' + (save.tone === 'ok' ? '' : save.tone === 'wait' ? 'waits' : 'warn')} title={save.tip} aria-label={save.text + '. Where your data is saved'} onClick={onSave}>
+          <span className={'dot ' + save.tone} aria-hidden="true" /><span className="save-text">{save.text}</span>
+        </button>
         {bell}
         {control}
         <button className="icon-btn" onClick={onSettings} aria-label="Settings" title="Settings">

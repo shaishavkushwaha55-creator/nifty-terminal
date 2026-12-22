@@ -188,6 +188,9 @@ export class SimSource implements DataSource {
     if (target > this.steps) this.mk.liveSteps(target - this.steps);
     this.mk.expiries(); this.mk.check();
   }
+  /** At opening (0.33.0): the market went on for a moment after its last full save. The same steps give the same market, and the account's
+   *  orders are checked at every one of them. */
+  catchUp(target: number) { if (target > this.steps) this.replay(target, []); }
   /** A following device (0.14.0): catch up with the device that runs the market. Same seed + same actions + same steps
    *  = the same market. 'rebuild' when this copy cannot get there by going forward (it is ahead, or an action was added
    *  at a step it has already passed): open the market again from Drive. */

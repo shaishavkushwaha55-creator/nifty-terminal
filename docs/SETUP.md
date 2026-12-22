@@ -38,6 +38,7 @@ On every other device: open the website and sign in with the same user ID and pa
 
 
 ## Darbaan 4 (app 0.30.0): competitions with a live market, registration with one code
+Done on 22 Dec 2026 at 15:31 (Google's version 5 of the project, deployment "MAARG website (gatekeeper 4)"; build 71bb9ffa5d95d79b, with many removals in one request for app 0.33.0). The way back is Google's version 4 of 22 Dec 2026, 2:46 AM (gatekeeper 3). After the click on Deploy, Google's computers still answered with the older version now and then for about a minute.
 1. Open the Apps Script project "NIFTY Terminal Gatekeeper" in the Google account that owns it (in the address bar: `/u/1/`).
 2. In Code.gs select everything (Ctrl+A) and paste the whole new server/Code.gs (about 332,000 characters; also on the website at docs/Code.gs.txt). Save (Ctrl+S) and wait until "Unsaved changes" is gone.
 3. Deploy → Manage deployments → the deployment whose URL starts with `AKfycbzJ2-3swmQ` → pencil → Version: New version → Deploy. The Web app link stays the same.

@@ -1,6 +1,6 @@
 // The reviews of closed trades (0.28.0): shared by the Journal and by the quick marks next to a closed trade, so both always show
-// the same. One row per trade in Google Drive (the same rows as before), saved 0.7 s after the last change, at once when the page is
-// hidden or closed. A review written on another device arrives while this one is open.
+// the same. One row per trade in Google Drive (the same rows as before). While you type, this device saves every 0.4 s and Google Drive
+// right after (0.33.0); at once when the page is hidden or closed. A review written on another device arrives while this one is open.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Store } from '../core/storage/Store';
 import { SyncStore } from '../core/storage/SyncStore';
@@ -24,10 +24,11 @@ export function useJournal(store: Store, prefix: string): Journal {
   const now = useRef<Entries>({}), ready = useRef(false);        // the newest, also between two redraws
   const pending = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const put = useCallback((e: Entries) => { now.current = e; setEntries(e); }, []);
-  const flushOne = useCallback((id: number) => {
+  const flushOne = useCallback(async (id: number) => {
     const t = pending.current[id], e = now.current[id]; if (t == null || !e) return;
     clearTimeout(t); delete pending.current[id];
-    void saveDoc(store, JOURNAL_ENTRY, prefix + id, e).then(() => setMsg('Review saved')).catch(() => setMsg('Could not save the review'));
+    // "Review saved" only when you stop typing: between two letters it would only flicker
+    await saveDoc(store, JOURNAL_ENTRY, prefix + id, e).then(() => { setTimeout(() => { if (!Object.keys(pending.current).length) setMsg('Review saved'); }, 300); }).catch(() => setMsg('Could not save the review'));
   }, [store, prefix]);
   useEffect(() => {
     let live = true; ready.current = false; setLoaded(false); put({});
@@ -36,16 +37,16 @@ export function useJournal(store: Store, prefix: string): Journal {
       for (const p of await store.list(prefix)) { const d = (await loadDoc(store, JOURNAL_ENTRY, p)).data; if (d.tradeId) out[d.tradeId] = d; }
       if (live) put(out);
     })().catch(() => undefined).finally(() => { if (live) { ready.current = true; setLoaded(true); } });
-    const flushAll = () => { for (const id of Object.keys(pending.current)) flushOne(+id); };
-    const hide = () => { if (document.visibilityState === 'hidden') { flushAll(); if (store instanceof SyncStore) void store.flush(); } };
+    const flushAll = () => Promise.all(Object.keys(pending.current).map(id => flushOne(+id)));
+    if (store instanceof SyncStore) store.before.add(flushAll);
+    const hide = () => { if (document.visibilityState === 'hidden') { void flushAll(); if (store instanceof SyncStore) void store.flush(); } };
     document.addEventListener('visibilitychange', hide); window.addEventListener('pagehide', flushAll);
-    return () => { live = false; flushAll(); document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', flushAll); };
+    return () => { live = false; void flushAll(); if (store instanceof SyncStore) store.before.delete(flushAll); document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', flushAll); };
   }, [store, prefix, flushOne, put]);
   const edit = useCallback((id: number, patch: Partial<JournalEntryV1>) => {
     if (!ready.current) { setMsg('Your reviews are still loading. Try again in a moment.'); return; }     // never over a review that was not read yet
     put({ ...now.current, [id]: { ...(now.current[id] ?? JOURNAL_ENTRY.defaults()), ...patch, tradeId: id } });
-    if (pending.current[id]) clearTimeout(pending.current[id]);
-    pending.current[id] = setTimeout(() => flushOne(id), 700); setMsg('Saving…');
+    pending.current[id] ??= setTimeout(() => void flushOne(id), 400); setMsg('Saving…');
   }, [put, flushOne]);
   const applyRemote = useCallback((path: string, data: JournalEntryV1 | null) => {
     if (!path.startsWith(prefix)) return false;

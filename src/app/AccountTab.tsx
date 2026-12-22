@@ -11,6 +11,14 @@ export function AccountTab({ account }: { account: Account }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [sureAll, setSureAll] = useState(false);
+  // 0.33.0: what this device has not sent yet goes to Google Drive first; signing out takes it off this device
+  const [left, setLeft] = useState<{ n: number; all: boolean } | null>(null), [leaving, setLeaving] = useState(false);
+  const leave = async (all: boolean, anyway = false) => {
+    setLeft(null); setLeaving(true); setMsg(null);
+    try { const n = anyway ? 0 : await account.settle(); if (n) { setLeft({ n, all }); return; }
+      await account.gate.call(all ? 'logoutAll' : 'logout'); account.signOut(all ? 'All devices were signed out.' : 'You signed out of this device.'); }
+    catch (e) { setMsg((e as Error).message); } finally { setLeaving(false); }
+  };
   const [oldPw, setOldPw] = useState(''), [pw, setPw] = useState(''), [pw2, setPw2] = useState('');
   const prof = account.profile, v3 = prof.version >= 3, organizer = prof.role === 'admin';
   const [name, setName] = useState(prof.name);
@@ -29,7 +37,7 @@ export function AccountTab({ account }: { account: Account }) {
   return (<>
     <div className="mc-top">{msg && <p className="note" role="status">{msg}</p>}</div>
     <h3>Signed in</h3>
-    <p className="note">User ID <b>{account.id}</b>{v3 ? <> · {organizer ? 'organizer (Master Control is the shield button in the top bar)' : 'player'}</> : null}. This device keeps only its sign-in; your market and settings are in {organizer ? 'your' : "the organizer's"} Google Drive.</p>
+    <p className="note">User ID <b>{account.id}</b>{v3 ? <> · {organizer ? 'organizer (Master Control is the shield button in the top bar)' : 'player'}</> : null}. This device keeps its sign-in, and a change only until Google Drive has it; your market and settings are in {organizer ? 'your' : "the organizer's"} Google Drive.</p>
     {v3 && (<>
       <h3>Display name</h3>
       <p className="note tight">Other players see this name (Multiplayer leaderboard). 2 to 24 characters, unique.</p>
@@ -47,12 +55,14 @@ export function AccountTab({ account }: { account: Account }) {
         </form></>}
     </>)}
     <div className="row-gap">
-      <button className="btn" onClick={() => void act('logout', {}, 'Signed out.', () => account.signOut('You signed out of this device.'))}>Sign out of this device</button>
+      <button className="btn" disabled={leaving} onClick={() => void leave(false)}>{leaving ? 'Saving to Google Drive…' : 'Sign out of this device'}</button>
       {!sureAll
         ? <button className="btn danger" onClick={() => setSureAll(true)}>Sign out all devices…</button>
-        : <><button className="btn danger" onClick={() => void act('logoutAll', {}, 'All devices signed out.', () => account.signOut('All devices were signed out.'))}>Yes, sign out every device</button>
+        : <><button className="btn danger" disabled={leaving} onClick={() => void leave(true)}>Yes, sign out every device</button>
             <button className="btn" onClick={() => setSureAll(false)}>Cancel</button></>}
     </div>
+    {left && <div className="confirm" role="alert"><p>{left.n === 1 ? '1 change has' : `${left.n} changes have`} not reached Google Drive (no internet, or Google is not answering). Signing out removes {left.n === 1 ? 'it' : 'them'} from this device for good.</p>
+      <div className="row-gap"><button className="btn danger" onClick={() => void leave(left.all, true)}>Sign out and lose {left.n === 1 ? 'it' : 'them'}</button><button className="btn" onClick={() => setLeft(null)}>Stay signed in</button></div></div>}
 
     <h3>Devices with access</h3>
     {!devices ? <p className="note">Loading…</p> : devices.map(d => (

@@ -108,8 +108,9 @@ export const DRAWING_FOLDERS: DocDef<{ folders: Folder[] }> = { schema: 'drawing
 /** Drawing templates (0.10.0), shared by every market and device. seeded: the starter templates were added once. */
 export const DRAWING_PRESETS: DocDef<{ presets: Preset[]; seeded: boolean }> = { schema: 'drawing-presets', version: 1, defaults: () => ({ presets: [], seeded: false }), migrations: {} };
 
-/** Live sync (0.14.0): where the device that runs the market is now, written every 2 s while it plays. */
-export interface SimLive { steps: number; playing: boolean; speed: number; at: string }
+/** Live sync (0.14.0): where the device that runs the market is now, written every 2 s while it plays; on that device itself twice a second (0.33.0).
+ *  k: which market, a: how many Market Lab actions it had by then. With both the same as in the saved market, an opening goes on from here. */
+export interface SimLive { steps: number; playing: boolean; speed: number; at: string; k?: string; a?: number }
 export const SIM_LIVE: DocDef<SimLive> = { schema: 'sim-live', version: 1, defaults: () => ({ steps: 0, playing: false, speed: 1, at: '' }), migrations: {} };
 
 /** Bar Replay (0.27.0): one document per replay, with where it stands, its practice account and its own drawings. */

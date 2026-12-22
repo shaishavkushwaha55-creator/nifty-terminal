@@ -7,11 +7,11 @@ import type { MpClock } from '../core/mp/tape';
 import { dayTime, dayYear, inr } from './format';
 import { useDialog } from './inputs';
 import { ArenaControl } from './ArenaControl';
+import { Invites } from './Invites';
 import type { Hello } from '../core/arena/ArenaFeed';
 
 interface User { uid: string; id: string; name: string; role: 'admin' | 'player'; created: number; disabled: boolean; devices: number; lastSeen: number; mustChange: boolean; /** gatekeeper 4 */ email?: string }
 interface Act { t: number; uid: string; id: string; name: string; event: string; detail: string; session: string }
-interface Invite { code: string; max: number; used: number; until: number; note: string; created: number; live: boolean }
 type Tab = 'players' | 'activity' | 'invites' | 'multi';
 type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 
@@ -21,18 +21,15 @@ const dayOf = (ms: number) => (ms ? dayYear(ms) : '–');
 export function MasterControl({ account, onClose, start = 'players', onHello, onOpenArena }: { account: Account; onClose: () => void; start?: Tab;
   /** Competitions with a live market (0.30.0): news about it for the top bar, and opening its market. */
   onHello: (h: Hello | null) => void; onOpenArena: () => void }) {
-  const v4 = account.profile.version >= 4, [open, setOpen] = useState<boolean | null>(null), [gone, setGone] = useState<{ user: User; typed: string } | null>(null);     // registration for everybody; an account to be deleted
+  const v4 = account.profile.version >= 4, [gone, setGone] = useState<{ user: User; typed: string } | null>(null);     // an account to be deleted
   const [tab, setTab] = useState<Tab>(start);
   const [users, setUsers] = useState<User[] | null>(null);
   const [acts, setActs] = useState<Act[] | null>(null);
-  const [invites, setInvites] = useState<Invite[] | null>(null);
   const [who, setWho] = useState('');                      // activity of one user ('' = everyone)
   const [msg, setMsg] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask>(null);
   const [temp, setTemp] = useState<{ name: string; password: string } | null>(null);
   const [renaming, setRenaming] = useState<{ uid: string; name: string } | null>(null);
-  const [made, setMade] = useState<Invite | null>(null);
-  const [uses, setUses] = useState('1'), [days, setDays] = useState('7'), [note, setNote] = useState('');
   const [mp, setMp] = useState<{ mp: MpPublic | null; clock: MpClock | null; made: number; standings?: { uid: string; name: string; equity: number; trades: number }[] } | null>(null);
   const [mpName, setMpName] = useState(''), [mpStart, setMpStart] = useState(''), [mpPrice, setMpPrice] = useState('24000');
   const dlg = useDialog(onClose);
@@ -41,7 +38,6 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
   const fail = (e: unknown) => setMsg((e as Error).message || String(e));
   const loadUsers = () => gate.call<{ users: User[] }>('adminUsers').then(r => setUsers(r.users)).catch(fail);
   const loadActs = (uid = who) => gate.call<{ items: Act[] }>('adminActivity', { uid: uid || undefined, limit: 200 }).then(r => setActs(r.items)).catch(fail);
-  const loadInvites = () => gate.call<{ invites: Invite[]; open?: boolean }>('adminInvites').then(r => { setInvites(r.invites); if (r.open != null) setOpen(r.open); }).catch(fail);
   const loadMp = () => gate.call<{ mp: MpPublic | null; clock: MpClock | null; made: number; standings?: { uid: string; name: string; equity: number; trades: number }[] }>('adminMp').then(r => {
     setMp(r);
     if (!mpStart) { const t = new Date(); setMpStart(new Date(t.getTime() - t.getTimezoneOffset() * 60_000 + (t.getHours() * 60 + t.getMinutes() >= 555 ? 86_400_000 : 0)).toISOString().slice(0, 10)); }
@@ -52,15 +48,13 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
     catch (e) { fail(e); }
   };
   useEffect(() => { void loadUsers(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (users) void loadUsers(); if (tab === 'activity') void loadActs(); if (tab === 'invites') void loadInvites(); if (tab === 'multi') void loadMp(); if (v4 && tab === 'players' && open == null) void loadInvites(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (users) void loadUsers(); if (tab === 'activity') void loadActs(); if (tab === 'multi') void loadMp(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = async (op: string, body: Record<string, unknown>, done: string) => {
     setMsg(null);
     try { const r = await gate.call<Record<string, unknown>>(op, body); setMsg(done); await loadUsers(); return r; } catch (e) { fail(e); return null; }
   };
   const players = (users || []).filter(u => u.role === 'player');
-  const site = typeof location !== 'undefined' ? location.origin + location.pathname : '';
-  const shareText = (c: string) => `Join my MAARG trading terminal (simulated money): ${site} · Invite code: ${c}`;
   const copy = async (text: string, done: string) => { try { await navigator.clipboard.writeText(text); setMsg(done); } catch { setMsg('Could not copy here. Select the text and copy it.'); } };
 
   return (
@@ -147,48 +141,7 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
               <p className="note">Kept: the last 5,000 events. Sign-ins, sign-outs, devices, name and password changes, wrong-password lock-outs and your Master Control actions. Opening the terminal is noted at most every 10 minutes per device.</p>
             </>)}
 
-            {tab === 'invites' && (<>
-              {v4 && open != null && (<>
-                <h3>Who can register</h3>
-                <label className="check"><input type="radio" name="reg" checked={!open} onChange={() => void gate.call('adminReg', { open: false }).then(() => { setOpen(false); setMsg('New accounts need a code now.'); }).catch(fail)} /> Only people with a code from you: an invite code, or the code of the competition</label>
-                <label className="check"><input type="radio" name="reg" checked={open} onChange={() => void gate.call('adminReg', { open: true }).then(() => { setOpen(true); setMsg('Everybody can register on the website now.'); }).catch(fail)} /> Everybody who finds the website, with a user ID, password and email address (at most 30 new accounts in 24 hours; their data takes space in your Google Drive)</label>
-                <p className="note">A new account sees only its own private simulator. It enters a competition with the code of that competition or after you approve its request.</p></>)}
-              <h3>New invite code</h3>
-              <form className="row-gap tight mc-new" onSubmit={async e => {
-                  e.preventDefault(); setMsg(null); setMade(null);
-                  try { const r = await gate.call<{ invite: Invite }>('adminInviteCreate', { max: Number(uses) || 1, days: Number(days) || 7, note }); setMade(r.invite); setNote(''); await loadInvites(); }
-                  catch (x) { fail(x); }
-                }}>
-                <label className="field">Who is it for (note)<input value={note} maxLength={40} onChange={e => setNote(e.target.value)} placeholder="e.g. Rahul" /></label>
-                <label className="field narrow">Uses<input inputMode="numeric" value={uses} onChange={e => setUses(e.target.value.replace(/\D/g, '').slice(0, 2))} /></label>
-                <label className="field narrow">Valid for (days)<input inputMode="numeric" value={days} onChange={e => setDays(e.target.value.replace(/\D/g, '').slice(0, 2))} /></label>
-                <button className="btn primary" type="submit">Create code</button>
-              </form>
-              {made && (
-                <div className="mc-temp" role="status">
-                  <span>Invite code <code className="mono big">{made.code}</code> · {made.max} use{made.max === 1 ? '' : 's'} · until {dayOf(made.until)}</span>
-                  <button className="btn small" onClick={() => void copy(shareText(made.code), 'Message with link and code copied.')}>Copy message</button>
-                  <p className="note tight">Send them the message: the website link and this code. They choose their own user ID, display name and password.</p>
-                </div>)}
-              <h3>Codes</h3>
-              {!invites ? <p className="note">Loading…</p> : !invites.length ? <p className="note">No codes yet.</p> : (
-                <div className="table-box">
-                  <table className="mc-table">
-                    <thead><tr><th scope="col">Code</th><th scope="col">For</th><th scope="col">Used</th><th scope="col">Valid until</th><th scope="col">Status</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
-                    <tbody>{invites.map(v => (
-                      <tr key={v.code} className={v.live ? '' : 'off'}>
-                        <th scope="row" className="mono">{v.code}</th><td>{v.note || '–'}</td><td className="mono">{v.used}/{v.max}</td><td>{dayOf(v.until)}</td>
-                        <td>{v.live ? <span className="tag up">Open</span> : <span className="tag">{v.used >= v.max ? 'Used up' : 'Expired'}</span>}</td>
-                        <td className="mc-actions">
-                          {v.live && <button className="btn small" onClick={() => void copy(shareText(v.code), 'Message with link and code copied.')}>Copy message</button>}
-                          <button className="btn small" onClick={async () => { try { await gate.call('adminInviteRevoke', { code: v.code }); setMsg(`${v.code} removed.`); await loadInvites(); } catch (e) { fail(e); } }}>Remove</button>
-                        </td>
-                      </tr>))}
-                    </tbody>
-                  </table>
-                </div>)}
-              <p className="note">{open ? 'Nobody needs a code at the moment. A code also works when 30 people have registered in 24 hours.' : '5 wrong codes lock the registration for 15 minutes.'} Up to 100 accounts.</p>
-            </>)}
+            {tab === 'invites' && <Invites gate={gate} v4={v4} say={setMsg} />}
             {tab === 'multi' && v4 && <ArenaControl gate={gate} users={users || []} me={{ uid: account.profile.uid, name: account.profile.name }} onHello={onHello} onOpen={onOpenArena} onCopy={(t, d) => void copy(t, d)} />}
             {tab === 'multi' && v4 && mp?.mp?.on && (
               <section className="ac-old"><h3>Older competition: {mp.mp.name || 'no name'}</h3><p className="note tight">Made before 0.30.0: real clock, Mon–Fri 09:15–15:30, prices made in advance; trades do not move them. It runs next to the new kind and is opened from the Markets window (click REAL).</p>

@@ -2,7 +2,8 @@
 import type { MultiFeed } from '../core/mp/MultiFeed';
 import { inr } from './format';
 
-export function MpBoardStrip({ feed }: { feed: MultiFeed }) {
+/** onNew: the owner can start a competition of the new kind (0.30.0); until 0.33.0 nothing in the older one said that it exists. */
+export function MpBoardStrip({ feed, onNew }: { feed: MultiFeed; onNew?: () => void }) {
   const b = feed.board, mp = feed.mp, err = feed.status === 'error';
   return (
     <div className="mp-strip" role="region" aria-label="Multiplayer board">
@@ -17,6 +18,7 @@ export function MpBoardStrip({ feed }: { feed: MultiFeed }) {
       {b?.me && <span className="mp-me">You <b className="mono">#{b.me.rank}</b> <span className="mono">{inr(b.me.equity)}</span></span>}
       <span className="mp-players"><b className="mono">{b ? b.players : '–'}</b> <span className="muted">{b?.players === 1 ? 'player' : 'players'}</span></span>
       {err && <span className="err mp-err">Reconnecting…</span>}
+      {onNew && <button className="btn small mp-new" onClick={onNew} title="This one is of the older kind: it follows the real clock, Mon–Fri 09:15–15:30. The new kind starts and ends whenever you like.">New competition…</button>}
     </div>
   );
 }

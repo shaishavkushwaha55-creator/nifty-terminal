@@ -1,7 +1,8 @@
-// Sign-in page for the terminal website. Only the sign-in is kept on this device; all terminal data stays in Google Drive.
+// Sign-in page for the terminal website. The terminal's data is in Google Drive; this device keeps its sign-in, and a change until Drive has it.
 import { useEffect, useRef, useState } from 'react';
 import { Gateway, GatewayError, validLink, type SavedLogin } from '../core/storage/Gateway';
 import { GATEWAY_URL } from '../core/storage/gatewayConfig';
+import { inviteFrom } from './Invites';
 
 type Stage = 'link' | 'checking' | 'login' | 'setup' | 'signup';
 
@@ -19,9 +20,10 @@ export function Login({ link, message, label, onDone }: Props) {
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [code, setCode] = useState('');
-  const [invite, setInvite] = useState('');
+  const invited = useRef(inviteFrom(location.hash)).current;                // 0.33.0: a link from the organizer brings the code along and opens the registration
+  const [invite, setInvite] = useState(invited);
   const [name, setName] = useState('');
-  const [email, setEmail] = useState(''), [cup, setCup] = useState('');
+  const [email, setEmail] = useState(''), [cup, setCup] = useState(invited);
   const [gate, setGate] = useState<{ version: number; signup: boolean; /** gatekeeper 4: anybody may register */ open: boolean }>({ version: 1, signup: false, open: false });
   const first = useRef<HTMLInputElement>(null);
 
@@ -30,7 +32,7 @@ export function Login({ link, message, label, onDone }: Props) {
     try {
       const r = await new Gateway(u).call<{ ready: boolean; version?: number; signup?: boolean; open?: boolean }>('status');
       setGate({ version: Number(r.version) || 1, signup: !!r.signup, open: !!r.open });
-      setStage(r.ready ? 'login' : 'setup');
+      setStage(!r.ready ? 'setup' : invited && r.signup ? 'signup' : 'login');
     } catch (e) { setErr((e as Error).message); setStage(GATEWAY_URL ? 'login' : 'link'); }
   };
   useEffect(() => { if (link) void check(link); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -62,7 +64,7 @@ export function Login({ link, message, label, onDone }: Props) {
     try {
       const g = new Gateway(url.trim());
       const body = stage === 'setup' ? { code: code.trim(), id, password: pw, label }
-        : stage === 'signup' ? { ...(invite.trim() ? { invite: invite.trim().toUpperCase() } : {}), id: id.trim(), name: name.replace(/\s+/g, ' ').trim(), ...(gate.version >= 4 ? { email: email.trim() } : {}), password: pw, label }
+        : stage === 'signup' ? { ...(!gate.open && invite.trim() ? { invite: invite.trim().toUpperCase() } : {}), id: id.trim(), name: name.replace(/\s+/g, ' ').trim(), ...(gate.version >= 4 ? { email: email.trim() } : {}), password: pw, label }
         : { id: id.trim(), password: pw, label };
       const r = await g.call<{ token: string; session: string; /** the code was that of the competition */ cup?: boolean }>(stage, body);
       setPw(''); setPw2('');
@@ -156,7 +158,7 @@ export function Login({ link, message, label, onDone }: Props) {
 
         {err && stage !== 'signup' && <p className="err" role="alert">{err}</p>}
         {stage !== 'link' && !GATEWAY_URL && <button type="button" className="link-btn" onClick={() => { setErr(null); setStage('link'); }}>Change gatekeeper link</button>}
-        <p className="note">Only your sign-in is kept on this device. Your market, settings and history stay in Google Drive.</p>
+        <p className="note">Your market, settings and history are in Google Drive. This device keeps your sign-in, and a change only until Google Drive has it; signing out removes both.</p>
       </form>
     </div>
   );

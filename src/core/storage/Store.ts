@@ -16,6 +16,8 @@ export interface Store {
   put<T>(path: string, env: Envelope<T>): Promise<void>;
   list(prefix: string): Promise<string[]>;
   remove(path: string): Promise<void>;
+  /** Only on this device, for what changes all the time (0.33.0, SyncStore). */
+  keep?<T>(path: string, env: Envelope<T>): Promise<void>;
 }
 
 /** In-memory store: used by tests and as a fallback when browser storage is blocked. */

@@ -3,7 +3,7 @@
 // Before any migration, the original is copied to backups/ so nothing is ever lost.
 import type { Envelope, Store } from './Store';
 
-export const APP_VERSION = '0.32.0';
+export const APP_VERSION = '0.33.0';
 
 export interface DocDef<T> {
   schema: string;
@@ -41,6 +41,11 @@ export async function saveDoc<T>(store: Store, def: DocDef<T>, path: string, dat
   await store.put(path, { schema: def.schema, version: def.version, savedAt: now(), app: APP_VERSION, data });
 }
 
+/** Only on this device (0.33.0), for what changes all the time: where the running market is, twice a second. Google Drive gets it with the next saveDoc. */
+export async function keepDoc<T>(store: Store, def: DocDef<T>, path: string, data: T, now = () => new Date().toISOString()) {
+  await store.keep?.(path, { schema: def.schema, version: def.version, savedAt: now(), app: APP_VERSION, data });
+}
+
 /** One JSON file with every document: a manual backup the user can keep anywhere. */
 export interface BackupFile { kind: 'nifty-terminal-backup'; app: string; exportedAt: string; docs: Record<string, Envelope> }
 
@@ -52,12 +57,12 @@ export async function exportAll(store: Store): Promise<BackupFile> {
 
 export async function importAll(store: Store, file: BackupFile): Promise<number> {
   if (file.kind !== 'nifty-terminal-backup') throw new Error('This is not a MAARG backup file.');
-  let n = 0;
+  let n = 0; const at = new Date().toISOString();                     // a restore is a new save: with its old time every other copy would look later (0.33.0)
   for (const [p, e] of Object.entries(file.docs)) {
     if (p.startsWith('backups/')) continue;
     const cur = await store.get(p);
     if (cur) await store.put(`backups/${p}@before-import@${new Date().toISOString().replace(/[:.]/g, '-')}`, cur);
-    await store.put(p, e); n++;
+    await store.put(p, { ...e, savedAt: at }); n++;
   }
   return n;
 }

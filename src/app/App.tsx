@@ -4,6 +4,8 @@ import type { Tick } from '../core/data/DataSource';
 import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
 import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
+import { BrowserOutbox, type Outbox } from '../core/storage/Outbox';
+import { saveSign } from './saveSign';
 import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
 import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
 import { MasterControl } from './MasterControl';
@@ -13,12 +15,13 @@ import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { ArenaFeed, askArena, sendArena, type Hello } from '../core/arena/ArenaFeed';
 import { ROLES } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
+import { inviteFrom } from './Invites';
 import { tradingBefore } from '../core/mp/tape';
 import { MpBoardStrip } from './MpBoard';
 import { limitsOf } from '../core/calc/guard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
-import { exportAll, importAll, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
+import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { SMART_DEFAULTS } from '../core/sim/lab';
 import { palette } from '../chart/themes';
@@ -69,6 +72,8 @@ const iso10 = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padSta
 import { clockTime, f2, speedLabel } from './format';
 
 interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null;
+  /** How many changes of the last visit had not reached Google Drive: they were on this device and go up now (0.33.0). */
+  late?: number;
   /** Multiplayer (0.21.0): the shared market from the gatekeeper; null in the private Sim market. */
   multi?: MultiFeed | ArenaFeed | null }
 /** Which market this device shows: the private simulator or the shared Multiplayer market (remembered per device). */
@@ -76,9 +81,15 @@ export type MarketMode = 'sim' | 'multi';
 const MODE_KEY = 'maarg-mode';
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
+/** What this device had not sent the last time goes on from here (SyncStore.restore). Counted for the user: what he did himself, not where the running market was. */
+async function takeBack(store: SyncStore): Promise<number> {
+  const account = async (from: Store) => { const st = (await from.get<SimWorldV2>(PATHS.world))?.data.paper?.state as { nid?: number; cid?: number; pos?: unknown; orders?: unknown } | undefined; return st ? JSON.stringify([st.nid, st.cid, st.pos, st.orders]) : ''; };
+  const before = await account(store.remote), up = await store.restore(deviceId());
+  return up.filter(p => !p.startsWith('sim/')).length + (up.includes(PATHS.world) && before !== await account(store.local) ? 1 : 0);
+}
 /** Multiplayer: the same settings and drawings store, the shared market from the gatekeeper, nothing saved as a world. */
-async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic): Promise<Boot> {
-  const store = new SyncStore(new MemoryStore(), remote);
+async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic, box: Outbox | null): Promise<Boot> {
+  const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store);
   const s = await loadDoc(store, SETTINGS, PATHS.settings);
   const eng = new TapeEngine(mp.price0);
   const [y, m, d] = tradingBefore(mp.start).split('-').map(Number);
@@ -87,21 +98,24 @@ async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic): Pro
   const feed = new MultiFeed(gate, eng, src, mp, deviceId());
   await feed.load();
   const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: mp.hseed, createdAt: 'mp-' + mp.created, steps: 0, actions: [] };
-  return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed };
+  return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed, late };
 }
 /** A competition with a live market (0.30.0); null when this person is not in it. */
-async function bootArena(remote: GatewayStore, gate: Gateway, uid: string): Promise<Boot | null> {
-  const store = new SyncStore(new MemoryStore(), remote), [s, feed] = await Promise.all([loadDoc(store, SETTINGS, PATHS.settings), ArenaFeed.open(gate, deviceId(), uid)]);
-  if (!feed) return null;
+async function bootArena(remote: GatewayStore, gate: Gateway, uid: string, box: Outbox | null): Promise<Boot | null> {
+  const feed = await ArenaFeed.open(gate, deviceId(), uid); if (!feed) return null;
+  const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store), s = await loadDoc(store, SETTINGS, PATHS.settings);
   const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: 'ar-' + feed.mp.id, steps: 0, actions: [] };
-  return { store, settings: s.data, world, src: feed.src, notice: null, drive: null, multi: feed };
+  return { store, settings: s.data, world, src: feed.src, notice: null, drive: null, multi: feed, late };
 }
 /** The competition's market can be opened by this person: a player (also one who left), the Master, and a day after its end. */
 const canOpen = (h: Hello | null, admin: boolean) => !!h && (!!h.me || !!h.out || admin) && !(h.st === 'ended' && Date.now() - (h.ended ?? 0) > 86_400_000);
-/** With an older competition running next to a new one: which of them MULTI opens on this device. */
-const OLD_KEY = 'maarg-multi-old', wantsOld = () => { try { return localStorage.getItem(OLD_KEY) === '1'; } catch { return false; } }, setWantsOld = (on: boolean) => { try { if (on) localStorage.setItem(OLD_KEY, '1'); else localStorage.removeItem(OLD_KEY); } catch { /* this visit only */ } };
+/** With an older competition running next to a new one, MULTI opens the new one, unless the older one was chosen in the Markets window (0.33.0:
+ *  before, a device that had once been in the older one kept opening it, and the new one was hard to find). */
+const OLD_KEY = 'maarg-older', wantsOld = () => { try { return localStorage.getItem(OLD_KEY) === '1'; } catch { return false; } }, setWantsOld = (on: boolean) => { try { if (on) localStorage.setItem(OLD_KEY, '1'); else localStorage.removeItem(OLD_KEY); } catch { /* this visit only */ } };
 /** Website version: who is signed in on this device. */
 export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void;
+  /** Sends everything to Google Drive now (before signing out); gives how many changes did not get there. */
+  settle: () => Promise<number>;
   /** Who is signed in (0.20.0): display name, role (the owner is 'admin'), the gatekeeper's version. */
   profile: Profile; setProfile: (p: Profile) => void }
 
@@ -117,21 +131,23 @@ async function connectDrive(): Promise<{ sheet: SheetStore } | { error: string }
   try { await sheet.load(); return { sheet }; } catch (e) { return { error: errText(e) }; }
 }
 
-/** local: this device's copy. The website keeps none (MemoryStore); inside Claude it keeps a browser copy. */
-async function boot(remote: RemoteStore | null, driveError: string | null, local?: Store): Promise<Boot> {
+/** local: this device's copy. The website keeps only what Drive does not have yet (box); inside Claude there is a whole copy in the browser. */
+async function boot(remote: RemoteStore | null, driveError: string | null, local?: Store, box: Outbox | null = null): Promise<Boot> {
   const here = local ?? await openBestStore();
-  const store: Store = remote ? new SyncStore(here, remote) : here;
+  const store: Store = remote ? new SyncStore(here, remote, box) : here, late = store instanceof SyncStore ? await takeBack(store) : 0;
   const s = await loadDoc(store, SETTINGS, PATHS.settings);
   const w = await loadDoc(store, SIM_WORLD, PATHS.world);
   const src = new SimSource(w.data.seed);
   src.setCapital(s.data.paper.capital);
   src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
   src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
+  const { data: at } = await loadDoc(store, SIM_LIVE, PATHS.live);    // the market is saved whole every few seconds, where it is much more often: on from there (0.33.0)
+  if (at.k === worldKey(w.data.seed, w.data.createdAt) && at.a === src.actions.length) src.catchUp(at.steps);
   if (!src.actions.length) src.setControls({ ...SMART_DEFAULTS });   // a new market starts with smart bots
   let notice: string | null = null;
   if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
   if (s.status === 'newer' || w.status === 'newer') notice = 'Some saved data was created by a newer version of the terminal. It is shown read-only and will not be overwritten.';
-  return { store, settings: s.data, world: { ...w.data, steps: src.steps, actions: src.actions }, src, notice, drive: driveError };
+  return { store, settings: s.data, world: { ...w.data, steps: src.steps, actions: src.actions }, src, notice, drive: driveError, late };
 }
 
 export default function App() {
@@ -152,23 +168,33 @@ function SiteApp() {
   const [mpInfo, setMpInfo] = useState<MpPublic | null>(null);          // a Multiplayer market is running (gatekeeper 3 with 0.21)
   const [hello, setHello] = useState<Hello | null>(null);               // a competition with a live market (gatekeeper 4, 0.30.0)
   const joinCode = useRef('');                                          // typed at the registration
+  const open = useRef(b); open.current = b;
   const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } setModeState(m); };
   const label = useMemo(deviceLabel, []), fresh = useRef(false);            // just registered: the competition window opens once
   useEffect(() => {
     if (!login) return;
     let live = true; setB(null); setErr(null);
-    const gate = new Gateway(login.url, login.token);
-    const signOut = (m?: string) => { clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null); };
+    const gate = new Gateway(login.url, login.token), boxed = BrowserOutbox.open(login.id);
+    const syncNow = () => (open.current?.store instanceof SyncStore ? open.current.store : null);
+    const signOut = (m?: string) => {
+      syncNow()?.stop(); clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
+      void boxed.then(async box => {                                    // after signing out this device holds nothing of the account
+        if (!box) return; const left = (await box.all()).filter(x => x.path !== PATHS.live).length; await box.clear();
+        if (left) setMsg(`${m ? m + ' ' : ''}${left === 1 ? 'One change that' : left + ' changes that'} had not reached Google Drive ${left === 1 ? 'was' : 'were'} removed from this device.`);
+      }).catch(() => undefined);
+    };
+    const settle = async () => (await syncNow()?.settle()) ?? 0;
     (async () => {
       const remote = new GatewayStore(gate, deviceId());
       // asked at the same time (0.30.0): Google needs one to two seconds for each answer
       const who = whoAmI(gate, login.id).catch((e): Profile => { if ((e as { code?: string }).code === 'signed_out') throw e; return { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; });
-      const older = gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), newer = (joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }) : askArena(gate)).then(r => r.hello).catch(() => null);
-      const [, prof, mp0, h] = await Promise.all([remote.load(), who, older, newer]), mp = prof.version >= 3 ? mp0 : null;
+      const older = gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), newer = (joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).catch(() => askArena(gate)) : askArena(gate)).then(r => r.hello).catch(() => null);
+      const [, prof, mp0, h, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null;
+      remote.many = prof.version >= 4;
       let res: Boot | null = null;
-      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) res = await bootArena(remote, gate, prof.uid); if (!res && mp) { res = await bootMulti(remote, gate, mp); setWantsOld(true); } }      // whoever is in the older one stays there when a new one starts, until he chooses
-      res ??= await boot(remote, null, new MemoryStore());
-      if (live) { setAcct({ id: login.id, gate, signOut }); setProfile(prof); setMpInfo(mp); setHello(h); setB(res); }
+      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) res = await bootArena(remote, gate, prof.uid, box); if (!res && mp) res = await bootMulti(remote, gate, mp, box); }
+      res ??= await boot(remote, null, new MemoryStore(), box);
+      if (live) { setAcct({ id: login.id, gate, signOut, settle }); setProfile(prof); setMpInfo(mp); setHello(h); setB(res); } else if (res.store instanceof SyncStore) res.store.retire();       // another market was chosen meanwhile
     })().catch(e => {
       if (!live) return;
       if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
@@ -249,7 +275,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const multi = boot.multi ?? null;                            // Multiplayer: the gatekeeper runs the market, never this device
   const arena = multi?.kind === 'arena' ? multi : null;        // a competition with a live market (0.30.0)
   const sync = store instanceof SyncStore ? store : null;
-  const [syncState, setSyncState] = useState<SyncState>(sync ? { kind: 'ok', at: null } : { kind: 'off' });
+  const [syncState, setSyncState] = useState<SyncState>(sync ? { kind: 'ok', at: null } : { kind: 'off' }), inDrive = useRef<Date | null>(null);      // when Google Drive last had everything
   const [holding, setHolding] = useState(!sync);              // this device runs the market (always true without Drive)
   const holdingRef = useRef(holding); holdingRef.current = holding;
   const [other, setOther] = useState<Lock | null>(null);
@@ -263,14 +289,25 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [tickKey, setTickKey] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeedState] = useState(1);
-  const [showSettings, setShowSettings] = useState(false);
+  const [showSettings, setShowSettings] = useState<boolean | 'data'>(false);
   const [showControl, setShowControl] = useState<false | 'players' | 'multi'>(false);      // Master Control (0.20.0), the organizer only
   const [showModes, setShowModes] = useState(false);          // the Markets window (0.26.1)
   const isOrganizer = !!account && account.profile.role === 'admin' && account.profile.version >= 3;
   const closeModes = useCallback(() => setShowModes(false), []);
   const mayOpen = canOpen(hello, isOrganizer), [showComp, setShowComp] = useState<boolean | string>(false);     // the window about the competition; with an id: the results of that one
   const multiStatus: MultiStatus = !account ? { k: 'site' } : { k: 'gate', organizer: account.profile.role === 'admin', version: account.profile.version, hello, mayOpen, older: multiInfo?.name ?? null, here: arena ? 'arena' : multi ? 'older' : null };
-  useEffect(() => { if (welcome?.current) { welcome.current = false; if (hello && hello.st !== 'ended') setShowComp(true); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const linked = useRef(inviteFrom(location.hash)).current;      // opened with a link that has a code in it (0.33.0): the competition's window comes up with it
+  useEffect(() => {
+    if (linked) history.replaceState(null, '', location.pathname + location.search);
+    if (hello && hello.st !== 'ended' && (welcome?.current || (linked && !hello.me))) setShowComp(true);
+    if (welcome) welcome.current = false;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // the owner hears once on each device that the new kind of competition is there (0.33.0)
+  useEffect(() => {
+    if (!isOrganizer || account.profile.version < 4 || (hello && hello.st !== 'ended')) return;
+    try { if (localStorage.getItem('maarg-told-comp')) return; localStorage.setItem('maarg-told-comp', '1'); } catch { return; }
+    setTimeout(() => setToast({ text: 'New: competitions with roles and capital in one live market, at any hour. Friends join with a code.', act: { label: 'Create one', run: () => setShowControl('multi') } }), 1_500);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const wasIn = useRef(!!hello?.me), openArena = () => { setShowComp(false); setShowControl(false); if (!arena) onMode?.('multi', false); };
   useEffect(() => { const now = !!hello?.me; if (now && !wasIn.current && !arena) setToast({ text: `You are in ${hello!.name} as ${ROLES[hello!.me!.role].name}.`, act: { label: 'Open the market', run: openArena } }); if (!now && wasIn.current && hello?.out === 'removed') setToast({ text: 'The Master removed you from this competition. You can still watch it.' }); wasIn.current = now; }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
@@ -294,6 +331,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [showChart, setShowChart] = useState(false), [activeChart, setActiveChart] = useState<0 | 1>(0);
   const [showKeys, setShowKeys] = useState(false), [showGoTo, setShowGoTo] = useState(false), [dockOpenTab, setDockOpenTab] = useState<{ tab: 'objects' | 'trade'; n: number } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
+  useEffect(() => { if (boot.late) setToast({ text: `${boot.late === 1 ? '1 change' : boot.late + ' changes'} from your last visit had not reached Google Drive. ${boot.late === 1 ? 'It was' : 'They were'} safe on this device and ${boot.late === 1 ? 'goes' : 'go'} there now.` }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
   const chartRef = useRef<Chart | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
@@ -340,7 +378,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   }, [sync, myId, myLabel]);
   useEffect(() => {
     if (!sync) return;
-    sync.onState = setSyncState;
+    sync.onState = st => { if (st.kind === 'ok' && st.at) inDrive.current = st.at; setSyncState(st); };
     sync.onLost = lock => { src.pause(); setPlaying(false); setHolding(false); setOther(lock ?? { deviceId: '', label: 'another device', at: new Date().toISOString() }); };
     sync.onSignedOut = () => account?.signOut('This device was signed out. Please sign in again.');
   }, [sync, src, account]);
@@ -426,11 +464,18 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     return () => { multi.stop(); if (t) clearInterval(t); };
   }, [multi]); // eslint-disable-line react-hooks/exhaustive-deps
   // the device that runs the market: where it is, every 2 s while playing, and at once on pause or a step
+  const where = useCallback((): SimLive => ({ steps: src.steps, playing: src.playing, speed: src.currentSpeed, at: new Date().toISOString(), k: worldKey(world.seed, world.createdAt), a: src.actions.length }), [src, world.seed, world.createdAt]);
   const writeLive = useCallback(async () => {
     if (!sync || !live || !holdingRef.current || live.status === 'unsupported') return;
-    try { await saveDoc(store, SIM_LIVE, PATHS.live, { steps: src.steps, playing: src.playing, speed: src.currentSpeed, at: new Date().toISOString() }); await sync.flush(); } catch { /* the next round tries again */ }
-  }, [sync, live, store, src]);
+    try { await saveDoc(store, SIM_LIVE, PATHS.live, where()); } catch { /* the next round tries again */ }
+  }, [sync, live, store, where]);
   useEffect(() => { if (!playing || !live) return; const t = setInterval(() => void writeLive(), 2_000); return () => clearInterval(t); }, [playing, live, writeLive]);
+  // the same on this device twice a second (0.33.0): after a crash or a power cut the market goes on from less than a second before
+  useEffect(() => {
+    if (!playing || !sync || multi) return;
+    let kept = -1; const keep = () => { if (!holdingRef.current || src.steps === kept) return; kept = src.steps; void keepDoc(store, SIM_LIVE, PATHS.live, where()); };
+    const t = setInterval(keep, 500); return () => { clearInterval(t); keep(); };
+  }, [playing, sync, multi, store, src, where]);
   useEffect(() => { if (holding) void writeLive(); }, [playing, holding]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // saving
@@ -460,24 +505,22 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     } catch { setSaved({ ok: false, at: null }); }
     finally { savingSettings.current = false; }
   }, [store]);
-  useEffect(() => {
-    if (JSON.stringify(settings) === remoteSettings.current && !savingSettings.current) return;
-    const t = setTimeout(() => { void saveSettings(); }, 400);
-    return () => clearTimeout(t);
-  }, [settings, saveSettings]);
+  const settingsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);      // 0.33.0: 0.4 s after the first change, not after the last one: a long drag is saved on the way
+  const settingsNow = useCallback(async () => { if (!settingsTimer.current) return; clearTimeout(settingsTimer.current); settingsTimer.current = null; await saveSettings(); }, [saveSettings]);
+  useEffect(() => { if (JSON.stringify(settings) !== remoteSettings.current || savingSettings.current) settingsTimer.current ??= setTimeout(() => void settingsNow(), 400); }, [settings, settingsNow]);
+  useEffect(() => () => { void settingsNow(); }, [settingsNow]);                               // another market is opened: what was just changed is saved first
   useEffect(() => { if (!playing) return; const t = setInterval(persistWorld, sync ? 5000 : 15000); return () => clearInterval(t); }, [playing, persistWorld, sync]);
   useEffect(() => { src.onAction = () => { void persistWorld().then(() => sync?.flush()); }; return () => { src.onAction = null; }; }, [src, persistWorld, sync]);
-  // paper orders and fills are saved at once (to Drive within ~1.5 s; several fills close together go in one save)
-  const paperTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // paper orders and fills are saved at once: on this device in the same moment, in Drive one to two seconds later
   useEffect(() => {
     src.onPaper = () => {
       setPaperKey(k => k + 1);                                  // a fill: patches follow the position (0.13.0)
       setTickKey(k => k + 1);                                   // the entry line and the monitor too, also while the market is paused (0.30.0)
       void persistWorld();
-      if (sync && !paperTimer.current) paperTimer.current = setTimeout(() => { paperTimer.current = null; void persistWorld().then(() => sync.flush()); }, 1500);
     };
     return () => { src.onPaper = null; };
-  }, [src, persistWorld, sync]);
+  }, [src, persistWorld]);
+  useEffect(() => () => { sync?.retire(); }, [sync]);           // another market, or this one opened again: the next one takes over what is not in Drive yet
   useEffect(() => { const s = [src, rp.src]; for (const x of s) if (x) x.onNote = text => setToast({ text }); return () => { for (const x of s) if (x) x.onNote = null; }; }, [src, rp.src]);
   // Patch alerts (0.15.0): every device reads the same 1-minute bars, so a device that follows rings too.
   const alertPrefs = useMemo(() => alertPrefsOf(settings.alerts), [settings.alerts]);
@@ -544,11 +587,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     return () => clearInterval(t);
   }, [sync, holding, src, myId, persistWorld, claimNow, live]);
   useEffect(() => {
-    const save = async () => { await persistWorld(); if (sync && holdingRef.current) await sync.flush(); };
+    const put = async () => { await Promise.all([settingsNow(), persistWorld()]); }, save = async () => { if (sync) { await sync.gather(); await sync.flush(); } else await put(); };
+    sync?.before.add(put);
     const h = () => { if (document.visibilityState === 'hidden') void save(); };
     document.addEventListener('visibilitychange', h); window.addEventListener('pagehide', save);
-    return () => { document.removeEventListener('visibilitychange', h); window.removeEventListener('pagehide', save); };
-  }, [persistWorld, sync]);
+    return () => { sync?.before.delete(put); document.removeEventListener('visibilitychange', h); window.removeEventListener('pagehide', save); };
+  }, [persistWorld, settingsNow, sync]);
 
 
   // the capital and the break belong to the own SIM market: in Multiplayer a change of the theme put the SIM capital on the screen (0.30.0)
@@ -616,7 +660,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   };
   const toggleFsRef = useRef(toggleFs); toggleFsRef.current = toggleFs;
   useEffect(() => { if (!fs || document.fullscreenElement) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setFs(false); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [fs]);
-  const openSettings = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined); setFs(false); setShowSettings(true); };
+  const openSettings = (at?: 'data') => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined); setFs(false); setShowSettings(at ?? true); };
   const resetLayout = () => { setDockW(DEFAULT_LAYOUT.dockWidth); setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ ...DEFAULT_LAYOUT, dockSide: undefined }); };
   const maxDock = Math.max(260, Math.min(760, winW - 480));
   const dockWidth = Math.min(dockW, maxDock);
@@ -695,23 +739,19 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => openJournal('replay', id) }
     : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => openJournal('paper', id) };
   const livePos = rp.src ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
-  const saveText = sync
-    ? syncState.kind === 'saving' ? 'Saving to Google Drive…'
-      : syncState.kind === 'error' ? 'Drive: ' + syncState.message
-      : syncState.kind === 'ok' && syncState.at ? `Saved to Drive ${clockTime(syncState.at)}` : 'Google Drive connected'
-    : saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
-  const saveOk = sync ? syncState.kind !== 'error' : saved.ok;
+  const localText = saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
+  const sign = sync ? saveSign({ state: syncState, last: inDrive.current, since: sync.since, n: sync.unsaved, keeps: sync.keeps, now: Date.now() }) : { text: localText, tip: localText, tone: saved.ok ? 'ok' as const : 'bad' as const };
 
   return (
     <div className="app">
-      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} saveText={saveText} saveOk={saveOk} onSettings={openSettings} workspace={ws} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); setWs(w); }}
+      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); setWs(w); }}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
         mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && !mayOpen && !multiInfo) setShowComp(true); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen && !multiInfo) setShowComp(true); else setShowModes(true); }}
         comp={<ArenaPill hello={hello} inside={!!arena} onClick={() => { if (isOrganizer && (hello?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
-      {arena ? <ArenaStrip feed={arena} onOpen={() => setShowComp(true)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} />}
+      {arena ? <ArenaStrip feed={arena} onOpen={() => setShowComp(true)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => setShowControl('multi') : undefined} />}
       <AlertToasts live={!!rp.src} items={ws === 'journal' ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && !rp.src && (
         <div className="banner warn" role="status">
@@ -722,7 +762,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         </div>
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
-      {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={openSettings}>Open Settings</button></div>}
+      {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={() => openSettings()}>Open Settings</button></div>}
       {ws === 'journal' && <JournalView book={book} onBook={setBook} sel={jSel} onSel={setJSel} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi}
         books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
         onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
@@ -777,9 +817,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onHello={h => onHello?.(h)} onOpenArena={openArena} />}
       {showModes && <ModeDialog mode={mode} multi={multiStatus} onMode={(m, older) => onMode?.(m, older)} onComp={() => { setShowModes(false); setShowComp(true); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
-      {showComp && account && <CompDialog key={String(showComp)} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} onClose={() => setShowComp(false)} />}
+      {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
-      {showSettings && <SettingsDialog settings={settings} seed={world.seed} storageKind={store.kind} account={account} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
+      {showSettings && <SettingsDialog start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
   );

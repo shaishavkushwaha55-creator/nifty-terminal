@@ -10,7 +10,7 @@ import { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 import type { Store } from '../core/storage/Store';
 import { SyncStore } from '../core/storage/SyncStore';
-import { loadDoc, saveDoc } from '../core/storage/docs';
+import { keepDoc, loadDoc, saveDoc } from '../core/storage/docs';
 import { REPLAY, replayPrefix, type ReplayDoc } from '../core/storage/schemas';
 import { netOf } from '../core/journal';
 import { replayBook, type ReplayBook } from '../core/replayJournal';
@@ -73,15 +73,17 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
 
   // ----- saving -----
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0);
+  const docOf = (s: Session): ReplayDoc => { const st = s.src.save(); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
+    drawings: s.ds.list(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
   const write = useCallback(async (s: Session | null = curRef.current) => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (!s) return;
-    const st = s.src.save(), { store, wk } = opt.current;
-    const doc: ReplayDoc = { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
-      drawings: s.ds.list(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() };
-    putDoc(doc);
+    const doc = docOf(s), { store, wk } = opt.current; putDoc(doc);
     try { await saveDoc(store, REPLAY, replayPrefix(wk) + s.id, doc); } catch { /* the next change tries again */ }
   }, [putDoc]);
+  /** While it plays: on this device at most every half second (0.33.0), in Google Drive every 10 s and at once with every trade, drawing and pause. */
+  const keptAt = useRef(0);
+  const keep = useCallback(() => { const s = curRef.current, now = Date.now(); if (!s || now - keptAt.current < 500) return; keptAt.current = now; void keepDoc(opt.current.store, REPLAY, replayPrefix(opt.current.wk) + s.id, docOf(s)); }, []);
   const soon = useCallback((ms: number) => {
     const at = Date.now() + ms; if (timer.current && due.current <= at) return;
     if (timer.current) clearTimeout(timer.current);
@@ -89,9 +91,10 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   }, [write]);
   useEffect(() => {
     const now = () => { if (document.visibilityState === 'hidden') void write().then(() => { const s = opt.current.store; if (s instanceof SyncStore) void s.flush(); }); };
+    const s = opt.current.store, all = () => write(); if (s instanceof SyncStore) s.before.add(all);
     document.addEventListener('visibilitychange', now); window.addEventListener('pagehide', now);
-    return () => { document.removeEventListener('visibilitychange', now); window.removeEventListener('pagehide', now); };
-  }, [write]);
+    return () => { if (s instanceof SyncStore) s.before.delete(all); document.removeEventListener('visibilitychange', now); window.removeEventListener('pagehide', now); };
+  }, [write, o.store]);
   useEffect(() => {                                              // the saved replays of this market
     let live = true; setAll([]);
     (async () => {
@@ -120,12 +123,12 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
       setNote({ good: net > 0, text: `${t[0].exitWhy} · ${t[0].closedAt.slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.`, trade: t[0].id });
     };
     rs.onEnd = () => setNote({ good: false, text: 'This is the latest finished candle. Exit to go on with the live market.' });
-    rs.onPaper = () => { bump(); if (!quiet.current) soon(1_200); };                 // an order or an exit while paused: the patches and the chart follow at once
-    ds.onChange = () => { bump(); if (!quiet.current) soon(1_200); };
+    rs.onPaper = () => { bump(); if (!quiet.current) soon(400); };                 // an order or an exit while paused: the patches and the chart follow at once
+    ds.onChange = () => { bump(); if (!quiet.current) soon(400); };
     curRef.current = s; setCur(s); setPicking(false); setAsk(null); setNote(null);
     opt.current.onSwitch();
-    rs.subscribe(() => { bump(); if (!quiet.current) soon(rs.playing ? 10_000 : 1_200); });
-  }, [soon, write, setAll]);
+    rs.subscribe(() => { bump(); if (quiet.current) return; if (rs.playing) keep(); soon(rs.playing ? 10_000 : 400); });
+  }, [soon, keep, write, setAll]);
   const go = useCallback((j: number) => {
     j = Math.max(probe.FIRST, Math.min(probe.last(), j)); setPicking(false); setNote(null); setAsk(null);
     const s = curRef.current; if (!s) { open(j); return; }
@@ -192,7 +195,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     resume: () => { if (saved) open(0, saved); },
     step: () => { setNote(null); cur?.src.pause(); cur?.src.step(); },
     back: () => { setNote(null); if (cur && !cur.src.canBack()) { setNote({ good: false, text: cur.src.rm.busy() ? 'Close the position (or cancel the order) before going back.' : 'A replay does not go back past your last trade. Choose an earlier start for a new one.' }); return; } cur?.src.back(); },
-    playPause: () => { if (!cur) return; setNote(null); if (cur.src.playing) { cur.src.pause(); bump(); soon(1_200); } else cur.src.play(); },
+    playPause: () => { if (!cur) return; setNote(null); if (cur.src.playing) { cur.src.pause(); bump(); soon(400); } else cur.src.play(); },
     setRate: n => { cur?.src.setSpeed(n); bump(); },
     setUnit: u => { if (cur) { cur.src.unit = u; bump(); } }
   };

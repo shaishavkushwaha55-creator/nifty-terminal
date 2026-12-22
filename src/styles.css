@@ -81,8 +81,9 @@ body.resizing .chart-host canvas { pointer-events: none; }
 .chip { min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
 .chip.small { font-size: 11.5px; color: var(--muted); }
 .chip.warn { border-color: var(--loss); color: var(--loss); }
+.chip.waits { border-color: var(--real); color: var(--real); }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.dot.ok { background: var(--profit); } .dot.bad { background: var(--loss); }
+.dot.ok { background: var(--profit); } .dot.bad { background: var(--loss); } .dot.wait { background: var(--real); }
 .icon-btn { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 18px; line-height: 1; }
 .icon-btn:hover { border-color: var(--line2); }
 .banner { display: flex; align-items: center; gap: 10px; margin: 10px 10px 0; padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--iris-soft); font-size: 13px; }
@@ -483,7 +484,8 @@ tr.atm { background: var(--iris-soft); }
 .topbar .row > * { flex: none; }
 .topbar .tick { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1500px) { .topbar .brand-tag { display: none; } }
-@media (max-width: 1360px) { .topbar .chip.save .save-text { display: none; } .topbar .chip.save { padding: 0 9px; } }
+@media (max-width: 1360px) { .topbar .chip.save:not(.waits):not(.warn) .save-text { display: none; } .topbar .chip.save { padding: 0 9px; } }
+button.chip.save { font: inherit; font-size: 11.5px; cursor: pointer; } button.chip.save:hover { border-color: var(--line2); }
 @media (max-width: 1180px) { .topbar .tick-name { display: none; } .topbar .row { gap: 7px; } }
 .chart-tools { flex-wrap: wrap; row-gap: 5px; gap: 4px; }
 .chart-tools > * { flex: none; }
@@ -502,6 +504,7 @@ tr.atm { background: var(--iris-soft); }
 @media (max-width: 640px) {
   .topbar .row { gap: 6px; padding: 6px 8px; }
   .topbar .brand-name, .topbar .mode, .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name { display: none; }
+  .topbar .chip.save.waits, .topbar .chip.save.warn { display: inline-flex; padding: 0 9px; } .topbar .chip.save .save-text { display: none; }      /* on a phone the sign shows only when something is not in Google Drive yet */
   .topbar .tabs button { padding: 0 8px; }
   .chart-card { height: clamp(440px, 74svh, 680px); }
   .banner { margin: 6px 6px 0; padding: 6px 6px 6px 10px; font-size: 12px; gap: 8px; }
@@ -585,8 +588,14 @@ tr.atm { background: var(--iris-soft); }
 .mc-log { list-style: none; margin: 10px 0 0; padding: 0; }
 .mc-log li { display: grid; grid-template-columns: 112px minmax(90px, 160px) minmax(0, 1fr); column-gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .mc-log li > span:last-child:nth-child(4) { grid-column: 3; }
-.mc-new { align-items: flex-end; }
+.row-gap.mc-new { align-items: flex-end; } .mc-new .btn { min-height: 36px; } .mc-new + p { margin: 8px 0 12px; }
 .mc-new .field { margin-bottom: 0; }
+.inv-list { list-style: none; margin: 0 0 14px; padding: 0; border-top: 1px solid var(--line); }
+.inv-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 9px 2px; border-bottom: 1px solid var(--line); } .inv-list li.off { opacity: 0.6; }
+.inv-list code { font-size: 13.5px; letter-spacing: 0.04em; user-select: all; } .inv-what { flex: 1 1 150px; min-width: 0; font-weight: 700; font-size: 13px; overflow-wrap: anywhere; } .inv-what small { display: block; font-weight: 500; }
+.inv-act { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.save-now { display: flex; align-items: baseline; gap: 8px; padding: 9px 12px; border: 1px solid var(--line2); border-radius: 10px; } .save-now .dot { flex: 0 0 auto; } .save-now.wait { border-color: var(--real); } .save-now.bad { border-color: var(--loss); }
+.mp-new { margin-left: auto; }
 .field.narrow { max-width: 110px; }
 .note.disclose { background: var(--iris-soft); border-radius: 8px; padding: 8px 10px; color: var(--text); }
 @media (max-width: 640px) {

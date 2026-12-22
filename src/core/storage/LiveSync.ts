@@ -58,6 +58,7 @@ export class LiveSync {
         if (!it.removed) { try { env = JSON.parse(it.json || '') as Envelope; } catch { continue; } }
         const known = this.remote.jsonOf(it.path);
         if (env ? known === it.json : known == null) continue;            // this device's own write, or already taken
+        if (env && this.store.isEcho(it.path, env.savedAt)) continue;     // an earlier save of this device, and a later one is on its way (0.33.0: it saves every half second)
         this.remote.setRemote(it.path, env);
         if (await this.store.acceptRemote(it.path, env)) out.push({ path: it.path, env });
       }

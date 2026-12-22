@@ -6,15 +6,19 @@ import { selfCheck } from '../selfcheck';
 import { inr } from './format';
 import { DRIVE } from '../core/storage/driveConfig';
 import { AccountTab } from './AccountTab';
+import { Invites } from './Invites';
 import { AlertsTab } from './Alerts';
 import { alertPrefsOf } from '../core/alerts';
 import { limitsOf } from '../core/calc/guard';
 import type { Account } from './App';
 import { SaveNote, useDialog } from './inputs';
+import type { SaveSign } from './saveSign';
 
-type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'diagnostics';
+type Tab = 'general' | 'chart' | 'alerts' | 'simulation' | 'data' | 'account' | 'invite' | 'diagnostics';
 
 interface Props {
+  /** The part to begin with (the sign "Saved to Drive" opens Data & Backup). */
+  start?: 'data';
   settings: SettingsV2; seed: number; storageKind: string; account: Account | null;
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
@@ -23,13 +27,15 @@ interface Props {
   notSim?: 'multi' | 'replay' | null;
   /** What goes with the market when a new one starts. */
   trades?: number;
+  /** Where the work is saved at the moment (0.33.0). */
+  save?: SaveSign;
   /** Open the list of keys and mouse actions (0.29.0). */
   onKeys?: () => void; /** opens the chart settings window (0.32.0) */ onLook?: () => void;
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
-  const [tab, setTab] = useState<Tab>('general');
+export function SettingsDialog({ start, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+  const [tab, setTab] = useState<Tab>(start ?? 'general'), [say, setSay] = useState<string | null>(null);
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
   const [sure, setSure] = useState(false);
@@ -63,8 +69,9 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
   const capOk = Number.isFinite(cap) && cap >= 10000 && cap <= 100000000;
   const checks = tab === 'diagnostics' ? selfCheck() : [];
 
+  const owner = account && account.profile.role === 'admin' && account.profile.version >= 3 ? account : null;      // codes for new accounts: the owner only (0.33.0)
   const tabs: [Tab, string][] = [['general', 'General'], ['chart', 'Chart'], ['alerts', 'Alerts'], ['simulation', 'Simulation'], ['data', 'Data & Backup'],
-    ...(account ? [['account', 'Account'] as [Tab, string]] : []), ['diagnostics', 'Diagnostics']];
+    ...(account ? [['account', 'Account'] as [Tab, string]] : []), ...(owner ? [['invite', 'Invite friends'] as [Tab, string]] : []), ['diagnostics', 'Diagnostics']];
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} ref={dlg}>
@@ -74,6 +81,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
             {tabs.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}
           </nav>
           <div className="tab-body">
+            {tab === 'invite' && owner && (<><div className="mc-top">{say && <p className="note" role="status" aria-live="polite">{say}</p>}</div><Invites gate={owner.gate} v4={owner.profile.version >= 4} say={setSay} /></>)}
             {tab === 'general' && (<>
               <h3>Paper trading capital</h3>
               <form onSubmit={saver('cap', capOk && cap !== settings.paper.capital, () => onChange({ ...settings, paper: { capital: cap } }))}>
@@ -163,7 +171,11 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
             {tab === 'data' && (<>
               <h3>Where your data is saved</h3>
               {account
-                ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). Your gatekeeper reads and writes it after checking your sign-in. Nothing is kept in this browser except your sign-in. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
+                ? <>{account.profile.role === 'admin'
+                    ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). Your gatekeeper reads and writes it after checking your sign-in. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
+                    : <p className="note">In the organizer's Google Drive, in a sheet of your own that no other player can read.</p>}
+                  <p className="note">Everything saves by itself: on this device within half a second, in Google Drive one to two seconds later. What Google Drive has is taken off this device again. After a crash, a power cut or lost internet, the next opening here sends what was missing.</p>
+                  {save && <p className={'note save-now ' + save.tone} role="status"><span className={'dot ' + save.tone} aria-hidden="true" /> {save.tip}</p>}</>
                 : storageKind === 'drive'
                 ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). This device keeps a copy for speed. Any device that opens the terminal inside Claude gets the same data. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
                 : <p className="note">{storageKind === 'local' ? 'On this device, inside this browser. ' : 'Only in memory (browser storage is blocked). Data will be lost when you close the page. '}Open the terminal inside Claude to save to Google Drive and use it on any device.</p>}

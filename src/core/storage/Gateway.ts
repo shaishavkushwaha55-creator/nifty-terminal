@@ -1,7 +1,7 @@
 // The terminal website talks to the user's gatekeeper (Google Apps Script, server/Code.gs).
 // The gatekeeper runs inside the user's own Google account, checks the user ID and password,
 // and reads or writes the spreadsheet NIFTY_Terminal_Data in Google Drive.
-// This device keeps only its sign-in (a random device pass), never the terminal's data.
+// This device keeps only its sign-in (a random device pass), and for a moment what has not reached Drive yet (Outbox.ts).
 import type { Envelope } from './Store';
 import type { RemoteStore } from './SyncStore';
 import { GATEWAY_URL } from './gatewayConfig';
@@ -12,6 +12,8 @@ export class GatewayError extends Error {
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
+/** Goes on when the page is closed. Browsers allow this up to 64 KB, counted in bytes: a ₹ or a Hindi letter is three (0.33.0; before, a long text with many of them was never sent). */
+const small = (payload: string) => payload.length < 60_000 && new TextEncoder().encode(payload).length < 60_000;
 const time = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
 export function gateMessage(j: Record<string, unknown>): string {
@@ -62,7 +64,7 @@ export class Gateway {
     let res: Awaited<ReturnType<FetchLike>>;
     try {
       // A plain-text POST is a "simple" request, so browsers do not need a pre-check the gatekeeper cannot answer.
-      res = await this.fetchFn(this.url, { method: 'POST', body: payload, redirect: 'follow', keepalive: payload.length < 60_000 });
+      res = await this.fetchFn(this.url, { method: 'POST', body: payload, redirect: 'follow', keepalive: small(payload) });
     } catch { throw new GatewayError('offline', 'Cannot reach your gatekeeper. Check the internet connection.'); }
     if (!res.ok) throw new GatewayError('http', `The gatekeeper answered with error ${res.status}.`);
     let j: Record<string, unknown>;
@@ -96,6 +98,20 @@ export class GatewayStore implements RemoteStore {
     this.docs.delete(path);
     await this.serial(() => this.gate.call('remove', { path }));
   }
+  /** Many documents in one request (0.33.0). */
+  async putMany(list: { path: string; env: Envelope }[]) {
+    for (const x of list) this.docs.set(x.path, x.env);
+    const docs = list.map(x => ({ path: x.path, savedAt: x.env.savedAt, json: JSON.stringify(x.env) }));
+    await this.serial(() => this.gate.call('put', { docs, device: this.device }));
+  }
+  /** The gatekeeper removes many in one request since version 4; before, each one is a request. */
+  many = false;
+  async removeMany(paths: string[]) {
+    for (const p of paths) this.docs.delete(p);
+    if (this.many) await this.serial(() => this.gate.call('remove', { path: paths[0], paths }));
+    else for (const path of paths) await this.serial(() => this.gate.call('remove', { path }));
+  }
+  forget(path: string) { this.docs.delete(path); }
   /** Live sync: the copy this device knows (as the gatekeeper stores it), and taking a newer one. */
   jsonOf(path: string): string | null { const e = this.docs.get(path); return e ? JSON.stringify(e) : null; }
   setRemote(path: string, env: Envelope | null) { if (env) this.docs.set(path, env); else this.docs.delete(path); }

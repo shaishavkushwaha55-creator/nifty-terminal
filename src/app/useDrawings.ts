@@ -1,7 +1,9 @@
-// Loads this market's drawings from the store and saves every change (one row per drawing, 0.7 s after the change).
+// Loads this market's drawings from the store and saves every change (one row per drawing): on this device within 0.4 s, also in the
+// middle of a long drag, and in Google Drive right after (0.33.0; before, 0.7 s after the last movement).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DrawingSet, drawingPath, drawingsPrefix, foldersPath, type Drawing, type Folder } from '../chart/drawings';
 import type { Store } from '../core/storage/Store';
+import { SyncStore } from '../core/storage/SyncStore';
 import { loadDoc, saveDoc } from '../core/storage/docs';
 import { DRAWING, DRAWING_FOLDERS } from '../core/storage/schemas';
 
@@ -14,13 +16,10 @@ export function useDrawings(store: Store, wk: string) {
     let live = true;
     const timers: Record<string, ReturnType<typeof setTimeout>> = {};
     pending.current = timers;
-    const save = (id: string) => {
-      const d = ds.items[id];
-      if (d) void saveDoc(store, DRAWING, drawingPath(wk, id), d).catch(() => undefined);
-    };
+    const save = async (id: string) => { const d = ds.items[id]; if (d) await saveDoc(store, DRAWING, drawingPath(wk, id), d).catch(() => undefined); };
     ds.onChange = (changed, removed, foldersChanged) => {
       setVersion(v => v + 1);
-      for (const id of changed) { clearTimeout(timers[id]); timers[id] = setTimeout(() => { delete timers[id]; save(id); }, 700); }
+      for (const id of changed) timers[id] ??= setTimeout(() => { delete timers[id]; void save(id); }, 400);
       for (const id of removed) { clearTimeout(timers[id]); delete timers[id]; void store.remove(drawingPath(wk, id)).catch(() => undefined); }
       if (foldersChanged) void saveDoc(store, DRAWING_FOLDERS, foldersPath(wk), { folders: ds.folderList() }).catch(() => undefined);
     };
@@ -31,7 +30,10 @@ export function useDrawings(store: Store, wk: string) {
       const f = (await loadDoc(store, DRAWING_FOLDERS, foldersPath(wk))).data.folders;
       if (live) { ds.load(items, f); setVersion(v => v + 1); setReady(true); }
     })().catch(() => { if (live) setReady(true); });
-    return () => { live = false; for (const id in timers) { clearTimeout(timers[id]); save(id); } ds.onChange = () => undefined; };
+    const all = () => Promise.all(Object.keys(timers).map(id => { clearTimeout(timers[id]); delete timers[id]; return save(id); })), hide = () => { if (document.visibilityState === 'hidden') void all(); };
+    if (store instanceof SyncStore) store.before.add(all);
+    document.addEventListener('visibilitychange', hide); window.addEventListener('pagehide', all);                 // the page is left: what was just drawn is saved first
+    return () => { live = false; void all(); if (store instanceof SyncStore) store.before.delete(all); document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', all); ds.onChange = () => undefined; };
   }, [ds, store, wk]);
   /** Live sync: a drawing (or the folders) changed on another device. A drawing this device is still saving wins. */
   const applyRemote = useCallback((id: string, d: Drawing | null) => {

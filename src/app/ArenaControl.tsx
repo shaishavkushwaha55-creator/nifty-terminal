@@ -7,6 +7,7 @@ import { daysTake } from '../core/arena/host';
 import { ROLES, ROLE_LIST, SPEEDS, type Role } from '../core/arena/rules';
 import type { Gateway } from '../core/storage/Gateway';
 import { Flows, Ranking } from './Arena';
+import { inviteLink } from './Invites';
 import { inr, inrWords, sgn } from './format';
 
 interface Person { uid: string; id: string; name: string; role: string; disabled: boolean }
@@ -26,8 +27,8 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
 
   useEffect(() => { if (!msg?.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
   if (hello === undefined) return <p className="note">Loading…</p>;
-  const h = hello, on = !!h && h.st !== 'ended', site = location.origin + location.pathname;
-  const share = m && h ? `Join "${h.name}" on MAARG, a trading competition with simulated money: ${site}  Open the link, choose "Create an account" and enter the code ${m.code}. Have an account already? Sign in, press the competition's name at the top and enter the code.` : '';
+  const h = hello, on = !!h && h.st !== 'ended';
+  const share = m && h ? `Join "${h.name}" on MAARG, a trading competition with simulated money: ${inviteLink(m.code)}\nThe link brings the code ${m.code} along. New here: create your account. Have one already: sign in, press the competition's name at the top and enter the code.` : '';
   const known = new Set(m?.players.filter(p => !p.out).map(p => p.uid) ?? []);
   return (
     <>
@@ -38,7 +39,7 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
     <div className="ac">
       {(!on || make) ? <Create busy={busy} onCreate={async b => { const ok = await act({ a: 'create', ...b }); if (ok) setMake(false); }} /> : h && m && (<>
         <section className="ac-now">
-          <div className="ac-line"><h3>{h.name}</h3><span className={'pill ' + (h.st === 'live' ? 'open' : 'closed')}>{STATE[h.st]}</span><span className="muted small">{h.players} player{h.players === 1 ? '' : 's'} · {h.day ? `market day ${h.day}${h.days ? ' of ' + h.days : ''}` : 'day 1 begins at the start'}</span></div>
+          <div className="ac-line"><h3>{h.name}</h3><span className={'pill ' + (h.st === 'live' ? 'open' : 'closed')}>{STATE[h.st]}</span><span className="muted small">{h.players} player{h.players === 1 ? '' : 's'} · {h.st === 'lobby' ? 'day 1 begins at 09:15 when you start it' : `market day ${h.day || 1}${h.days ? ' of ' + h.days : ''}`}</span></div>
           <div className="row-gap tight ac-buttons">
             {h.st === 'lobby' && <button className="btn primary big" disabled={busy} onClick={() => void act({ a: 'start' })}>Start now</button>}
             {h.st === 'live' && <button className="btn" disabled={busy} onClick={() => void act({ a: 'pause' })}>Pause</button>}
