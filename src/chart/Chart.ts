@@ -30,6 +30,8 @@ export interface PatchView {
   tpAvgG: number | null; slAvgG: number | null; ruler: string;
   /** an open paper position belongs to this patch: its entry line is drawn by the position, not by the patch */
   linked: boolean; closed: boolean;
+  /** a closed trade: its result in ₹ (0.30.0) */
+  result?: { text: string; up: boolean } | null;
 }
 /** An open paper position on the NIFTY chart (0.13.0): a thin line at the NIFTY level where it was entered, with live P&L. */
 export interface PositionLine { g0: number | null; p: number; text: string; pnl: number; pnlText: string }
@@ -67,7 +69,7 @@ export interface ChartCallbacks {
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
 interface View { bw: number; end: number | null; follow: boolean; off: number; autoY: boolean; ymin: number; ymax: number }
 
-export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode }
+export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode; /** Space for a bar at the top of the chart (px, 0.30.0): on a phone the favourites bar lies there, and the candles stay below it. */ topPad?: number }
 
 export class Chart {
   readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; ext: { g: number; p: number } | null } = {
@@ -257,7 +259,7 @@ export class Chart {
     ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
     const i0 = Math.max(0, Math.floor(this.iOfX(0)) - 1), i1 = Math.min(NB - 1, Math.ceil(this.iOfX(pw)) + 1);
     const showVol = st.vol && st.type === 'candle', flowFoot = st.type === 'flow' ? 34 : 0;
-    G.top = 28; G.bot = ph - (showVol ? ph * 0.2 : 10) - flowFoot;
+    G.top = 28 + (st.topPad ?? 0); G.bot = ph - (showVol ? ph * 0.2 : 10) - flowFoot;
     if (view.autoY) {
       let hi = -Infinity, lo = Infinity;
       for (let i = i0; i <= i1; i++) { const b = B[i]; if (b.h > hi) hi = b.h; if (b.l < lo) lo = b.l; }
@@ -273,8 +275,17 @@ export class Chart {
     ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
     for (let p = Math.ceil(G.ymin / pstep) * pstep; p <= G.ymax; p += pstep) { const y = Math.round(this.yOfP(p)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); }
     const lstep = Math.max(1, Math.ceil(90 / view.bw));
-    const tlabels: [number, string][] = [];
-    for (let i = Math.max(0, i0); i <= i1; i++) { if (i % lstep === 0) { const x = Math.round(this.xOfI(i)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); tlabels.push([x, this.timeLabel(B[i], i > 0 && B[i - 1].d !== B[i].d && typeof st.tf === 'number', lstep >= (st.tf === 'W' ? 4 : 15))]); } }
+    // The first candle of a day always carries its date, like TradingView: with 75 candles a day the regular steps rarely fell on it (0.30.0).
+    const tlabels: [number, string, boolean][] = [], intra = typeof st.tf === 'number'; let dayX = -1e9;
+    if (intra) for (let i = Math.max(1, i0); i <= i1; i++) if (B[i - 1].d !== B[i].d) { const x = Math.round(this.xOfI(i)) + 0.5; if (x - dayX > 60) { tlabels.push([x, this.timeLabel(B[i], true), true]); dayX = x; } }
+    const nd = tlabels.length; let k = 0;
+    for (let i = Math.max(0, i0); i <= i1; i++) if (i % lstep === 0) {
+      const x = Math.round(this.xOfI(i)) + 0.5; while (k < nd - 1 && tlabels[k + 1][0] <= x) k++;
+      if (nd && (Math.abs(x - tlabels[k][0]) <= 60 || (k < nd - 1 && tlabels[k + 1][0] - x <= 60))) continue;   // no room next to a date
+      tlabels.push([x, this.timeLabel(B[i], i > 0 && B[i - 1].d !== B[i].d && intra, lstep >= (st.tf === 'W' ? 4 : 15)), false]);
+    }
+    tlabels.sort((p, q) => p[0] - q[0]);
+    for (const [x] of tlabels) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); }
     if (showVol) {
       let mv = 1; for (let i = i0; i <= i1; i++) mv = Math.max(mv, B[i].v);
       const vh = ph * 0.18, bw = Math.max(1, view.bw * 0.7);
@@ -323,7 +334,7 @@ export class Chart {
     ctx.fillStyle = C.axis; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle';
     for (let p = Math.ceil(G.ymin / pstep) * pstep; p <= G.ymax; p += pstep) { const y = this.yOfP(p); if (y > 8 && y < ph - 8) ctx.fillText(pstep < 1 ? this.fmtP(p) : this.fmt0(p), pw + 6, y); }
     ctx.textAlign = 'center';
-    let lastX = -1e9; tlabels.forEach(([x, t]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillText(t, x, ph + axisH / 2); lastX = x; } });
+    let lastX = -1e9; tlabels.forEach(([x, t, day]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillStyle = day ? C.text : C.axis; ctx.fillText(t, x, ph + axisH / 2); lastX = x; } });
     ctx.textAlign = 'left';
     this.axisMarks();
     ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
@@ -496,13 +507,14 @@ export class Chart {
     return this.ds.order().filter(d => visibleOn(d, this.st.tf, this.ds!.folders));
   }
   private drawDrawings() {
-    const list = this.visibleDrawings();
+    const list = this.visibleDrawings(); this.tags = []; this.tagPaint = [];
     if (this.creating) {
       const c = this.creating;
       const os0 = this.oneShot ?? this.defaultFor(c.kind);
       list.push({ ...(os0 ?? {}), id: '_new', kind: c.kind, pts: toolPoints(c.kind) === 2 ? [c.a, c.b] : [c.a], style: os0?.style ?? this.style, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' });
     }
     for (const d of list) this.drawOne(d, this.sel.includes(d.id) || d.id === '_new');
+    for (const paint of this.tagPaint) { this.ctx.save(); paint(); this.ctx.restore(); }
     if (this.quick) {                                                 // quick measure: blue up, red down, like TradingView
       const q = this.quick, col = q.b.p >= q.a.p ? '#2962ff' : '#f23645';
       this.drawOne({ id: '_quick', kind: 'range', pts: [q.a, q.b], style: { color: col, width: 1, dash: false, fill: true }, folder: null, hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: '', updated: '' }, false);
@@ -584,10 +596,17 @@ export class Chart {
   /** Long/Short patch: TP zone, SL zone and entry line from start to end. Selected: labels with ₹, contract chip,
    *  average TP/SL times and the time ruler. Not selected: light colour and a small tag (design "Real desk"). */
   private patchBox(d: Drawing) {
-    const E = d.pts[0], T = d.pts[1], S = d.pts[2], x0 = this.px(E).x, x1 = this.px(T).x;
+    const E = d.pts[0], T = d.pts[1], S = d.pts[2], a = this.px(E).x, b = this.px(T).x, x0 = Math.min(a, b), out = this.endedAt(d); let x1 = Math.max(a, b);
+    if (out != null) { const bw = this.view.bw, x = this.xOfI(Math.floor(indexOfG(this.B, this.NB, out, this.span()) + 1e-6)) + bw / 2; x1 = Math.max(x0 + Math.max(7, bw), Math.min(x1, x)); }
     const yE = this.yOfP(E.p), yT = this.yOfP(T.p), yS = this.yOfP(S.p);
-    return { x0: Math.min(x0, x1), x1: Math.max(x0, x1), yE, yT, yS, top: Math.min(yT, yS), bot: Math.max(yT, yS) };
+    return { x0, x1, yE, yT, yS, top: Math.min(yT, yS), bot: Math.max(yT, yS) };
   }
+  /** A closed trade's patch ends where the trade ended (0.30.0), so finished trades do not cover the chart up to 15:15. Selected it
+   *  shows its whole plan. null: not closed, or closed before this was remembered. */
+  private endedAt(d: Drawing): number | null { return d.patch?.closed && d.patch.pos?.out != null && !this.sel.includes(d.id) ? d.patch.pos.out : null; }
+  /** Small tags drawn in this frame: a new one goes below the ones already there instead of over them. */
+  private tags: Box[] = [];
+  private tagPaint: (() => void)[] = [];
   private drawPatch(d: Drawing, sel: boolean) {
     const { ctx, C } = this, b = this.patchBox(d), v = this.patchView?.(d) ?? null, inTrade = !!d.patch?.inTrade;
     const a = inTrade || sel ? 1 : 0.6, w = Math.max(1, b.x1 - b.x0);
@@ -609,10 +628,17 @@ export class Chart {
     if (!v) return;
     ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
     if (!sel) {                                                                                       // small tag under the patch
-      const t = v.pid + (decided === 'tp' ? ' TP ✓' : decided === 'sl' ? ' SL ✗' : decided ? ' TP+SL' : '') + (v.warn ? ' ⚠' : '') + (v.closed ? ' closed' : v.inTrade ? '' : ' idea'), tw = ctx.measureText(t).width + 10;
-      ctx.fillStyle = C.bg; ctx.globalAlpha = 0.9; ctx.fillRect(b.x0, b.bot + 4, tw, 16); ctx.globalAlpha = 1;
-      ctx.strokeStyle = v.warn ? '#ffb020' : C.lbl; ctx.lineWidth = 1; ctx.strokeRect(b.x0 + 0.5, b.bot + 4.5, tw - 1, 15);
-      ctx.fillStyle = C.text; ctx.fillText(t, b.x0 + 5, b.bot + 12); return;
+      const done = v.closed && v.result, warn = v.warn && !v.closed, t0 = v.pid + (decided === 'tp' ? ' TP ✓' : decided === 'sl' ? ' SL ✗' : decided ? ' TP+SL' : '') + (warn ? ' ⚠' : '') + (done ? ' ' : v.closed ? ' closed' : v.inTrade ? '' : ' idea'), t1 = done ? v.result!.text : '';
+      const w0 = ctx.measureText(t0).width, tw = w0 + ctx.measureText(t1).width + 10, x = Math.max(0, Math.min(b.x0, this.G.pw - tw)), free = (y: number) => !this.tags.some(q => x < q.x1 + 2 && x + tw > q.x0 - 2 && y < q.y1 + 1 && y + 16 > q.y0 - 1);
+      let y = b.bot + 4; for (let k = 0; k < 8 && !free(y); k++) y += 17; if (!free(y) || y > this.G.ph - 16) { y = b.top - 20; for (let k = 0; k < 8 && !free(y); k++) y -= 17; } if (!free(y)) return;
+      this.tags.push({ x0: x, y0: y, x1: x + tw, y1: y + 16 });
+      this.tagPaint.push(() => {                                                                      // on top of all patches: another trade's box lay over the ₹
+        ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle'; ctx.setLineDash([]);
+        ctx.fillStyle = C.bg; ctx.globalAlpha = 0.9; ctx.fillRect(x, y, tw, 16); ctx.globalAlpha = 1;
+        ctx.strokeStyle = warn ? '#ffb020' : done ? (v.result!.up ? TP_COL : SL_COL) : C.lbl; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, 15);
+        ctx.fillStyle = C.text; ctx.fillText(t0, x + 5, y + 8); if (done) { ctx.fillStyle = v.result!.up ? TP_COL : SL_COL; ctx.fillText(t1, x + 5 + w0, y + 8); }
+      });
+      return;
     }
     const mono = '600 11px "JetBrains Mono", Consolas, monospace';
     const label = (yZone: number, l1: string, l2: string, pos: boolean, col: string) => {        // two lines in the middle of a zone
@@ -649,12 +675,13 @@ export class Chart {
    *  - before price trades at the entry of an idea patch: nothing fills, the panel says "entry pending". */
   private patchProgressDraw(d: Drawing, b: { x0: number; x1: number; yE: number; yT: number; yS: number; top: number; bot: number }, v: PatchView | null, sel: boolean): 'tp' | 'sl' | 'both' | null {
     const { ctx, C } = this, feed = this.feed;
-    const geo = geoOf(d.kind as 'long' | 'short', d.pts), up = geo.side === 'long', dir = up ? 1 : -1;
+    const geo = geoOf(d.kind as 'long' | 'short', d.pts), up = geo.side === 'long', dir = up ? 1 : -1, out = this.endedAt(d); if (out != null) geo.g1 = Math.min(geo.g1, Math.max(geo.g0 + 1, out + 1));      // what came after the exit does not count
     const m1 = feed.bars(1 as TF), last1 = m1.bars[m1.n - 1]; if (!last1) return null;
     const lo1 = lowerG(m1.bars, m1.n, geo.g0), hi1 = lowerG(m1.bars, m1.n, geo.g1);
     if (lo1 >= m1.n || lo1 >= hi1) return null;                                                // the patch has not started yet
     const running = last1.g >= geo.g0 && last1.g < geo.g1;
-    const pr = patchProgress(geo, m1.bars.slice(lo1, hi1), !!v?.linked, running ? feed.spot() : null);
+    const pr = patchProgress(geo, m1.bars.slice(lo1, hi1), !!v?.linked || !!d.patch?.pos, running ? feed.spot() : null);
+    if (out != null) { pr.decided = d.patch!.pos!.how ?? null; pr.gHit = pr.decided ? Math.min(geo.g1 - 1, out) : null; pr.nowPct = null; }      // a closed trade: what really closed it
     if (!pr.started) {
       if (sel) { ctx.font = '600 10.5px Manrope, Inter, sans-serif'; ctx.fillStyle = C.axis; ctx.textBaseline = 'bottom'; ctx.fillText(`entry pending · ${ptsText(Math.abs(feed.spot() - geo.en))} pts away`, b.x0 + 6, b.yE - 12); }
       return null;
@@ -703,6 +730,7 @@ export class Chart {
       ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.shadowColor = col; ctx.shadowBlur = 8;
       const lines = pr.decided === 'both' ? [b.yT, b.yS] : [y];
       for (const yy of lines) { ctx.beginPath(); ctx.moveTo(b.x0, yy); ctx.lineTo(xHitEnd, yy); ctx.stroke(); }
+      if (out != null && !sel) { ctx.restore(); return pr.decided; }                        // a closed trade: its tag says "TP ✓ +₹540", the time comes with a click
       ctx.shadowBlur = 0; ctx.font = '700 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
       const t = pr.decided === 'both' ? 'TP and SL in one minute' : `${pr.decided === 'tp' ? 'TP' : 'SL'} hit ${this.feed.hhmm(((pr.gHit as number) % 375 + 375) % 375)}`;
       const tw = ctx.measureText(t).width + 12, ty = pr.decided === 'sl' ? b.yS : b.yT, bx = Math.min(Math.max(b.x0, xHitEnd - tw / 2), b.x1 - tw);
@@ -823,7 +851,8 @@ export class Chart {
         break;
       }
       case 'long': case 'short': {
-        const q = this.patchBox(d), xs = P[0].x, xe = P[1].x, mid = { x: (xs + xe) / 2, y: (q.top + q.bot) / 2 };
+        const q = this.patchBox(d); if (this.endedAt(d) != null) { s.fill = { x0: q.x0, x1: q.x1, y0: q.top, y1: q.bot }; s.solid = true; break; }      // a closed trade: a click selects it, then its plan can be seen and changed
+        const xs = P[0].x, xe = P[1].x, mid = { x: (xs + xe) / 2, y: (q.top + q.bot) / 2 };
         [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }, { x: xs, y: q.yE }].forEach((c, h) => grip(h, c, h === 0 ? 'ew-resize' : h === 5 ? 'move' : cornerCursor(c, mid)));
         side('tp', xs, q.yT, xe, q.yT); side('sl', xs, q.yS, xe, q.yS); side('en', xs, q.yE, xe, q.yE); side('l', xs, q.top, xs, q.bot); side('r', xe, q.top, xe, q.bot);
         s.fill = { x0: q.x0, x1: q.x1, y0: q.top, y1: q.bot }; s.solid = true; break;
@@ -839,7 +868,7 @@ export class Chart {
     return this.visibleDrawings().filter(d => !only || only.includes(d.id)).reverse().map(d => ({ id: d.id, shape: this.shapeOf(d), selected: this.sel.includes(d.id), locked: isLocked(d, this.ds!.folders) }));
   }
   /** Does pressing here drag the drawing? Its inside only when it is selected (a patch or a text always); otherwise the chart scrolls. */
-  private grabs(h: Hit | null) { return !!h && (h.z.k !== 'fill' || h.selected || !!this.ds && ['long', 'short', 'text'].includes(this.ds.items[h.id]?.kind)); }
+  private grabs(h: Hit | null) { return !!h && (h.z.k !== 'fill' || h.selected || !!this.ds && ['long', 'short', 'text'].includes(this.ds.items[h.id]?.kind) && this.endedAt(this.ds.items[h.id]) == null); }
   /** A drawing's extent on screen, for selection by area. */
   private extent(d: Drawing): Box {
     const s = this.shapeOf(d), q: Pt[] = [...s.grips, ...s.sides.flatMap(e => [e.a, e.b]), ...s.lines.flat(), ...(s.fill ? [{ x: s.fill.x0, y: s.fill.y0 }, { x: s.fill.x1, y: s.fill.y1 }] : [])];

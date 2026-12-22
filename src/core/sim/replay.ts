@@ -5,7 +5,7 @@
 // Prices use the same option model and account code as everywhere else (pricing.ts, paper.ts).
 import type { Bar, Instrument, Market, Quote } from './market';
 import { expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
-import { cancelOrder, check, closePos, mtm, newAccount, place, setState, stateOf, type PaperMarket } from './paper';
+import { cancelOrder, check, closePos, mtm, newAccount, place, setState, stateOf, tidy, type PaperMarket } from './paper';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type ReplayTf = number | 'D' | 'W' | 'M';
@@ -129,7 +129,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const dayStamp = () => { const d = now().date; return `${dlabel(now().d)} '${String(d.getFullYear()).slice(2)}`; };
   /** An order placed between candles is stamped with the clock (10:35 after the 10:34 minute); a fill inside a minute with that minute. */
   const stamp = () => dayStamp() + ' ' + hhmm(now().m + (px == null ? 1 : 0));
-  const view: PaperMarket = { spot, quote: (x: any) => quote(x), T, stamp, cursor: () => M[i].g, iname: mk.iname };
+  const view: PaperMarket = { spot, quote: (x: any) => quote(x), T, stamp, cursor: () => M[i].g, iname: mk.iname, strict: true };
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) lockI = i; return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;
@@ -194,7 +194,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     /** The minute the account last changed (−1: never). */
     lockIndex: () => lockI,
     state: (): ReplayState => ({ g: M[i].g, lockG: lockI < 0 ? null : M[lockI].g, paper: stateOf(A) }),
-    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); px = null; lockI = s.lockG == null ? -1 : mk.idxOfG(s.lockG); if (s.paper) setState(A, s.paper); }
+    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); px = null; lockI = s.lockG == null ? -1 : mk.idxOfG(s.lockG); if (s.paper) { setState(A, s.paper); tidy(A); } }
   };
 }
 export type ReplayMarket = ReturnType<typeof makeReplay>;

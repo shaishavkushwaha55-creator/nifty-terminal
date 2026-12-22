@@ -9,7 +9,7 @@ interface Queued { day: number; inDay: number; last: number; hi: number; lo: num
 
 const clockOf = (t: number) => { const m = 555 + (t % DAY); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
 const emptyCandle = (t: number, day: number, o: number): Candle =>
-  ({ t, m: t % DAY, day, time: clockOf(t), o, h: o, l: o, c: o, v: 0, buyV: 0, sellV: 0, fp: {}, agg: {}, pas: {}, stopV: 0, ev: [] });
+  ({ t, m: t % DAY, day, time: clockOf(t), o, h: o, l: o, c: o, v: 0, buyV: 0, sellV: 0, fp: null as unknown as Candle['fp'], agg: {}, pas: {}, stopV: 0, ev: [] });      // who bought and who sold is not on the tape: no delta, instead of a delta of 0 (0.30.0)
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class TapeEngine {
@@ -24,6 +24,8 @@ export class TapeEngine {
   P: any = { mm: { q: 0, c: 0 }, hf: { q: 0, c: 0 }, rt: { q: 0, c: 0 }, nz: { q: 0, c: 0 }, you: { q: 0, c: 0 }, bp: { q: 0, c: 0 } };
   volEW = 0; liq = 1; liqLow = false; iv = 0.12; hf: any = { st: 'idle', until: 0 }; dayN = 0; day0: any = {};
   ctl: any = { ...SMART_DEFAULTS }; ended = false; hfPnl0 = 0; flow = 0; pending = null; you = { avg: 0, real: 0 };
+  /** Competitions with a live market (0.30.0): see SimState. */
+  ivx = 0; touch: [number, number] | null = null;
   private queue: Queued[] = [];
   /** The price after the last step that has arrived (played or not): where the next tape text continues from. */
   private tail: number;

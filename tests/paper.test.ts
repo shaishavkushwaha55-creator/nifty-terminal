@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { SimSource } from '../src/core/data/SimSource';
-import { roundTripCharges } from '../src/core/calc/charges';
+import { futuresCharges, roundTripCharges } from '../src/core/calc/charges';
 import { MemoryStore } from '../src/core/storage/Store';
 import { loadDoc, saveDoc } from '../src/core/storage/docs';
 import { PATHS, SIM_WORLD } from '../src/core/storage/schemas';
@@ -57,12 +57,18 @@ describe('paper trading', () => {
     expect(c.charges).toBeCloseTo(roundTripCharges(c.exit, entry, 65).total, 2);
   });
 
-  it('futures trades are recorded without charges (not counted yet)', () => {
+  it('futures trades are charged with the futures rates (0.30.0)', () => {
     const s = live();
     s.placeOrder({ instrument: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' });
     s.advance(40);
     s.exitPosition('FUT');
-    expect(s.closedTrades()[0].charges).toBeNull();
+    const [c] = s.closedTrades();
+    expect(c.charges).toBeCloseTo(futuresCharges(c.entry, c.exit, 65).total, 2);
+    s.placeOrder({ instrument: { type: 'FUT' }, side: -1, lots: 2, type: 'MKT' });
+    s.advance(40);
+    s.exitPosition('FUT');
+    const [d] = s.closedTrades();
+    expect(d.charges).toBeCloseTo(futuresCharges(d.exit, d.entry, 130).total, 2);       // sold first, bought back later
   });
 
   it('a bracket on premium: one side fills, the other is cancelled', () => {
@@ -201,5 +207,96 @@ describe('paper fills follow the market path (0.15.1)', () => {
       b.advance(10);                                             // one that asks rarely
     }
     expect(a.quote(inst)).toEqual(b.quote(inst));
+  });
+});
+
+// ----- 0.30.0: found while testing the terminal like a user -----
+describe('money and exits stay right (0.30.0)', () => {
+  const balance = (s: SimSource) => s.getBalance().available;
+  it('the balance is after charges: capital + result − charges − premium of what is held', () => {
+    const s = live(), inst = atmCE(s);
+    s.placeOrder({ instrument: inst, side: 1, lots: 4, type: 'MKT' });
+    s.advance(100);
+    s.placeOrder({ instrument: inst, side: -1, lots: 1, type: 'MKT' });            // a part of it is sold
+    const [c] = s.closedTrades(), [p] = s.positionsDetailed();
+    expect(p.lots).toBe(3);
+    expect(balance(s)).toBe(Math.round(500000 + c.gross - (c.charges as number) - p.avg * p.qty));
+    s.exitPosition(p.key);
+    const all = s.closedTrades(); expect(all).toHaveLength(2);
+    expect(balance(s)).toBe(Math.round(500000 + all.reduce((a, x) => a + x.gross - (x.charges as number), 0)));
+  });
+  it('an account saved before 0.30.0: the charges of its trades count from now on', () => {
+    const a = live(), inst = atmCE(a); a.placeOrder({ instrument: inst, side: 1, lots: 2, type: 'MKT' }); a.advance(60); a.exitPosition(a.positionsDetailed()[0].key);
+    const snap = JSON.parse(JSON.stringify(a.paperSnapshot())); delete snap.state.ch;
+    const b = live(); b.restorePaper(snap); expect(balance(b)).toBe(balance(a));
+  });
+  it('after a part was sold by hand, target and stop cover only what is left, and never open a new position', () => {
+    const s = live(), inst = atmCE(s), ask = s.quote(inst).ask;
+    s.placeOrder({ instrument: inst, side: 1, lots: 5, type: 'MKT', bracket: { target: ask + 4, stop: ask - 4 } });
+    s.placeOrder({ instrument: inst, side: -1, lots: 3, type: 'MKT' });
+    expect(s.openOrders().map(o => o.qty)).toEqual([130, 130]);                    // 2 of 5 lots
+    for (let i = 0; i < 600 && s.openOrders().length; i++) s.advance(5);
+    expect(s.positionsDetailed()).toHaveLength(0); expect(s.closedTrades()[0].lots).toBe(2);
+  });
+  it('an order that only closes gets no target or stop; one that turns the position gets them for the new part', () => {
+    const s = live(), inst = atmCE(s), q = s.quote(inst);
+    s.placeOrder({ instrument: inst, side: 1, lots: 3, type: 'MKT' });
+    s.placeOrder({ instrument: inst, side: -1, lots: 2, type: 'MKT', bracket: { target: q.bid - 5, stop: q.bid + 5 } });
+    expect(s.openOrders()).toHaveLength(0); expect(s.positionsDetailed()[0].lots).toBe(1);
+    s.placeOrder({ instrument: inst, side: -1, lots: 3, type: 'MKT', bracket: { target: q.bid - 5, stop: q.bid + 5 } });
+    expect(s.positionsDetailed()[0].lots).toBe(-2); expect(s.openOrders().map(o => [o.side, o.qty])).toEqual([[1, 130], [1, 130]]);
+  });
+  it('two entries with their own exits: a part sold by hand comes off the older one', () => {
+    const s = live(), inst = atmCE(s), ask = s.quote(inst).ask, far = { target: ask + 60, stop: Math.max(0.05, ask - 60) };
+    s.placeOrder({ instrument: inst, side: 1, lots: 2, type: 'MKT', bracket: far }); s.placeOrder({ instrument: inst, side: 1, lots: 3, type: 'MKT', bracket: { target: ask + 61 } });
+    s.placeOrder({ instrument: inst, side: -1, lots: 1, type: 'MKT' });
+    expect(s.openOrders().map(o => [o.price ?? o.trigger, o.qty / 65])).toEqual([[ask + 60, 1], [far.stop, 2], [ask + 61, 3]]);      // targets 1 + 3 for 4 lots; the only stop keeps its 2
+  });
+  it('waiting buy orders keep their money: two of them cannot spend the same cash', () => {
+    const s = live(), inst = atmCE(s), q = s.quote(inst), px = Math.round(q.bid * 0.9), lots = Math.floor(300000 / (px * 65));
+    expect(s.placeOrder({ instrument: inst, side: 1, lots, type: 'LMT', price: px }).ok).toBe(true);
+    expect(balance(s)).toBe(Math.round(500000 - px * 65 * lots));
+    expect(s.placeOrder({ instrument: inst, side: 1, lots, type: 'LMT', price: px }).message).toMatch(/^Not enough paper balance/);
+    s.cancelOrder(s.openOrders()[0].id); expect(balance(s)).toBe(500000);
+  });
+  it('a waiting stop order whose price jumped beyond the money is cancelled, and the player is told', () => {
+    const s = live(), inst = atmCE(s), q = s.quote(inst); let said = ''; s.onNote = t => { said = t; };
+    const trig = Math.round((q.ltp + 1) * 20) / 20, lots = Math.min(200, Math.floor(500000 / (trig * 65)));
+    expect(s.placeOrder({ instrument: inst, side: 1, lots, type: 'SL', trigger: trig }).ok).toBe(true);
+    s.setCapital(trig * 65 * lots - 5000);                                         // the money is not there any more when the price comes
+    for (let i = 0; i < 4000 && s.openOrders().length; i++) s.advance(1);
+    expect(s.openOrders()).toHaveLength(0); expect(s.positionsDetailed()).toHaveLength(0); expect(said).toMatch(/was cancelled when its price came: it needed ₹/);
+  });
+  it('Exit closes the position with its target and stop, but another waiting order stays (like at a broker)', () => {
+    const s = live(), inst = atmCE(s), ask = s.quote(inst).ask;
+    s.placeOrder({ instrument: inst, side: 1, lots: 1, type: 'MKT', bracket: { target: ask + 50, stop: ask - 40 } });
+    s.placeOrder({ instrument: inst, side: 1, lots: 1, type: 'LMT', price: Math.round(ask * 0.5) });
+    s.exitPosition(s.positionsDetailed()[0].key);
+    expect(s.openOrders().map(o => [o.type, o.exit])).toEqual([['LMT', false]]);
+  });
+  it('buying back a sold option needs no cash, only the lots beyond it do', () => {
+    const s = live(), inst = atmCE(s); s.setCapital(1000);
+    expect(s.placeOrder({ instrument: inst, side: -1, lots: 2, type: 'MKT' }).ok).toBe(true);
+    expect(s.placeOrder({ instrument: inst, side: 1, lots: 3, type: 'MKT' }).message).toMatch(/^Not enough paper balance/);
+    expect(s.placeOrder({ instrument: inst, side: 1, lots: 2, type: 'MKT' }).ok).toBe(true); expect(s.positionsDetailed()).toHaveLength(0);
+  });
+  it('an account saved before 0.30.0 with a target for more lots than are left: put right when opened, the target opens nothing new', () => {
+    const s = live(), inst = atmCE(s), q = s.quote(inst); s.placeOrder({ instrument: inst, side: 1, lots: 5, type: 'MKT', bracket: { target: q.ask + 1, stop: 1 } });
+    const snap: any = JSON.parse(JSON.stringify(s.paperSnapshot())), st = snap.state, k = Object.keys(st.pos)[0]; st.pos[k].q = 130;                    // three of five lots sold by hand under the old rules: the exits stayed at five
+    st.orders.push({ ...st.orders[0], id: 99, inst: { ...st.orders[0].inst, K: st.orders[0].inst.K + 500 }, grp: 'g99' });                              // and one for a position that is gone
+    const t = live(); t.restorePaper(snap); expect(t.openOrders().map(o => o.qty)).toEqual([130, 130]);
+    for (let i = 0; i < 4000 && t.positionsDetailed().length && t.positionsDetailed()[0].qty === 130; i++) t.advance(5);
+    expect(t.positionsDetailed()).toHaveLength(0); expect(t.closedTrades()[0]).toMatchObject({ lots: 2 });
+  });
+  it('every position has its own number: adding and selling a part keep it, a new one starts after the exit or a turn', () => {
+    const s = live(), inst = atmCE(s), go = (side: 1 | -1, lots: number) => expect(s.placeOrder({ instrument: inst, side, lots, type: 'MKT' }).ok).toBe(true), n = () => s.positionsDetailed()[0]?.n;
+    go(1, 2); expect(n()).toBe(1); go(1, 1); go(-1, 2); expect(n()).toBe(1); go(-1, 1); expect(n()).toBeUndefined();
+    go(1, 1); expect(n()).toBe(2); go(-1, 2); expect(n()).toBe(3); go(1, 1);                         // the same minute and the same prices; 2 turned into a short: 3
+    expect(s.closedTrades().map(t => t.pn).sort()).toEqual([1, 1, 2, 3]);
+  });
+  it('a device with an older version saved in between: the numbers go on, none is used twice, and the charges stay in the balance', () => {
+    const s = live(), inst = atmCE(s), go = (x: SimSource, side: 1 | -1) => expect(x.placeOrder({ instrument: inst, side, lots: 1, type: 'MKT' }).ok).toBe(true); go(s, 1); go(s, -1); go(s, 1); go(s, -1); go(s, 1);
+    const snap: any = JSON.parse(JSON.stringify(s.paperSnapshot())), bal = s.getBalance().available; delete snap.state.pn; delete snap.state.ch;                                             // 0.29.0 does not know these two
+    const t = live(); t.restorePaper(snap); expect(t.getBalance().available).toBe(bal); expect(t.positionsDetailed()[0].n).toBe(3); go(t, -1); go(t, 1); expect(t.positionsDetailed()[0].n).toBe(4);
   });
 });

@@ -2,18 +2,23 @@
 // to do. Before, the MULTI switch was hidden until a competition ran, so nobody could tell that the mode exists.
 import { useEffect, useState } from 'react';
 import { gatewayLink } from '../core/storage/Gateway';
+import type { Hello } from '../core/arena/ArenaFeed';
 import { useDialog } from './inputs';
 
 export type MultiStatus =
-  | { k: 'on'; name: string }                                // a competition is running
-  | { k: 'none'; organizer: boolean }                        // the gatekeeper is ready, no competition runs
-  | { k: 'old' }                                             // the gatekeeper is older than version 3
-  | { k: 'site' };                                           // not the website version (no gatekeeper here)
+  | { k: 'site' }                                            // not the website version (no gatekeeper here)
+  | { k: 'gate'; organizer: boolean; version: number;
+      /** A competition with a live market (gatekeeper 4), and whether this person can open it. */
+      hello: Hello | null; mayOpen: boolean;
+      /** The name of a running competition of the older kind (real clock, prices made in advance). */
+      older: string | null; here: 'arena' | 'older' | null };
 
 interface Props {
   mode: 'sim' | 'multi'; multi: MultiStatus;
-  onMode: (m: 'sim' | 'multi') => void;
-  /** Opens Master Control on its Multiplayer tab (the organizer only). */
+  onMode: (m: 'sim' | 'multi', older?: boolean) => void;
+  /** Opens the competition's window (join, role, past ones). */
+  onComp: () => void;
+  /** Opens Master Control on its Competition tab (the organizer only). */
   onMaster: () => void;
   onClose: () => void;
 }
@@ -22,11 +27,11 @@ interface Props {
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
+export function ModeDialog({ mode, multi, onMode, onComp, onMaster, onClose }: Props) {
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
-  const old = multi.k === 'old';
+  const g = multi.k === 'gate' ? multi : null, h = g?.hello && g.hello.st !== 'ended' ? g.hello : null, old = !!g && g.version < 4 && g.organizer;      // the gatekeeper needs its new file
   useEffect(() => {
     if (!old) return;
     let live = true;
@@ -50,23 +55,25 @@ export function ModeDialog({ mode, multi, onMode, onMaster, onClose }: Props) {
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
-              <span className={'pill ' + (multi.k === 'on' ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : multi.k === 'on' ? 'Running' : multi.k === 'none' ? 'No competition now' : multi.k === 'old' ? 'One setup step left' : 'On the website'}</span></div>
-            <p>One simulated NIFTY for you and your friends on the real Indian clock (Mon–Fri 09:15–15:30), ₹5,00,000 each, ranked by equity.</p>
-            {(multi.k === 'on' || multi.k === 'none') && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
-            {multi.k === 'on' && mode !== 'multi' && <button className="btn primary" onClick={() => go('multi')}>Open {multi.name || 'Multiplayer'}</button>}
-            {multi.k === 'none' && (multi.organizer
-              ? <><p className="muted small">Start one in Master Control → Multiplayer. Friends join with an invite code (Master Control → Invite codes).</p><button className="btn primary" onClick={onMaster}>Open Master Control</button></>
-              : <p className="muted small">The organizer starts it. This switch turns on by itself within a minute.</p>)}
-            {multi.k === 'site' && <p className="muted small">Multiplayer runs on the MAARG website, where you sign in with your own ID.</p>}
-            {multi.k === 'old' && (<>
-              <p className="muted small">Your gatekeeper in Google is still the older version. Update it once; your data stays where it is.</p>
+              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: 'Live now', paused: 'Paused', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
+            <p>One simulated NIFTY for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
+            {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
+            {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}
+            {g?.older && <div className="mode-comp"><span><b>{g.older}</b><br /><small className="muted">older kind: real clock, Mon–Fri 09:15–15:30</small></span>{g.here !== 'older' && <button className={'btn' + (h ? '' : ' primary')} onClick={() => { onClose(); onMode('multi', true); }}>Open</button>}</div>}
+            {g && !h && !g.older && !old && (g.organizer
+              ? <button className="btn primary" onClick={onMaster}>Create a competition</button>
+              : <p className="muted small">When the Master starts one, a small sign appears in the top bar.</p>)}
+            {g && g.version >= 4 && <button className="link-btn" onClick={onComp}>Past competitions</button>}
+            {multi.k === 'site' && <p className="muted small">Competitions run on the MAARG website, where you sign in with your own ID.</p>}
+            {old && (<>
+              <p className="muted small"><b>One step left for competitions at any time, roles and registration:</b> your gatekeeper in Google is still the older version. Update it once; your data and a running competition stay as they are.</p>
               <ol className="mode-steps">
                 <li><button className="btn small" onClick={copy} disabled={!code && copied !== 'fail'}>{copied === 'ok' ? 'Copied ✓' : 'Copy the new Code.gs'}</button>
                   {copied === 'ok' && <span className="muted small"> {code!.length.toLocaleString('en-IN')} characters copied.</span>}
                   {copied === 'fail' && <span className="muted small"> Could not copy here. <a href={CODE_FILE} target="_blank" rel="noopener noreferrer">Open the file</a>, select everything (Ctrl+A) and copy it.</span>}</li>
                 <li>Open <a href="https://script.google.com/home" target="_blank" rel="noopener noreferrer">script.google.com</a> → project <b>NIFTY Terminal Gatekeeper</b> → Code.gs: select everything (Ctrl+A), paste (Ctrl+V), save (Ctrl+S).</li>
                 <li><b>Deploy → Manage deployments</b> → choose the one whose URL has <span className="mono">{linkId ? linkId + '…' : 'this website\'s link'}</span> → <b>pencil → Version: New version → Deploy.</b> The link stays the same.</li>
-                <li>Refresh this page. The shield button (Master Control) appears in the top bar: open <b>Multiplayer</b> and press <b>Start</b>.</li>
+                <li>Refresh this page, open Master Control (the shield in the top bar) → <b>Competition</b> and press <b>Create</b>.</li>
               </ol>
             </>)}
           </section>

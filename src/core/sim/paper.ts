@@ -1,7 +1,9 @@
 // The paper account (0.21.1): orders, fills, brackets, NIFTY-level exits, expiry settlement and the closed-trade
 // records, as plain functions over an account object and a view of the market. The terminal's own market (market.ts)
 // and the gatekeeper's Multiplayer fills use this same code. Moved here unchanged from market.ts.
-import { roundTripCharges } from '../calc/charges';
+// 0.30.0: a target or stop never covers more than what is held, an order that only closes gets no target or stop of its own,
+// charges of futures, and (the private account) cash that waiting buy orders need is not offered twice.
+import { futuresCharges, roundTripCharges } from '../calc/charges';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface PaperMarket {
@@ -16,33 +18,48 @@ export interface PaperMarket {
   /** The minute now (global), kept with a position for the chart. */
   cursor(): number;
   iname(inst: any): string;
+  /** The expiry's last trade is over (15:30), 0.30.0. Without it: as soon as T is 0, at the start of the last minute. */
+  over?(exp: number): boolean;
+  /** Money is checked again when a waiting order's price comes (the private account and Bar Replay; 0.30.0). */
+  strict?: boolean;
 }
 export const ikey = (i: any) => i.type === 'FUT' ? 'FUT' : `${i.exp}|${i.K}|${i.type}`;
-export const newAccount = (lot = 65, cash0 = 500000): any => ({ lot, cash0, real: 0, pos: {}, orders: [], trades: [], closed: [], nid: 1, cid: 1, ver: 0, log: [] });
+export const newAccount = (lot = 65, cash0 = 500000): any => ({ lot, cash0, real: 0, ch: 0, pos: {}, orders: [], trades: [], closed: [], nid: 1, cid: 1, ver: 0, log: [] });
 
-/** Zerodha option charges for one closed piece (buy + sell orders). Futures: not counted yet (null). */
-export function closeCharges(inst: any, dir: number, entry: number, exit: number, qty: number): number | null {
-  if (inst.type === 'FUT') return null;
-  const c = dir > 0 ? roundTripCharges(entry, exit, qty) : roundTripCharges(exit, entry, qty);
+/** Zerodha charges for one closed piece (buy + sell orders). Futures trades closed before 0.30.0 have null: not counted then. */
+export function closeCharges(inst: any, dir: number, entry: number, exit: number, qty: number): number {
+  const f = inst.type === 'FUT' ? futuresCharges : roundTripCharges, c = dir > 0 ? f(entry, exit, qty) : f(exit, entry, qty);
   return Math.round(c.total * 100) / 100;
+}
+/** Targets and stops never cover more than what is held: after a part of the position was closed by hand the newest entries keep
+ *  theirs. Without this a target could sell more than was left and open a new position the other way. */
+function trim(A: any, k: string) {
+  const p = A.pos[k], side = p && p.q ? -Math.sign(p.q) : 0, over = (o: any) => o.type === 'LMT' ? 0 : o.type === 'SL' ? 1 : /target/i.test(o.why || '') ? 2 : 3;
+  for (let f = 0; f < 4; f++) {
+    let left = p ? Math.abs(p.q) : 0;
+    for (const o of A.orders.filter((x: any) => x.exit && ikey(x.inst) === k && over(x) === f).reverse()) { const n = o.side === side ? Math.min(o.qty, left) : 0; if (n !== o.qty) { o.qty = n; o.lots = n / A.lot; } left -= n; }
+  }
+  A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k && o.qty <= 0));
 }
 
 export function fill(A: any, m: PaperMarket, inst: any, side: number, qty: number, px: number, why?: string) {
   const spot = () => m.spot(), stamp = () => m.stamp();
   const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q;
-  if (q === 0 || Math.sign(q) === side) { if (q === 0) { p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
+  const open = () => { A.pn = (A.pn || 0) + 1; p.n = A.pn; };                   // every position has its own number (0.30.0): the chart tells two trades in one contract apart
+  if (q === 0 || Math.sign(q) === side) { if (q === 0) { open(); p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
   else {
     const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir; p.real += r; A.real += r;
     A.closed.unshift({ id: A.cid++, name: m.iname(inst), inst, dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px,
       pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl),
-      openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot() });
+      openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot(), ...(p.n ? { pn: p.n } : {}) });
+    A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
     if (A.closed.length > 5000) A.closed.pop();
-    if (qty > Math.abs(q)) { p.avg = px; p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
+    if (qty > Math.abs(q)) { open(); p.avg = px; p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
   }
   p.q += side * qty; if (p.q === 0) p.avg = 0;
   A.ver++;
   A.trades.unshift({ t: stamp(), name: m.iname(inst), side, qty, px, why: why || '' }); if (A.trades.length > 200) A.trades.pop();
-  if (p.q === 0) A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k));
+  if (A.orders.some((o: any) => o.exit && ikey(o.inst) === k)) trim(A, k);
 }
 
 /** A new order: null when accepted (a market order fills at once), or why not. */
@@ -59,23 +76,31 @@ export function place(A: any, m: PaperMarket, o: any): string | null {
 }
 
 export function exec(A: any, m: PaperMarket, ord: any, px: number) {
-  fill(A, m, ord.inst, ord.side, ord.qty, px, ord.exit ? ord.why : ord.src);
-  if (ord.exit) { A.orders = A.orders.filter((o: any) => o.grp !== ord.grp); return; }
-  const sp = m.spot(), grp = 'g' + ord.id, base = { inst: ord.inst, side: -ord.side, qty: ord.qty, exit: true, grp, t: m.stamp() };
+  const k = ikey(ord.inst), had = A.pos[k]?.q || 0;
+  if (ord.exit) { A.orders = A.orders.filter((o: any) => o.grp !== ord.grp); const n = Math.sign(had) === -ord.side ? Math.min(ord.qty, Math.abs(had)) : 0; if (n > 0) fill(A, m, ord.inst, ord.side, n, px, ord.why); return; }
+  if (m.strict && ord.type !== 'MKT') {                          // its price came: is the money (still) there? A broker refuses it the same way
+    const opens = ord.inst.type === 'FUT' || ord.side < 0 ? 0 : had < 0 ? Math.max(0, ord.qty + had) : ord.qty, free = freeCash(A);
+    if (opens * px > free + 0.5) { A.ver++; A.note = { n: (A.note?.n || 0) + 1, text: `Your waiting order (buy ${m.iname(ord.inst)}) was cancelled when its price came: it needed ₹${Math.round(opens * px).toLocaleString('en-IN')}, available ₹${Math.max(0, Math.round(free)).toLocaleString('en-IN')}.` }; return; }
+  }
+  fill(A, m, ord.inst, ord.side, ord.qty, px, ord.src);
+  const now = A.pos[k]?.q || 0, opened = Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0; if (!(opened > 0)) return;      // it only closed something: no target or stop needed
+  const sp = m.spot(), grp = 'g' + ord.id, base = { inst: ord.inst, side: -ord.side, qty: opened, lots: opened / A.lot, exit: true, grp, t: m.stamp() };
   if (ord.tgt) A.orders.push(Object.assign({ id: A.nid++, type: 'LMT', px: ord.tgt, why: 'Target hit' }, base));
   if (ord.sl) A.orders.push(Object.assign({ id: A.nid++, type: 'SL', trig: ord.sl, why: 'Stop-loss hit' }, base));
   if (ord.ulTP) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulTP, dir: Math.sign(ord.ulTP - sp) || 1, why: 'Nifty target level hit' }, base));
   if (ord.ulSL) A.orders.push(Object.assign({ id: A.nid++, type: 'ULX', lvl: ord.ulSL, dir: Math.sign(ord.ulSL - sp) || -1, why: 'Nifty stop level hit' }, base));
+  trim(A, k);
 }
 
 /** Settles expired options at their intrinsic value and fills every order whose condition is met now. hi/lo: the
  *  highest and lowest NIFTY traded in the step just played (a NIFTY-level order triggers on any of them, 0.15.1). */
 export function check(A: any, m: PaperMarket, hi: number, lo: number) {
-  const sp = m.spot();
-  for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && m.T(p.inst.exp) <= 0) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
-  for (const o of A.orders.slice()) {
+  const sp = m.spot(), over = (exp: number) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
+  for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && over(p.inst.exp)) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
+  const stopFirst = (o: any) => (o.type === 'ULX' && /stop/i.test(o.why || '') ? 0 : 1);           // target and stop level both inside one step: the stop counts
+  for (const o of A.orders.slice().sort((a: any, b: any) => stopFirst(a) - stopFirst(b))) {
     if (!A.orders.includes(o)) continue;
-    if (o.inst.type !== 'FUT' && m.T(o.inst.exp) <= 0) { A.orders = A.orders.filter((x: any) => x !== o); A.ver++; continue; }
+    if (o.inst.type !== 'FUT' && over(o.inst.exp)) { A.orders = A.orders.filter((x: any) => x !== o); A.ver++; continue; }
     if (o.type === 'ULX') {
       if (o.dir > 0 ? hi >= o.lvl : lo <= o.lvl) { const q = m.quote(o.inst); A.orders = A.orders.filter((x: any) => x !== o); exec(A, m, o, o.side > 0 ? q.ask : q.bid); }
       continue;
@@ -86,19 +111,30 @@ export function check(A: any, m: PaperMarket, hi: number, lo: number) {
   }
 }
 export function cancelOrder(A: any, id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o && !(o.grp && x.grp === o.grp && o.exit)); A.ver++; }
-export function closePos(A: any, m: PaperMarket, k: string) { const p = A.pos[k]; if (!p || !p.q) return; const q = m.quote(p.inst); A.orders = A.orders.filter((o: any) => ikey(o.inst) !== k); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
+export function closePos(A: any, m: PaperMarket, k: string) { const p = A.pos[k]; if (!p || !p.q) return; const q = m.quote(p.inst); A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k)); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
 export function mtm(A: any, m: PaperMarket) { let u = 0; for (const k in A.pos) { const p = A.pos[k]; if (p.q) { const q = m.quote(p.inst); u += (q.ltp - p.avg) * p.q; } } return { real: A.real, unreal: u, total: A.real + u }; }
 /** The account as plain data, and putting it back. */
-export function stateOf(A: any) { return JSON.parse(JSON.stringify({ real: A.real, pos: A.pos, orders: A.orders, trades: A.trades, closed: A.closed, nid: A.nid, cid: A.cid })); }
+export function stateOf(A: any) { return JSON.parse(JSON.stringify({ real: A.real, ch: A.ch || 0, pn: A.pn || 0, pos: A.pos, orders: A.orders, trades: A.trades, closed: A.closed, nid: A.nid, cid: A.cid })); }
 export function setState(A: any, s: any) {
   if (!s) return;
   const c = JSON.parse(JSON.stringify(s));
   A.real = +c.real || 0; A.pos = c.pos || {}; A.orders = c.orders || []; A.trades = c.trades || []; A.closed = c.closed || [];
   A.nid = c.nid || 1; A.cid = c.cid || 1; A.ver++;
+  A.pn = c.pn || [...Object.values(A.pos).map((p: any) => p.n || 0), ...A.closed.map((x: any) => x.pn || 0)].reduce((m: number, n: number) => Math.max(m, n), 0);      // saved in between by a device with an older version: go on after the highest number
+  A.ch = c.ch != null ? +c.ch : Math.round(A.closed.reduce((n: number, x: any) => n + (x.charges || 0), 0) * 100) / 100;      // saved before 0.30.0: the charges of its trades
 }
+/** An account saved before 0.30.0 can hold targets and stops for more lots than are left, or for a position that is gone: put right when it is opened. */
+export function tidy(A: any) { for (const k of new Set<string>(A.orders.filter((o: any) => o.exit).map((o: any) => ikey(o.inst)))) trim(A, k); }
 /** Cash: starting capital + booked P&L − premium locked in open option buys (as the terminal shows it). */
 export function available(A: any) {
   let locked = 0;
   for (const k in A.pos) { const p = A.pos[k]; if (p.q > 0 && p.inst.type !== 'FUT') locked += p.avg * p.q; }
   return A.cash0 + A.real - locked;
+}
+/** The private account's cash for a new order (0.30.0): after charges, and without what the waiting buy orders will need, so two
+ *  waiting orders can never spend the same money. */
+export function freeCash(A: any) {
+  let wait = 0;
+  for (const o of A.orders) if (!o.exit && o.side > 0 && o.inst.type !== 'FUT') { const had = A.pos[ikey(o.inst)]?.q || 0; wait += (o.type === 'SL' ? o.trig : o.px) * Math.max(0, had < 0 ? o.qty + had : o.qty); }
+  return available(A) - (A.ch || 0) - wait;
 }

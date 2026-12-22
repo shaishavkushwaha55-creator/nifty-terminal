@@ -37,6 +37,16 @@ On every other device: open the website and sign in with the same user ID and pa
 - "An error occurred" in Manage deployments: the code was not saved (look for a red "ParseError" message), or the browser is signed in to several Google accounts and another one is active. Save first; use the Google account that owns the project.
 
 
+## Darbaan 4 (app 0.30.0): competitions with a live market, registration with one code
+1. Open the Apps Script project "NIFTY Terminal Gatekeeper" in the Google account that owns it (in the address bar: `/u/1/`).
+2. In Code.gs select everything (Ctrl+A) and paste the whole new server/Code.gs (about 332,000 characters; also on the website at docs/Code.gs.txt). Save (Ctrl+S) and wait until "Unsaved changes" is gone.
+3. Deploy → Manage deployments → the deployment whose URL starts with `AKfycbzJ2-3swmQ` → pencil → Version: New version → Deploy. The Web app link stays the same.
+4. Refresh the terminal. Master Control now has the sections Competition, Accounts, Activity and Registration.
+- Nothing moves: accounts, passwords, signed-in devices, data and a running competition of the older kind stay as they are (tested: the same requests to version 3 and version 4 on the same data give the same market and the same money; the one difference is that a target or stop shrinks with a part exit).
+- Registration is closed for people without a code until you open it (Master Control → Registration).
+- The way back: Manage deployments → pencil → choose the previous version → Deploy. Tested on a copy: version 3 works on with the data that version 4 has used; competitions of the new kind wait until version 4 is back.
+- New tab in the spreadsheet: "_arena" (the state of the competition, saved about once a minute, and the records of finished ones).
+
 ## Update to Darbaan v2 (live sync, app 0.14.0)
 1. Open your Apps Script project "NIFTY Terminal Gatekeeper" (the Google account that owns it).
 2. In Code.gs select everything (Ctrl+A) and paste the new Code.gs (server/Code.gs, version 2). Save (Ctrl+S).

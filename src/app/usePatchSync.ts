@@ -4,7 +4,15 @@ import { useEffect, useRef } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import { DEFAULT_STYLE, newId, type DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
-import { syncTradePatches, tpForRupeeRR, type OpenOption, type PatchContract, type PatchItem, type RiskPrefs } from '../core/patch';
+import { levelForPremium, syncTradePatches, tpForRupeeRR, type OpenOption, type PatchContract, type PatchItem, type RiskPrefs } from '../core/patch';
+
+/** The global minute of an account's stamp ("22 Dec 10:35", in a replay "22 Dec '26 10:35"); now when it cannot be read. */
+function minuteOf(src: SimSource, stamp: string): number {
+  const x = /^(\d\d \w{3})(?: '\d\d)? (\d\d):(\d\d)$/.exec(stamp), now = src.mk.S.cursor as number, D = src.mk.DAY; if (!x) return now;
+  const today = Math.floor(now / D), m = Number(x[2]) * 60 + Number(x[3]) - 555;
+  for (let d = today; d >= Math.max(0, today - 30); d--) if (src.mk.dlabel(d) === x[1]) return Math.min(now, d * D + Math.max(0, Math.min(D - 1, m)));
+  return now;
+}
 
 /** on: this device may make patches here (it runs the market, and the drawings are loaded, so nothing is made twice).
  *  key: changes whenever the account may have changed. */
@@ -13,12 +21,20 @@ export function usePatchSync(src: SimSource, ds: DrawingSet, on: boolean, key: s
   useEffect(() => {
     if (!on) return;
     const ver = src.mk.A.ver as number; if (seen.current.src === src && ver === seen.current.ver) return; seen.current = { src, ver };
-    const opens: OpenOption[] = src.positionsDetailed().map(x => ({ key: x.key, type: x.type, K: x.K, exp: x.exp, qty: x.qty, g0: x.g0, spotIn: x.spotIn, niftyExits: x.niftyExits }));
-    const items: PatchItem[] = ds.list().filter(d => d.patch).map(d => ({ id: d.id, kind: d.kind, patch: d.patch, pts: d.pts }));
-    const m = src.patchMarket();
+    const m = src.patchMarket(), items: PatchItem[] = ds.list().filter(d => d.patch).map(d => ({ id: d.id, kind: d.kind, patch: d.patch, pts: d.pts }));
+    // a target or stop on the premium: the patch shows the NIFTY level where the option is worth that (0.30.0), so its SL is the trade's SL
+    const levels = (x: ReturnType<SimSource['positionsDetailed']>[number]) => (x.type === 'CE' || x.type === 'PE') && x.K != null && x.exp != null && x.spotIn != null
+      ? x.premExits.map(v => levelForPremium(m, { type: x.type as 'CE' | 'PE', K: x.K!, exp: x.exp!, side: x.qty > 0 ? 'buy' : 'sell' }, v, x.spotIn!, x.g0 ?? m.now)).filter((v): v is number => v != null) : [];
+    const opens: OpenOption[] = src.positionsDetailed().map(x => ({ key: x.key, n: x.n, type: x.type, K: x.K, exp: x.exp, qty: x.qty, g0: x.g0, spotIn: x.spotIn, niftyExits: [...x.niftyExits, ...levels(x)] }));
     const solve = (side: 'long' | 'short', p: { g: number; p: number }[], c: PatchContract) =>
       tpForRupeeRR({ side, g0: p[0].g, g1: p[1].g, en: p[0].p, tp: p[1].p, sl: p[2].p }, { pid: '', contract: c, lots: null, inTrade: true }, m, risk);
-    for (const a of syncTradePatches(items, opens, risk.rr, m.day, solve)) {
+    // a closed trade: when, and what it made (all its parts: they share the time and the NIFTY of the first entry)
+    const ended = (pos: { key: string; n?: number }): { out: number; res: [number, number]; how?: 'tp' | 'sl' } | null => {
+      const all = src.closedTrades().filter(c => c.inst && src.mk.ikey(c.inst) === pos.key && (!pos.n || !c.pn || c.pn === pos.n)), f = all[0]; if (!f) return null;
+      const mine = pos.n && f.pn ? all : all.filter(c => c.openedAt === f.openedAt && c.spotIn === f.spotIn), r2 = (x: number) => Math.round(x * 100) / 100;
+      return { ...(/stop/i.test(f.exitWhy) ? { how: 'sl' as const } : /target/i.test(f.exitWhy) ? { how: 'tp' as const } : {}), out: minuteOf(src, f.closedAt), res: [r2(mine.reduce((n, c) => n + c.gross, 0)), r2(mine.reduce((n, c) => n + (c.charges ?? 0), 0))] };
+    };
+    for (const a of syncTradePatches(items, opens, risk.rr, m.day, solve, ended)) {
       if (a.op === 'update') ds.update(a.id, a.pts ? { patch: a.patch, pts: a.pts } : { patch: a.patch }, false);
       else { const now = new Date().toISOString();
         ds.add({ id: newId(), kind: a.side, pts: a.pts, style: { ...DEFAULT_STYLE }, patch: a.patch, folder: null, hidden: false, locked: false, tfs: null, tf0: tf, created: now, updated: now }, false); }

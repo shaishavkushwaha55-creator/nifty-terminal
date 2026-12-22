@@ -1,5 +1,8 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 3 (21 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 4 (22 Dec 2026).
+ *   v4: registration with a user ID of 4 letters and 4 numbers, a password and an email address; competitions with a live
+ *       market that every player and every bot trades in (roles, requests, codes, pause, any hour of the day). The market
+ *       code is generated from src/core/arena and works at the end of this file. Emails are seen by you only.
  *   v3: several users. You (the owner) are the admin. Friends sign up with an invite code you create; each one gets
  *       a separate tab in your spreadsheet with only their own data (their own simulated market, settings, journal).
  *       Master Control (admin only): the list of users, an activity log, sign anyone out, disable an account, reset a
@@ -29,7 +32,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 3;
+var GATE_VERSION = 4;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -48,6 +51,7 @@ var LOG_TTL = 21600;              // seconds (6 hours, the cache maximum)
 var MAX_PLAYERS = 100;
 var MAX_DEVICES = 5;              // per player; the owner may have 30
 var MAX_INVITES = 50;
+var MAX_NEW_A_DAY = 30;           // registrations in 24 hours (the website is public)
 var MAX_PLAYER_ROWS = 3000;       // documents per player (drawings count one each): one player cannot fill the spreadsheet
 var ACT_TAB = '_activity';
 var ACT_MAX = 5000;               // activity rows kept
@@ -80,7 +84,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: signupOpen_() };
+    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || !!arCode_(), open: open }; }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -103,6 +107,8 @@ function handle_(req) {
     case 'revoke': return withLock_(function () { return revoke_(s, String(req.session || '')); });
     case 'password': return withLock_(function () { return changePassword_(req, s); });
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
+    case 'email': return withLock_(function () { return setEmail_(s, req.email); });
+    case 'ar': return arena_(s, req);
     case 'mpInfo': return mpInfo_(s);
     case 'mpBars': return mpBars_(s);
     case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
@@ -119,7 +125,9 @@ function handle_(req) {
       case 'adminDisable': return withLock_(function () { return adminDisable_(s, String(req.uid || ''), !!req.disabled); });
       case 'adminResetPassword': return withLock_(function () { return adminResetPassword_(s, String(req.uid || '')); });
       case 'adminRename': return withLock_(function () { return adminRename_(s, String(req.uid || ''), req.name); });
-      case 'adminInvites': return { ok: true, invites: listInvites_() };
+      case 'adminDelete': return withLock_(function () { return adminDelete_(s, String(req.uid || ''), String(req.id || '')); });
+      case 'adminReg': return withLock_(function () { props_().setProperty('reg', req.open ? 'open' : 'code'); CacheService.getScriptCache().put('reg', req.open ? 'open' : 'code', 300); activity_(s, 'Master Control: registration ' + (req.open ? 'open for everyone' : 'with a code only'), ''); return { ok: true, open: !!req.open }; });
+      case 'adminInvites': return { ok: true, invites: listInvites_(), open: regOpen_() };
       case 'adminInviteCreate': return withLock_(function () { return createInvite_(s, req); });
       case 'adminInviteRevoke': return withLock_(function () { return revokeInvite_(s, String(req.code || '')); });
       case 'adminMp': { var cf = mpConf_(); return { ok: true, mp: mpPublic_(cf), clock: mpClockNow_(cf), made: mpMade_(cf), standings: cf ? mpStandings_(cf, true) : [] }; }
@@ -151,6 +159,12 @@ function migrate_() {
 
 // ---------------------------------------------------------------- accounts
 function validId_(id) { return typeof id === 'string' && /^[A-Za-z0-9._-]{3,32}$/.test(id); }
+/** New user IDs (v4): exactly 4 letters and 4 numbers, like ABCD1234. Older IDs keep working. */
+function newId_(id) { return typeof id === 'string' && /^[A-Za-z]{4}[0-9]{4}$/.test(id); }
+/** An email address as text, in lower case; '' when it cannot be one. Whether it belongs to the player is not checked. */
+function cleanEmail_(e) { e = typeof e === 'string' ? e.trim().toLowerCase() : ''; return e.length <= 100 && /^[^\s@<>"'`(),;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(e) ? e : ''; }
+function emailTaken_(email, exceptUid) { var o = owner_(); if (o && o.uid !== exceptUid && o.email === email) return true; return players_().some(function (u) { return u.uid !== exceptUid && u.email === email; }); }
+function regOpen_() { var c = CacheService.getScriptCache(), v = c.get('reg'); if (v == null) { v = props_().getProperty('reg') || 'code'; c.put('reg', v, 300); } return v === 'open'; }
 function validPw_(pw) { return typeof pw === 'string' && pw.length >= 8 && pw.length <= 200; }
 /** A display name: 2 to 24 characters, no control characters or < > " `, not starting with = + - @ ' (never a formula). */
 function cleanName_(s) {
@@ -192,7 +206,7 @@ function nameTaken_(name, exceptUid) {
 function whoami_(s) {
   var a = accountOf_(s);
   if (!a) return { ok: false, code: 'signed_out' };
-  return { ok: true, id: a.id, uid: s.uid, name: a.name || a.id, role: s.uid === ADMIN_UID ? 'admin' : 'player', session: s.sid, version: GATE_VERSION, mustChange: !!a.mustChange };
+  return { ok: true, id: a.id, uid: s.uid, name: a.name || a.id, role: s.uid === ADMIN_UID ? 'admin' : 'player', session: s.sid, version: GATE_VERSION, mustChange: !!a.mustChange, email: a.email || '' };
 }
 
 // ---------------------------------------------------------------- sign-in, sign-up
@@ -261,26 +275,34 @@ function signup_(req) {
   if (!auth) return { ok: false, code: 'not_ready' };
   var until = lockedOut_('@signup');
   if (until) return { ok: false, code: 'locked', until: until };
-  var code = normCode_(req.invite), inv = invites_(), it = inv[code];
-  if (!inviteLive_(it)) return failed_('@signup', 'bad_invite');
-  if (!validId_(req.id)) return { ok: false, code: 'bad_id' };
-  var lid = req.id.toLowerCase();
+  // with a code from the organizer (an invite code, or the code of the competition that runs now), or without one while registration is open
+  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCode_() === code;
+  if (code ? !(it || cup) : !regOpen_()) return code ? failed_('@signup', 'bad_invite') : { ok: false, code: 'invite_needed' };
+  if (!newId_(req.id)) return { ok: false, code: 'bad_new_id' };
+  var id = req.id.toUpperCase(), lid = id.toLowerCase();
   if (lid === auth.id.toLowerCase() || getJson_('U:' + lid)) return { ok: false, code: 'id_taken' };
   var name = cleanName_(req.name);
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, null)) return { ok: false, code: 'name_taken' };
+  var email = cleanEmail_(req.email);
+  if (!email) return { ok: false, code: 'bad_email' };
+  if (emailTaken_(email, null)) return { ok: false, code: 'email_taken' };
   if (!validPw_(req.password)) return { ok: false, code: 'bad_password' };
-  if (players_().length >= MAX_PLAYERS) return { ok: false, code: 'full' };
+  var all = players_(), since = now_() - 86400000;
+  if (all.length >= MAX_PLAYERS) return { ok: false, code: 'full' };
+  if (!it && all.filter(function (u) { return (u.created || 0) > since; }).length >= MAX_NEW_A_DAY) return { ok: false, code: 'too_many_today' };
   var uid = newUid_();
   tab_(uid, true);                                       // the player's own, empty tab
   var salt = Utilities.getUuid();
-  var acc = { id: req.id, uid: uid, name: name, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), created: now_(), invite: code };
+  var acc = { id: id, uid: uid, name: name, email: email, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), created: now_() };
+  if (it) acc.invite = code;
   setJson_('U:' + lid, acc);
-  it.used = (it.used || 0) + 1; inv[code] = it; setJson_('invites', inv);
-  clearFails_('@signup');
+  if (it) { it.used = (it.used || 0) + 1; inv[code] = it; setJson_('invites', inv); }
+  if (code) clearFails_('@signup');
   acc.lid = lid;
   var r = newSession_(acc, req.label);
-  activity_({ uid: uid, id: acc.id, name: name, sid: r.session }, 'Signed up', 'invite ' + showCode_(code) + (it.note ? ' (' + it.note + ')' : '') + ' · ' + String(req.label || ''));
+  activity_({ uid: uid, id: acc.id, name: name, sid: r.session }, 'Signed up', email + ' · ' + (it ? 'invite ' + showCode_(code) + (it.note ? ' (' + it.note + ')' : '') + ' · ' : cup ? 'code of the competition · ' : '') + String(req.label || ''));
+  if (cup) r.cup = true;                                 // the website joins the competition with the same code
   return r;
 }
 function newUid_() {
@@ -307,9 +329,20 @@ function setName_(s, raw) {
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, s.uid)) return { ok: false, code: 'name_taken' };
   var old = acc.name || acc.id;
-  acc.name = name; saveAccount_(acc);
+  acc.name = name; saveAccount_(acc); CacheService.getScriptCache().remove('who:' + s.uid);
   activity_(s, 'Changed name', old + ' → ' + name);
   return { ok: true, name: name };
+}
+
+function setEmail_(s, raw) {
+  var acc = accountOf_(s), email = cleanEmail_(raw);
+  if (!acc) return { ok: false, code: 'signed_out' };
+  if (!email) return { ok: false, code: 'bad_email' };
+  if (emailTaken_(email, s.uid)) return { ok: false, code: 'email_taken' };
+  var old = acc.email || 'none';
+  acc.email = email; saveAccount_(acc);
+  activity_(s, 'Changed email', old + ' → ' + email);
+  return { ok: true, email: email };
 }
 
 function hashPw_(pw, salt, rounds) {
@@ -395,7 +428,7 @@ function adminUsers_() {
   accts.forEach(function (a) {
     var mine = sess.filter(function (x) { return x.uid === a.uid; });
     out.push({ uid: a.uid, id: a.id, name: a.name || a.id, role: a.uid === ADMIN_UID ? 'admin' : 'player', created: a.created || a.at || 0,
-      disabled: !!a.disabled, devices: mine.length, lastSeen: mine.reduce(function (m, x) { return Math.max(m, x.seen || 0); }, 0), mustChange: !!a.mustChange });
+      email: a.email || '', disabled: !!a.disabled, devices: mine.length, lastSeen: mine.reduce(function (m, x) { return Math.max(m, x.seen || 0); }, 0), mustChange: !!a.mustChange });
   });
   return out;
 }
@@ -441,8 +474,22 @@ function adminRename_(s, uid, raw) {
   if (!p) return { ok: false, code: 'not_found' };
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, uid)) return { ok: false, code: 'name_taken' };
-  var old = p.name; p.name = name; saveAccount_(p);
+  var old = p.name; p.name = name; saveAccount_(p); CacheService.getScriptCache().remove('who:' + uid);
   activity_(s, 'Master Control: renamed ' + old, old + ' → ' + name);
+  return { ok: true };
+}
+
+/** Removes a player's account, devices and tab for good. The user ID must be sent again, so a wrong click cannot do it. */
+function adminDelete_(s, uid, id) {
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  var p = playerByUid_(uid);
+  if (!p || p.id.toLowerCase() !== id.trim().toLowerCase()) return { ok: false, code: 'not_found' };
+  dropSessions_(function (x) { return x.uid === uid; });
+  props_().deleteProperty('U:' + p.lid);
+  CacheService.getScriptCache().removeAll(['who:' + uid, 'live:' + uid, 'lock:' + uid]);
+  var ss = ss_(), sh = ss.getSheetByName('u_' + uid);
+  if (sh) ss.deleteSheet(sh);
+  activity_(s, 'Master Control: deleted the account of ' + p.name, p.id + (p.email ? ' · ' + p.email : ''));
   return { ok: true };
 }
 
@@ -733,6 +780,58 @@ function mpStop_(s) {
   return { ok: true, mp: mpPublic_(conf) };
 }
 
+// ---------------------------------------------------------------- competitions (v4)
+// The market, the accounts and the rules are in MAARG_MP.Keeper (generated from src/core/arena, at the end of this file).
+// Here are only the places where it keeps things: a quick copy in the cache, a safe copy in the tab "_arena" about once a
+// minute, and the requests since then in the Script Property "arlog". The secret seed is in the safe copy, never in an answer.
+var AR_TAB = '_arena';
+function arena_(s, req) {
+  if (req.m && JSON.stringify(req.m).length > 3000) return { ok: false, code: 'bad_request' };
+  var who = who_(s);
+  if (!who) return { ok: false, code: 'signed_out' };
+  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined });
+  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : r.r.msg || '').slice(0, 90));      // the answer names the player, the role and the capital
+  return r;
+}
+var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
+/** Name and ID of a signed-in person without reading the properties at every request (Google allows 50,000 reads a day). */
+function who_(s) {
+  var c = CacheService.getScriptCache(), v = cacheJson_('who:' + s.uid);
+  if (!v) { var a = accountOf_(s); if (!a) return null; v = { name: a.name || a.id, id: a.id }; c.put('who:' + s.uid, JSON.stringify(v), 21600); }
+  return v;
+}
+/** The code of the competition that runs now (null: none, or its code is switched off): it also opens the registration, so a friend needs one code only. */
+function arCode_() { try { var c = new MAARG_MP.Keeper(arDisk_()).code(); return c ? normCode_(c) : null; } catch (x) { return null; } }
+function arTab_() {
+  var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
+  if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
+  return sh;
+}
+function arDisk_() {
+  var c = CacheService.getScriptCache();
+  return {
+    now: now_,
+    random: function () { return parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) >>> 0; },
+    id: function () { return Utilities.getUuid().replace(/-/g, '').slice(0, 7); },
+    cacheGet: function (k) { return c.get(k); },
+    cachePut: function (k, v) { c.put(k, v, 21600); },
+    cacheAll: function (keys) { return c.getAll(keys); },
+    cachePutAll: function (o) { c.putAll(o, 21600); },
+    rowGet: function (path) {
+      var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
+      return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
+    },
+    rowPut: function (path, json) {
+      var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+      var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
+      writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
+    },
+    logGet: function () { return props_().getProperty('arlog'); },
+    logPut: function (v) { if (v == null) props_().deleteProperty('arlog'); else props_().setProperty('arlog', v); },
+    turn: function (wait, f) { var l = LockService.getScriptLock(); if (!l.tryLock(wait)) return null; try { return f(); } finally { l.releaseLock(); } }
+  };
+}
+
 // ---------------------------------------------------------------- activity log (tab "_activity")
 /** One row per event. Best effort: a problem here never stops the request itself. */
 function activity_(who, event, detail) {
@@ -948,11 +1047,21 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 247d435e0e3fddc7 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
+// build 339104d9ff0d66b4 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/engine.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
 // ======================================================================================================
+var __rest = (this && this.__rest) || function (s, e) {
+    var t = {};
+    for (var p in s) if (Object.prototype.hasOwnProperty.call(s, p) && e.indexOf(p) < 0)
+        t[p] = s[p];
+    if (s != null && typeof Object.getOwnPropertySymbols === "function")
+        for (var i = 0, p = Object.getOwnPropertySymbols(s); i < p.length; i++) {
+            if (e.indexOf(p[i]) < 0 && Object.prototype.propertyIsEnumerable.call(s, p[i]))
+                t[p[i]] = s[p[i]];
+        }
+    return t;
+};
 var MAARG_MP = (function (exports) {
     Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
-    // src/core/sim/engine.ts
     function makeSim(seed, opts) {
         opts = opts || {};
         let rs = seed >>> 0 || 1;
@@ -1004,11 +1113,11 @@ var MAARG_MP = (function (exports) {
             fair: start,
             hiStep: start,
             loStep: start,
-            bids: /* @__PURE__ */ new Map(),
-            asks: /* @__PURE__ */ new Map(),
+            bids: new Map(),
+            asks: new Map(),
             bidPx: [],
             askPx: [],
-            byId: /* @__PURE__ */ new Map(),
+            byId: new Map(),
             stops: [],
             nid: 1,
             prints: [],
@@ -1703,8 +1812,6 @@ var MAARG_MP = (function (exports) {
         }
         const DAY_STEPS = () => S.SPC * S.dayLen;
         const sgn = () => rnd() < .5 ? -1 : 1;
-        /** Big Player: an institution working a large order over 30–120 minutes (VWAP-style), toward value with some
-        *  trend following. Its buying or selling moves fair value a little (permanent impact), which makes trends. */
         function startProgram(dir, fast, forced) {
             var _a;
             const k = Math.max(.2, (_a = S.ctl.bp) !== null && _a !== void 0 ? _a : 1);
@@ -1777,7 +1884,6 @@ var MAARG_MP = (function (exports) {
             else
                 limit("bp", dir, dir > 0 ? (_d = bestBid()) !== null && _d !== void 0 ? _d : S.last - 1 : (_e = bestAsk()) !== null && _e !== void 0 ? _e : S.last + 1, child);
         }
-        /** A sudden move: a stop cascade toward the biggest stop cluster, or a large block sweeping the book. */
         function flash(dir, forced) {
             const cl = clusters(45);
             if (cl && S.hf.st === "idle" && S.ctl.hfOn && (!dir || cl.side === dir)) {
@@ -1795,8 +1901,6 @@ var MAARG_MP = (function (exports) {
             market("bp", d, q);
             log("flash", `Flash move${forced ? " (on your command)" : ""}: a ${q}-lot block ${d > 0 ? "buy" : "sell"} sweeps the book; price reaches ${fmt(S.last)}`);
         }
-        /** Event frequencies (model estimates, not measured NIFTY data): minor news about 1.5 a day, big news about once
-        *  every 12 trading days (40 % of it leaks to the hedge fund first), flash moves about once every 8 trading days. */
         function eventsStep() {
             var _a, _b;
             const nf = (_a = S.ctl.news) !== null && _a !== void 0 ? _a : 1, ef = (_b = S.ctl.events) !== null && _b !== void 0 ? _b : 1, D = DAY_STEPS();
@@ -2031,8 +2135,6 @@ var MAARG_MP = (function (exports) {
             "03-26"
         ]
     }).flatMap(([y, days]) => days.map((d) => `${y}-${d}`)));
-    // src/core/sim/lab.ts
-    /** Smart bots and real-like event frequencies, everything at normal strength. */
     const SMART_DEFAULTS = {
         smart: true,
         bp: 1,
@@ -2044,11 +2146,9 @@ var MAARG_MP = (function (exports) {
         vol: 1,
         hfOn: true
     };
-    // src/core/mp/tape.ts
     const DAY = 375;
     const SPC = 20;
     const DAY_STEPS = 7500;
-    /** Multiplayer history before the first day: the same 1 year of daily and 120 days of 1-minute candles for everyone. */
     const MP_HISTORY = {
         histDays: 250,
         intraDays: 120,
@@ -2056,8 +2156,8 @@ var MAARG_MP = (function (exports) {
     };
     const OPEN_SEC = 33300;
     const IST_MS = 198e5;
-    const pad$1 = (n) => String(n).padStart(2, "0");
-    const keyOfUTC = (d) => d.getUTCFullYear() + "-" + pad$1(d.getUTCMonth() + 1) + "-" + pad$1(d.getUTCDate());
+    const pad$2 = (n) => String(n).padStart(2, "0");
+    const keyOfUTC = (d) => d.getUTCFullYear() + "-" + pad$2(d.getUTCMonth() + 1) + "-" + pad$2(d.getUTCDate());
     const utcOfKey = (key) => {
         const [y, m, d] = key.split("-").map(Number);
         return Date.UTC(y, m - 1, d);
@@ -2068,7 +2168,6 @@ var MAARG_MP = (function (exports) {
         const w = dowOf(key);
         return w > 0 && w < 6 && !NSE_HOLIDAYS.has(key);
     };
-    /** The first trading day on or after a date. */
     function tradingOnOrAfter(key) {
         let k = key;
         for (let i = 0; i < 30 && !isTradingDay(k); i++)
@@ -2076,14 +2175,12 @@ var MAARG_MP = (function (exports) {
         return k;
     }
     const nextTradingDay = (key) => tradingOnOrAfter(addDays(key, 1));
-    /** The last trading day before a date. */
     function tradingBefore(key) {
         let k = addDays(key, -1);
         for (let i = 0; i < 30 && !isTradingDay(k); i++)
             k = addDays(k, -1);
         return k;
     }
-    /** Day number of a trading day in the competition (0 = the first day), or of the last trading day before a non-trading date. */
     function dayIndex(startKey, key) {
         let n = -1;
         for (let k = startKey; k <= key; k = addDays(k, 1))
@@ -2097,7 +2194,6 @@ var MAARG_MP = (function (exports) {
             key = nextTradingDay(key);
         return key;
     }
-    /** The time in India: date, weekday and seconds after midnight. */
     function istNow(ms) {
         const d = new Date(ms + IST_MS);
         return {
@@ -2159,11 +2255,7 @@ var MAARG_MP = (function (exports) {
             toOpenMs: null
         };
     }
-    /** Each day's engine gets its own seed from the competition's secret seed. */
     const daySeed = (seed, k) => (seed ^ Math.imul(k + 1, 0x9e3779b1)) >>> 0 || 1;
-    /** Makes day k: a fresh engine with smart bots trades one unseen day first (so the order book and the bots are in a
-    *  natural state), then the real session, which opens with the engine's own overnight gap. Prices are moved by a
-    *  constant so that the session's previous close is the competition's previous close. */
     function makeDayTape(seed, k, date, prevClose) {
         const S = makeSim(daySeed(seed, k), { start: prevClose });
         S.ctl = Object.assign(Object.assign({}, S.ctl), SMART_DEFAULTS);
@@ -2219,7 +2311,6 @@ var MAARG_MP = (function (exports) {
         }
         return out;
     }
-    /** prev: the price before the first step in the text (the day's open for a whole day). */
     function decodeSteps(prev, text) {
         const s = {
             last: [],
@@ -2252,8 +2343,6 @@ var MAARG_MP = (function (exports) {
         }
         return s;
     }
-    /** One-minute candles [open, high, low, close, volume] from a day's steps (only the minutes that are complete
-    *  within the first `n` steps, plus the minute in progress when `partial`). */
     function barsOf(open, s, n = s.last.length, partial = false) {
         const bars = [];
         let prev = open;
@@ -2301,13 +2390,11 @@ var MAARG_MP = (function (exports) {
             vega: Sp * nd * Math.sqrt(T) / 100
         };
     }
-    /** Trading minutes left to the end of expiry day `expD`, now being minute m of day d. */
     const minsLeftAt = (expD, d, m) => (expD - d) * 375 + (374 - m);
     function timeToExpiry(expD, d, m) {
         const left = minsLeftAt(expD, d, m);
         return left <= 0 ? 0 : (left + Math.max(0, expD - d) * 67) / 94500;
     }
-    /** Minute k's 40-minute realised volatility as an IV (c: closes, dd: day of each minute; minutes ≤ k). */
     function ivAtMinute(k, c, dd) {
         let sd = .0085 / Math.sqrt(375);
         if (k > 40) {
@@ -2322,7 +2409,6 @@ var MAARG_MP = (function (exports) {
         }
         return Math.min(.6, Math.max(.09, sd * Math.sqrt(94500) * .72 + .02));
     }
-    /** ATM IV at minute i (0.15.1): a fixed average, 0.9 per minute over the last 60 minutes, of each minute's value. */
     function ivAtmAt(i, ivAt) {
         let num = 0, den = 0, w = 1;
         for (let k = i; k >= 0 && k > i - 60; k--, w *= .9) {
@@ -2331,13 +2417,11 @@ var MAARG_MP = (function (exports) {
         }
         return num / den;
     }
-    /** IV for a strike: ATM IV with the sim's term structure and skew. */
     function skewIv(atm, K, Sp, expD, d, m) {
         const k = Math.log(K / Sp), td = Math.max(.3, minsLeftAt(expD, d, m) / 375);
         return Math.max(.05, atm * (1 + .1 * Math.exp(-td / 2)) - .6 * k + 4 * k * k);
     }
     const r05 = (x) => Math.round(x * 20) / 20;
-    /** An option's quote: mid (rounded to 0.05), a 0.4% spread, the Greeks; theta per day = a session and the night after it. */
     function optionQuote(type, K, expD, Sp, d, m, atm) {
         const t = timeToExpiry(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m), g = bsFull(Sp, K, t, vol, type);
         const mid = Math.max(.05, r05(g.p)), sp = Math.max(.05, r05(mid * .004));
@@ -2356,8 +2440,6 @@ var MAARG_MP = (function (exports) {
             expired: t <= 0
         };
     }
-    /** The expiries listed from day d, minute m: the next 4 weeklies (Tuesday, or Monday when Tuesday is a holiday) and
-    *  the next 2 monthlies (the month's last one). date(i): the date of day i; isTD: a trading day. */
     function expiryDays(d, m, date, isTD) {
         const out = [];
         const tues = [];
@@ -2389,7 +2471,6 @@ var MAARG_MP = (function (exports) {
         out.sort((a, b) => a.d - b.d);
         return out;
     }
-    // src/core/calc/charges.ts
     const ZERODHA_OPTIONS = {
         brokeragePerOrder: 20,
         sttSell: .0015,
@@ -2399,7 +2480,6 @@ var MAARG_MP = (function (exports) {
         stampBuy: 3e-5,
         asOf: "2026-12-20"
     };
-    /** Ek round trip (buy phir sell) ke charges. buyPrem/sellPrem = premium per unit, qty = units. */
     function roundTripCharges(buyPrem, sellPrem, qty, orders = 2, r = ZERODHA_OPTIONS) {
         const bv = buyPrem * qty, sv = sellPrem * qty;
         const brokerage = r.brokeragePerOrder * orders;
@@ -2418,12 +2498,37 @@ var MAARG_MP = (function (exports) {
             total: brokerage + stt + exchange + sebi + gst + stamp
         };
     }
-    // src/core/sim/paper.ts
+    const ZERODHA_FUTURES = {
+        brokeragePct: 3e-4,
+        brokerageMax: 20,
+        sttSell: 5e-4,
+        exchangeTxn: 183e-7,
+        sebiPerRupee: 1e-6,
+        gst: .18,
+        stampBuy: 2e-5,
+        asOf: "2026-12-22"
+    };
+    function futuresCharges(buyPx, sellPx, qty, r = ZERODHA_FUTURES) {
+        const bv = buyPx * qty, sv = sellPx * qty;
+        const brokerage = Math.min(r.brokerageMax, bv * r.brokeragePct) + Math.min(r.brokerageMax, sv * r.brokeragePct);
+        const stt = Math.round(sv * r.sttSell), exchange = (bv + sv) * r.exchangeTxn, sebi = (bv + sv) * r.sebiPerRupee;
+        const gst = r.gst * (brokerage + exchange + sebi), stamp = bv * r.stampBuy;
+        return {
+            brokerage,
+            stt,
+            exchange,
+            sebi,
+            gst,
+            stamp,
+            total: brokerage + stt + exchange + sebi + gst + stamp
+        };
+    }
     const ikey = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
     const newAccount = (lot = 65, cash0 = 5e5) => ({
         lot,
         cash0,
         real: 0,
+        ch: 0,
         pos: {},
         orders: [],
         trades: [],
@@ -2433,12 +2538,24 @@ var MAARG_MP = (function (exports) {
         ver: 0,
         log: []
     });
-    /** Zerodha option charges for one closed piece (buy + sell orders). Futures: not counted yet (null). */
     function closeCharges(inst, dir, entry, exit, qty) {
-        if (inst.type === "FUT")
-            return null;
-        const c = dir > 0 ? roundTripCharges(entry, exit, qty) : roundTripCharges(exit, entry, qty);
+        const f = inst.type === "FUT" ? futuresCharges : roundTripCharges, c = dir > 0 ? f(entry, exit, qty) : f(exit, entry, qty);
         return Math.round(c.total * 100) / 100;
+    }
+    function trim(A, k) {
+        const p = A.pos[k], side = p && p.q ? -Math.sign(p.q) : 0, over = (o) => o.type === "LMT" ? 0 : o.type === "SL" ? 1 : /target/i.test(o.why || "") ? 2 : 3;
+        for (let f = 0; f < 4; f++) {
+            let left = p ? Math.abs(p.q) : 0;
+            for (const o of A.orders.filter((x) => x.exit && ikey(x.inst) === k && over(x) === f).reverse()) {
+                const n = o.side === side ? Math.min(o.qty, left) : 0;
+                if (n !== o.qty) {
+                    o.qty = n;
+                    o.lots = n / A.lot;
+                }
+                left -= n;
+            }
+        }
+        A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k && o.qty <= 0));
     }
     function fill(A, m, inst, side, qty, px, why) {
         var _a, _b, _c;
@@ -2449,8 +2566,13 @@ var MAARG_MP = (function (exports) {
             avg: 0,
             real: 0
         }), q = p.q;
+        const open = () => {
+            A.pn = (A.pn || 0) + 1;
+            p.n = A.pn;
+        };
         if (q === 0 || Math.sign(q) === side) {
             if (q === 0) {
+                open();
                 p.t0 = stamp();
                 p.why0 = why || "";
                 p.s0 = spot();
@@ -2465,28 +2587,13 @@ var MAARG_MP = (function (exports) {
             const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir;
             p.real += r;
             A.real += r;
-            A.closed.unshift({
-                id: A.cid++,
-                name: m.iname(inst),
-                inst,
-                dir,
-                qty: cl,
-                lots: cl / A.lot,
-                entry: Math.round(p.avg * 100) / 100,
-                exit: px,
-                pts: Math.round((px - p.avg) * dir * 100) / 100,
-                gross: Math.round(r * 100) / 100,
-                charges: closeCharges(inst, dir, p.avg, px, cl),
-                openedAt: p.t0 || "",
-                closedAt: stamp(),
-                entryWhy: p.why0 || "",
-                exitWhy: why || "",
-                spotIn: (_c = p.s0) !== null && _c !== void 0 ? _c : null,
-                spotOut: spot()
-            });
+            A.closed.unshift(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
+                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_c = p.s0) !== null && _c !== void 0 ? _c : null, spotOut: spot() }, p.n ? { pn: p.n } : {}));
+            A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
             if (A.closed.length > 5e3)
                 A.closed.pop();
             if (qty > Math.abs(q)) {
+                open();
                 p.avg = px;
                 p.t0 = stamp();
                 p.why0 = why || "";
@@ -2509,10 +2616,9 @@ var MAARG_MP = (function (exports) {
         });
         if (A.trades.length > 200)
             A.trades.pop();
-        if (p.q === 0)
-            A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k));
+        if (A.orders.some((o) => o.exit && ikey(o.inst) === k))
+            trim(A, k);
     }
-    /** A new order: null when accepted (a market order fills at once), or why not. */
     function place(A, m, o) {
         const lots = Math.floor(+o.lots);
         if (!(lots >= 1 && lots <= 200))
@@ -2553,15 +2659,35 @@ var MAARG_MP = (function (exports) {
         return null;
     }
     function exec(A, m, ord, px) {
-        fill(A, m, ord.inst, ord.side, ord.qty, px, ord.exit ? ord.why : ord.src);
+        var _a, _b, _c;
+        const k = ikey(ord.inst), had = ((_a = A.pos[k]) === null || _a === void 0 ? void 0 : _a.q) || 0;
         if (ord.exit) {
             A.orders = A.orders.filter((o) => o.grp !== ord.grp);
+            const n = Math.sign(had) === -ord.side ? Math.min(ord.qty, Math.abs(had)) : 0;
+            if (n > 0)
+                fill(A, m, ord.inst, ord.side, n, px, ord.why);
             return;
         }
+        if (m.strict && ord.type !== "MKT") {
+            const opens = ord.inst.type === "FUT" || ord.side < 0 ? 0 : had < 0 ? Math.max(0, ord.qty + had) : ord.qty, free = freeCash(A);
+            if (opens * px > free + .5) {
+                A.ver++;
+                A.note = {
+                    n: (((_b = A.note) === null || _b === void 0 ? void 0 : _b.n) || 0) + 1,
+                    text: `Your waiting order (buy ${m.iname(ord.inst)}) was cancelled when its price came: it needed ₹${Math.round(opens * px).toLocaleString("en-IN")}, available ₹${Math.max(0, Math.round(free)).toLocaleString("en-IN")}.`
+                };
+                return;
+            }
+        }
+        fill(A, m, ord.inst, ord.side, ord.qty, px, ord.src);
+        const now = ((_c = A.pos[k]) === null || _c === void 0 ? void 0 : _c.q) || 0, opened = Math.sign(now) === ord.side ? Math.min(ord.qty, Math.abs(now)) : 0;
+        if (!(opened > 0))
+            return;
         const sp = m.spot(), grp = "g" + ord.id, base = {
             inst: ord.inst,
             side: -ord.side,
-            qty: ord.qty,
+            qty: opened,
+            lots: opened / A.lot,
             exit: true,
             grp,
             t: m.stamp()
@@ -2596,22 +2722,22 @@ var MAARG_MP = (function (exports) {
                 dir: Math.sign(ord.ulSL - sp) || -1,
                 why: "Nifty stop level hit"
             }, base));
+        trim(A, k);
     }
-    /** Settles expired options at their intrinsic value and fills every order whose condition is met now. hi/lo: the
-    *  highest and lowest NIFTY traded in the step just played (a NIFTY-level order triggers on any of them, 0.15.1). */
     function check(A, m, hi, lo) {
-        const sp = m.spot();
+        const sp = m.spot(), over = (exp) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
         for (const k in A.pos) {
             const p = A.pos[k];
-            if (p.q && p.inst.type !== "FUT" && m.T(p.inst.exp) <= 0) {
+            if (p.q && p.inst.type !== "FUT" && over(p.inst.exp)) {
                 const intr = p.inst.type === "CE" ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp);
                 fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, "Expiry settlement (intrinsic value)");
             }
         }
-        for (const o of A.orders.slice()) {
+        const stopFirst = (o) => o.type === "ULX" && /stop/i.test(o.why || "") ? 0 : 1;
+        for (const o of A.orders.slice().sort((a, b) => stopFirst(a) - stopFirst(b))) {
             if (!A.orders.includes(o))
                 continue;
-            if (o.inst.type !== "FUT" && m.T(o.inst.exp) <= 0) {
+            if (o.inst.type !== "FUT" && over(o.inst.exp)) {
                 A.orders = A.orders.filter((x) => x !== o);
                 A.ver++;
                 continue;
@@ -2651,7 +2777,7 @@ var MAARG_MP = (function (exports) {
         if (!p || !p.q)
             return;
         const q = m.quote(p.inst);
-        A.orders = A.orders.filter((o) => ikey(o.inst) !== k);
+        A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k));
         fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, "Manual exit");
     }
     function mtm(A, m) {
@@ -2669,10 +2795,11 @@ var MAARG_MP = (function (exports) {
             total: A.real + u
         };
     }
-    /** The account as plain data, and putting it back. */
     function stateOf(A) {
         return JSON.parse(JSON.stringify({
             real: A.real,
+            ch: A.ch || 0,
+            pn: A.pn || 0,
             pos: A.pos,
             orders: A.orders,
             trades: A.trades,
@@ -2693,8 +2820,13 @@ var MAARG_MP = (function (exports) {
         A.nid = c.nid || 1;
         A.cid = c.cid || 1;
         A.ver++;
+        A.pn = c.pn || [...Object.values(A.pos).map((p) => p.n || 0), ...A.closed.map((x) => x.pn || 0)].reduce((m, n) => Math.max(m, n), 0);
+        A.ch = c.ch != null ? +c.ch : Math.round(A.closed.reduce((n, x) => n + (x.charges || 0), 0) * 100) / 100;
     }
-    /** Cash: starting capital + booked P&L − premium locked in open option buys (as the terminal shows it). */
+    function tidy(A) {
+        for (const k of new Set(A.orders.filter((o) => o.exit).map((o) => ikey(o.inst))))
+            trim(A, k);
+    }
     function available(A) {
         let locked = 0;
         for (const k in A.pos) {
@@ -2704,8 +2836,17 @@ var MAARG_MP = (function (exports) {
         }
         return A.cash0 + A.real - locked;
     }
-    // src/core/mp/fills.ts
-    const MON = [
+    function freeCash(A) {
+        var _a;
+        let wait = 0;
+        for (const o of A.orders)
+            if (!o.exit && o.side > 0 && o.inst.type !== "FUT") {
+                const had = ((_a = A.pos[ikey(o.inst)]) === null || _a === void 0 ? void 0 : _a.q) || 0;
+                wait += (o.type === "SL" ? o.trig : o.px) * Math.max(0, had < 0 ? o.qty + had : o.qty);
+            }
+        return available(A) - (A.ch || 0) - wait;
+    }
+    const MON$1 = [
         "Jan",
         "Feb",
         "Mar",
@@ -2719,17 +2860,16 @@ var MAARG_MP = (function (exports) {
         "Nov",
         "Dec"
     ];
-    const pad = (n) => String(n).padStart(2, "0");
-    const hhmm = (m) => {
+    const pad$1 = (n) => String(n).padStart(2, "0");
+    const hhmm$1 = (m) => {
         const t = 555 + m;
-        return pad(Math.floor(t / 60)) + ":" + pad(t % 60);
+        return pad$1(Math.floor(t / 60)) + ":" + pad$1(t % 60);
     };
-    const localDate = (key) => {
+    const localDate$1 = (key) => {
         const [y, m, d] = key.split("-").map(Number);
         return new Date(y, m - 1, d);
     };
-    const keyOf = (x) => x.getFullYear() + "-" + pad(x.getMonth() + 1) + "-" + pad(x.getDate());
-    /** Steps of the competition so far (G): after step s (1…7,500) of day k is G = k × 7,500 + s. */
+    const keyOf$1 = (x) => x.getFullYear() + "-" + pad$1(x.getMonth() + 1) + "-" + pad$1(x.getDate());
     const kOf = (G) => Math.floor((G - 1) / DAY_STEPS);
     const sOf = (G) => G - kOf(G) * DAY_STEPS;
     var MpMarket = class {
@@ -2769,7 +2909,6 @@ var MAARG_MP = (function (exports) {
             }
             return d;
         }
-        /** Puts the market just after step s (1 … 7,500) of day k. */
         at(k, s) {
             if (!(s >= 1 && s <= 7500))
                 throw new Error("bad step");
@@ -2839,10 +2978,10 @@ var MAARG_MP = (function (exports) {
         }
         dlabel(k) {
             const [, mo, d] = this.date(k).split("-").map(Number);
-            return pad(d) + " " + MON[mo - 1];
+            return pad$1(d) + " " + MON$1[mo - 1];
         }
         stamp() {
-            return this.dlabel(this.k) + " " + hhmm(this.m);
+            return this.dlabel(this.k) + " " + hhmm$1(this.m);
         }
         cursor() {
             return this.k * 375 + this.m;
@@ -2850,9 +2989,8 @@ var MAARG_MP = (function (exports) {
         iname(inst) {
             return inst.type === "FUT" ? "NIFTY SIM FUT" : `NIFTY ${this.dlabel(inst.exp)} ${inst.K} ${inst.type}`;
         }
-        /** The expiries that can be traded now (day numbers of the competition). */
         expiries() {
-            return expiryDays(this.k, this.m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOf(x)));
+            return expiryDays(this.k, this.m, (i) => localDate$1(this.date(i)), (x) => isTradingDay(keyOf$1(x)));
         }
     };
     const newMpAccount = (uid, name, lot, cash0, upTo) => ({
@@ -2872,8 +3010,6 @@ var MAARG_MP = (function (exports) {
         A.ver = 0;
         return A;
     }
-    /** Plays every step after the account's last one up to G: its orders (a NIFTY-level exit triggers on any price traded in
-    *  a step) and the expiry settlement, with the terminal's own account code. Returns the trade lines it added. */
     function advance(a, mk, G) {
         if (G <= a.upTo)
             return [];
@@ -2890,7 +3026,6 @@ var MAARG_MP = (function (exports) {
         a.ver++;
         return A.trades.slice(0, Math.max(0, A.trades.length - t0));
     }
-    /** Equity after charges: capital + closed P&L − charges + open P&L at the price now. */
     function equity(a, mk) {
         const A = accountOf(a);
         let charges = 0;
@@ -2907,7 +3042,6 @@ var MAARG_MP = (function (exports) {
             }
         return Math.round((a.cash0 + A.real - charges + open) * 100) / 100;
     }
-    // src/core/sim/history.ts
     const REG = {
         up: {
             mu: .22,
@@ -2966,8 +3100,6 @@ var MAARG_MP = (function (exports) {
             ["news", .2]
         ]
     };
-    /** NIFTY weekly expiry rule: Thursday up to 31 Aug 2025, Tuesday from 1 Sep 2025; a holiday moves it to the
-    *  previous trading day. Monthly = the last expiry of the month. */
     function expiryOf(date, isTD) {
         const wdExp = date < new Date(2025, 8, 1) ? 4 : 2;
         const expiryInWeek = (ref) => {
@@ -3108,7 +3240,6 @@ var MAARG_MP = (function (exports) {
             vr
         };
     }
-    // src/core/sim/market.ts
     function makeMarket(seed, opt) {
         var _a;
         opt = opt || {};
@@ -3152,7 +3283,7 @@ var MAARG_MP = (function (exports) {
             "Fri",
             "Sat"
         ];
-        const HOL = (opt === null || opt === void 0 ? void 0 : opt.history) === "realistic" ? NSE_HOLIDAYS : /* @__PURE__ */ new Set([
+        const HOL = (opt === null || opt === void 0 ? void 0 : opt.history) === "realistic" ? NSE_HOLIDAYS : new Set([
             "2026-12-25",
             "2027-01-26",
             "2027-03-04",
@@ -3311,9 +3442,6 @@ var MAARG_MP = (function (exports) {
             return r;
         }
         const curIdx = () => S.cursor < FIRST_INTRA_G ? -1 : idxOfG(S.cursor);
-        /** Runs the live market n steps. With paper orders waiting, they are checked after every step against every price
-        *  traded in it (0.15.1): before, they saw only the last price of a whole batch, so at high speed a stop could be
-        *  crossed and missed. */
         function liveSteps(n) {
             for (let i = 0; i < n; i++) {
                 eng.fn.step();
@@ -3592,16 +3720,17 @@ var MAARG_MP = (function (exports) {
             const n = now();
             return timeToExpiry(expD, n.d, n.m);
         }
-        const ivMin = /* @__PURE__ */ new Map();
+        const ivMin = new Map();
         const ivAt = (k) => ivAtMinute(k, (j) => M[j].c, (j) => M[j].d);
         function ivAtm() {
+            var _a;
             const i = curIdx();
             if (i < 0)
                 return ivAt(-1);
             if (ivMin.size > 2e5)
                 ivMin.clear();
             const live = isLive();
-            return ivAtmAt(i, (k) => {
+            return (live ? (_a = eng.ivx) !== null && _a !== void 0 ? _a : 0 : 0) + ivAtmAt(i, (k) => {
                 const done = k < i || !live;
                 let v = done ? ivMin.get(M[k].g) : void 0;
                 if (v === void 0) {
@@ -3619,11 +3748,11 @@ var MAARG_MP = (function (exports) {
         function quote(inst, atSpot) {
             const Sp = atSpot == null ? spot() : atSpot;
             if (inst.type === "FUT") {
-                const half = isLive() && atSpot == null ? .5 : .5;
+                const t = isLive() && atSpot == null ? eng.touch : null;
                 return {
                     mid: Sp,
-                    bid: Sp - half,
-                    ask: Sp + half,
+                    bid: t ? t[0] : Sp - .5,
+                    ask: t ? t[1] : Sp + .5,
                     ltp: Sp
                 };
             }
@@ -3667,11 +3796,11 @@ var MAARG_MP = (function (exports) {
             T,
             stamp,
             cursor: () => S.cursor,
-            iname
+            iname,
+            strict: true,
+            over: (exp) => now().d > exp || eng.step % (eng.SPC * DAY) === 0
         };
         const place$1 = (o) => place(A, view, o);
-        /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
-        *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
         function check$1(inStep = false) {
             if (opt.remoteFills)
                 return;
@@ -3682,9 +3811,9 @@ var MAARG_MP = (function (exports) {
         const closePos$1 = (k) => closePos(A, view, k);
         const mtm$1 = () => mtm(A, view);
         const busy = () => Object.values(A.pos).some((p) => p.q) || A.orders.length > 0;
-        /** The paper account as plain data (saved with the market), and putting it back after a reload. */
         const paperState = () => stateOf(A);
         const setPaperState = (st) => setState(A, st);
+        const tidyPaper = () => tidy(A);
         S.gen = 0;
         return {
             histInfo,
@@ -3735,10 +3864,10 @@ var MAARG_MP = (function (exports) {
             mtm: mtm$1,
             busy,
             paperState,
-            setPaperState
+            setPaperState,
+            tidyPaper
         };
     }
-    // src/core/mp/TapeEngine.ts
     const clockOf = (t) => {
         const m = 555 + t % 375;
         return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
@@ -3755,7 +3884,7 @@ var MAARG_MP = (function (exports) {
         v: 0,
         buyV: 0,
         sellV: 0,
-        fp: {},
+        fp: null,
         agg: {},
         pas: {},
         stopV: 0,
@@ -3765,7 +3894,6 @@ var MAARG_MP = (function (exports) {
         constructor(startPrice) {
             this.SPC = 20;
             this.dayLen = 375;
-            /** Steps played since the first competition day (day k starts at k × 7,500). */
             this.step = 0;
             this.candles = [];
             this.cur = null;
@@ -3824,8 +3952,9 @@ var MAARG_MP = (function (exports) {
                 avg: 0,
                 real: 0
             };
+            this.ivx = 0;
+            this.touch = null;
             this.queue = [];
-            /** Each day's first price (after the overnight gap): the first candle opens there. */
             this.openOf = new Map();
             this.last = this.prevClose = this.fair = this.hiStep = this.loStep = this.tail = startPrice;
             const none = () => null;
@@ -3853,7 +3982,6 @@ var MAARG_MP = (function (exports) {
                 cmd: () => "The Multiplayer market is the same for everyone: it cannot be changed from here."
             };
         }
-        /** Completed minutes of day k (from minute 0, or after the minutes already here). */
         addBars(day, bars) {
             this.flushQueue();
             for (const b of bars) {
@@ -3875,7 +4003,6 @@ var MAARG_MP = (function (exports) {
                 this.step = this.candles.length * 20;
             }
         }
-        /** Steps of day k from step `from` of that day (`open`: the day's first price, used when from = 0). */
         addSteps(day, from, open, text) {
             const have = this.step + this.queue.length, at = day * DAY_STEPS + from;
             if (at !== have)
@@ -3896,11 +4023,9 @@ var MAARG_MP = (function (exports) {
                 this.tail = s.last[s.last.length - 1];
             return s.last.length;
         }
-        /** Steps that have arrived and not been played yet. */
         get waiting() {
             return this.queue.length;
         }
-        /** The day and step the next text must start at. */
         get next() {
             const at = this.step + this.queue.length;
             return {
@@ -3937,7 +4062,6 @@ var MAARG_MP = (function (exports) {
                 this.playOne();
         }
     };
-    // src/core/mp/history.ts
     function historyTail(hseed, start, price0, n = 120) {
         const [y, m, d] = tradingBefore(start).split("-").map(Number);
         const mk = makeMarket(hseed, Object.assign(Object.assign({}, MP_HISTORY), { engine: new TapeEngine(price0), histEnd: new Date(y, m - 1, d), endPrice: price0, remoteFills: true }));
@@ -3947,10 +4071,3868 @@ var MAARG_MP = (function (exports) {
             d: tail.map((b) => b.d - mk.LIVE0)
         };
     }
-    // src/core/mp/server.ts
-    const MP_VERSION = 2;
+    const DAY_STEPS$1 = 7500;
+    const BOTS = [
+        "mm",
+        "hf",
+        "bp",
+        "rt",
+        "nz",
+        "om"
+    ];
+    const IMPACT = .035;
+    const NORMAL = {
+        mm: 1,
+        hfAgg: 1,
+        hfOn: true,
+        bp: 1,
+        fomo: 1,
+        vol: 1,
+        news: 1,
+        events: 1
+    };
+    const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+    const fmt = (p) => Math.round(p).toLocaleString("en-IN");
+    const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
+    const TOD_AVG = .877;
+    const LOTS_A_STEP = 4.5;
+    const IDLE = {
+        st: "idle",
+        until: 160,
+        dir: 1,
+        target: 0,
+        spent: 0,
+        budget: 0,
+        pre: false,
+        px: 0,
+        q0: 0,
+        exitBy: 0,
+        newsAt: 0,
+        pnl0: 0
+    };
+    var ArenaEngine = class {
+        constructor(src) {
+            var _a;
+            this.fills = [];
+            this.events = [];
+            this.bids = new Map();
+            this.asks = new Map();
+            this.bidPx = [];
+            this.askPx = [];
+            this.byId = new Map();
+            this.inRun = false;
+            if ("v" in src) {
+                this.d = JSON.parse(JSON.stringify(src));
+                for (const a of this.d.book) {
+                    const [id, o, s, p, q, exp, tag, ref] = a;
+                    this.rest(Object.assign(Object.assign(Object.assign({ id,
+                        o,
+                        s,
+                        p,
+                        q }, exp != null ? { exp } : {}), tag ? { tag } : {}), ref != null ? { ref } : {}));
+                }
+                this.d.book = [];
+                return;
+            }
+            const P = {}, cap = {};
+            for (const b of BOTS) {
+                P[b] = [0, 0];
+                cap[b] = src.caps[b] / src.lot;
+            }
+            const x = src.price;
+            this.d = {
+                v: 1,
+                rs: src.seed >>> 0 || 1,
+                nid: 1,
+                step: 0,
+                last: x,
+                prevClose: x,
+                open: x,
+                fair: x,
+                hi: x,
+                lo: x,
+                vol: 0,
+                cur: [
+                    x,
+                    x,
+                    x,
+                    x,
+                    0
+                ],
+                cs: ((_a = src.before) !== null && _a !== void 0 ? _a : []).slice(-130).map((c) => c.slice(0, 5)),
+                book: [],
+                stops: [],
+                held: [],
+                P,
+                cap,
+                ew: .8,
+                flow: 0,
+                imb: 0,
+                act: 1,
+                vEw: LOTS_A_STEP,
+                tEw: LOTS_A_STEP,
+                thin: -999,
+                hf: Object.assign({}, IDLE),
+                bp: {
+                    st: "idle",
+                    until: 300,
+                    dir: 1,
+                    total: 0,
+                    start: 0,
+                    end: 0,
+                    every: 1,
+                    next: 0,
+                    q0: 0,
+                    px0: 0
+                },
+                pend: null,
+                sched: [],
+                ctl: Object.assign({}, NORMAL),
+                mood: {
+                    hf: 1,
+                    rt: 1
+                },
+                rtBase: 0
+            };
+        }
+        dump() {
+            const book = [], add = (m, px) => {
+                var _a, _b, _c;
+                for (const p of px)
+                    for (const r of m.get(p))
+                        book.push([
+                            r.id,
+                            r.o,
+                            r.s,
+                            r.p,
+                            r.q,
+                            (_a = r.exp) !== null && _a !== void 0 ? _a : null,
+                            (_b = r.tag) !== null && _b !== void 0 ? _b : null,
+                            (_c = r.ref) !== null && _c !== void 0 ? _c : null
+                        ]);
+            };
+            add(this.bids, this.bidPx);
+            add(this.asks, this.askPx);
+            return JSON.parse(JSON.stringify(Object.assign(Object.assign({}, this.d), { book })));
+        }
+        rnd() {
+            let r = this.d.rs | 0;
+            r = r + 0x6d2b79f5 | 0;
+            this.d.rs = r;
+            let t = Math.imul(r ^ r >>> 15, 1 | r);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        }
+        randn() {
+            let u = 0, v = 0;
+            while (!u)
+                u = this.rnd();
+            while (!v)
+                v = this.rnd();
+            return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+        }
+        ri(a, b) {
+            return a + Math.floor(this.rnd() * (b - a + 1));
+        }
+        sgn() {
+            return this.rnd() < .5 ? -1 : 1;
+        }
+        bestBid() {
+            return this.bidPx.length ? this.bidPx[0] : null;
+        }
+        bestAsk() {
+            return this.askPx.length ? this.askPx[0] : null;
+        }
+        depth(n = 5) {
+            const f = (m, px) => px.slice(0, n).map((p) => [p, m.get(p).reduce((a, r) => a + r.q, 0)]);
+            return {
+                b: f(this.bids, this.bidPx),
+                a: f(this.asks, this.askPx)
+            };
+        }
+        lotsTo(s, p) {
+            let n = 0;
+            const m = s > 0 ? this.asks : this.bids;
+            for (const x of s > 0 ? this.askPx : this.bidPx) {
+                if (s > 0 ? x > p : x < p)
+                    break;
+                for (const r of m.get(x))
+                    n += r.q;
+            }
+            return n;
+        }
+        estimate(s, q) {
+            let left = q, val = 0;
+            const m = s > 0 ? this.asks : this.bids;
+            for (const x of s > 0 ? this.askPx : this.bidPx)
+                for (const r of m.get(x)) {
+                    const f = Math.min(left, r.q);
+                    val += f * x;
+                    left -= f;
+                    if (!left)
+                        return val / q;
+                }
+            return null;
+        }
+        midFor(o) {
+            const best = (m, px) => {
+                for (const p of px)
+                    if (m.get(p).some((r) => r.o !== o))
+                        return p;
+                return null;
+            }, b = best(this.bids, this.bidPx), a = best(this.asks, this.askPx);
+            return b != null && a != null ? (b + a) / 2 : this.d.last;
+        }
+        ordersOf(o) {
+            return [...this.byId.values()].filter((r) => r.o === o);
+        }
+        lots(o) {
+            var _a, _b;
+            return (_b = (_a = this.d.P[o]) === null || _a === void 0 ? void 0 : _a[0]) !== null && _b !== void 0 ? _b : 0;
+        }
+        pnl(o) {
+            const p = this.d.P[o];
+            return p ? p[1] + p[0] * this.d.last : 0;
+        }
+        rest(r) {
+            const m = r.s > 0 ? this.bids : this.asks, px = r.s > 0 ? this.bidPx : this.askPx;
+            let q = m.get(r.p);
+            if (!q) {
+                m.set(r.p, q = []);
+                let lo = 0, hi = px.length;
+                while (lo < hi) {
+                    const k = lo + hi >> 1;
+                    if (r.s > 0 ? px[k] > r.p : px[k] < r.p)
+                        lo = k + 1;
+                    else
+                        hi = k;
+                }
+                px.splice(lo, 0, r.p);
+            }
+            q.push(r);
+            this.byId.set(r.id, r);
+        }
+        drop(r) {
+            const m = r.s > 0 ? this.bids : this.asks, q = m.get(r.p);
+            if (q) {
+                const i = q.indexOf(r);
+                if (i >= 0)
+                    q.splice(i, 1);
+                if (!q.length) {
+                    m.delete(r.p);
+                    const px = r.s > 0 ? this.bidPx : this.askPx, k = px.indexOf(r.p);
+                    if (k >= 0)
+                        px.splice(k, 1);
+                }
+            }
+            this.byId.delete(r.id);
+        }
+        cancel(id) {
+            const r = this.byId.get(id);
+            if (r)
+                this.drop(r);
+            return !!r;
+        }
+        cancelWhere(f) {
+            const out = [];
+            for (const r of this.byId.values())
+                if (f(r))
+                    out.push(r);
+            for (const r of out)
+                this.drop(r);
+            return out;
+        }
+        trade(px, f, s, taker, m, ref, tag) {
+            var _a, _b, _c, _d;
+            const d = this.d;
+            d.last = px;
+            if (px > d.hi)
+                d.hi = px;
+            if (px < d.lo)
+                d.lo = px;
+            d.vol += f;
+            const c = d.cur;
+            if (px > c[1])
+                c[1] = px;
+            if (px < c[2])
+                c[2] = px;
+            c[3] = px;
+            c[4] += f;
+            if (taker !== "mm") {
+                d.flow += s * f * .1;
+                d.imb += s * f;
+            }
+            const T = (_a = d.P[taker]) !== null && _a !== void 0 ? _a : (d.P[taker] = [0, 0]), M = (_b = d.P[m.o]) !== null && _b !== void 0 ? _b : (d.P[m.o] = [0, 0]);
+            T[0] += s * f;
+            T[1] -= s * f * px;
+            M[0] -= s * f;
+            M[1] += s * f * px;
+            if (moves(taker))
+                d.fair += s * f * IMPACT;
+            if (moves(m.o))
+                d.fair -= s * f * IMPACT;
+            if (taker[0] === "@")
+                this.fills.push({
+                    o: taker,
+                    s,
+                    f,
+                    px,
+                    ref,
+                    tag,
+                    id: 0,
+                    taker: true
+                });
+            if (m.o[0] === "@")
+                this.fills.push({
+                    o: m.o,
+                    s: -s,
+                    f,
+                    px,
+                    ref: (_c = m.ref) !== null && _c !== void 0 ? _c : 0,
+                    tag: (_d = m.tag) !== null && _d !== void 0 ? _d : "",
+                    id: m.id,
+                    taker: false
+                });
+        }
+        take(o, s, q, lim, ref = 0, tag = "") {
+            var _a, _b;
+            const m = s > 0 ? this.asks : this.bids, pxs = s > 0 ? this.askPx : this.bidPx;
+            let left = q, val = 0;
+            while (left > 0 && pxs.length) {
+                const px = pxs[0];
+                if (lim != null && (s > 0 ? px > lim : px < lim))
+                    break;
+                const r = m.get(px)[0];
+                if (r.o === o && o[0] === "@") {
+                    this.drop(r);
+                    this.fills.push({
+                        o,
+                        s: r.s,
+                        f: 0,
+                        px,
+                        ref: (_a = r.ref) !== null && _a !== void 0 ? _a : 0,
+                        tag: (_b = r.tag) !== null && _b !== void 0 ? _b : "",
+                        id: r.id,
+                        taker: false
+                    });
+                    continue;
+                }
+                const f = Math.min(left, r.q);
+                r.q -= f;
+                left -= f;
+                val += f * px;
+                this.trade(px, f, s, o, r, ref, tag);
+                if (r.q <= 0)
+                    this.drop(r);
+            }
+            return {
+                f: q - left,
+                val
+            };
+        }
+        market(o, s, q, ref = 0, tag = "", band = .01) {
+            q = Math.floor(q);
+            if (!(q > 0))
+                return {
+                    f: 0,
+                    val: 0
+                };
+            const lim = moves(o) ? Math.round(this.d.last * (1 + s * band)) : null;
+            const r = this.take(o, s, q, lim, ref, tag);
+            this.runStops();
+            return r;
+        }
+        limit(o, s, p, q, x = {}) {
+            var _a, _b;
+            p = Math.round(p);
+            q = Math.floor(q);
+            if (!(q > 0) || !(p > 0))
+                return null;
+            if (x.post) {
+                const opp = s > 0 ? this.bestAsk() : this.bestBid();
+                if (opp != null && (s > 0 ? p >= opp : p <= opp))
+                    return null;
+            }
+            const r = this.take(o, s, q, p, (_a = x.ref) !== null && _a !== void 0 ? _a : 0, (_b = x.tag) !== null && _b !== void 0 ? _b : "");
+            let id = null;
+            if (r.f < q) {
+                id = this.d.nid++;
+                this.rest(Object.assign(Object.assign(Object.assign({ id,
+                    o,
+                    s,
+                    p, q: q - r.f }, x.exp != null ? { exp: x.exp } : {}), x.tag ? { tag: x.tag } : {}), x.ref != null ? { ref: x.ref } : {}));
+            }
+            if (r.f > 0)
+                this.runStops();
+            return id;
+        }
+        addStop(s, trig, q, pid) {
+            const id = this.d.nid++;
+            this.d.stops.push({
+                id,
+                s,
+                trig: Math.round(trig),
+                q,
+                pid
+            });
+            return id;
+        }
+        runStops() {
+            if (this.inRun)
+                return;
+            this.inRun = true;
+            const d = this.d;
+            let n = 0, lots = 0, first = null;
+            while (n++ < 300) {
+                const L = d.last, i = d.stops.findIndex((x) => x.s > 0 ? L >= x.trig : L <= x.trig);
+                if (i < 0)
+                    break;
+                const st = d.stops.splice(i, 1)[0];
+                first !== null && first !== void 0 ? first : (first = st.trig);
+                const H = d.hf;
+                if ((H.st === "push" || H.st === "absorb") && st.s === H.dir) {
+                    const px = d.last + st.s, opp = st.s < 0 ? this.bestAsk() : this.bestBid();
+                    if (opp == null || (st.s < 0 ? px < opp : px > opp))
+                        this.rest({
+                            id: d.nid++,
+                            o: "hf",
+                            s: -st.s,
+                            p: px,
+                            q: Math.max(1, st.q)
+                        });
+                }
+                this.take("rt", st.s, st.q, null);
+                lots += st.q;
+                if (st.pid)
+                    d.held = d.held.filter((h) => h.id !== st.pid);
+                else
+                    this.hold(st.s, st.q, st.trig - st.s * this.ri(9, 14));
+            }
+            this.inRun = false;
+            if (lots >= 60)
+                this.say("cascade", `${lots} lots of stop orders triggered near ${fmt(first)} and ran through the book; NIFTY reached ${fmt(d.last)}`);
+        }
+        hold(s, q, stop) {
+            const d = this.d, id = d.nid++;
+            d.held.push({
+                id,
+                s,
+                q,
+                tp: d.last + s * this.ri(10, 28),
+                exp: d.step + this.ri(60, 260),
+                sl: this.addStop(-s, stop, q, id)
+            });
+        }
+        say(k, msg) {
+            this.events.push({
+                step: this.d.step,
+                k,
+                msg
+            });
+        }
+        swing(k) {
+            const cs = this.d.cs.slice(-(k - 1));
+            let h = this.d.cur[1], l = this.d.cur[2];
+            for (const c of cs) {
+                h = Math.max(h, c[1]);
+                l = Math.min(l, c[2]);
+            }
+            return {
+                h,
+                l
+            };
+        }
+        momentum() {
+            const cs = this.d.cs.slice(-4);
+            return cs.length < 2 ? 0 : clamp((cs[cs.length - 1][3] - cs[0][0]) / 22, -1, 1);
+        }
+        size(o) {
+            return clamp(1 + this.pnl(o) / this.d.cap[o], .1, 1.5);
+        }
+        mmStep() {
+            const d = this.d;
+            this.cancelWhere((r) => r.o === "mm");
+            const inv = this.lots("mm"), liq = clamp((1.55 - d.ew * .5) * d.ctl.mm * this.size("mm"), .3 * Math.min(1, d.ctl.mm), 2.2);
+            if (liq < .6 && d.step - d.thin > 240) {
+                d.thin = d.step;
+                this.say("liq", "Volatility rose: market makers quote less and wider. Small orders move the price more now");
+            }
+            const half = d.ew / d.ctl.mm < 1.1 ? 0 : Math.round(d.ew * .7 / d.ctl.mm);
+            const center = d.last - clamp(inv * .025, -5, 5) + clamp(d.flow * .12, -3, 3) + clamp((d.fair - d.last) * .9, -6, 6);
+            const edge = 3 + half, bb = this.bestBid(), ba = this.bestAsk(), bite = Math.round(18 * liq);
+            if (bb != null && bb >= center + edge)
+                this.take("mm", -1, bite, Math.ceil(center + edge));
+            else if (ba != null && ba <= center - edge)
+                this.take("mm", 1, bite, Math.floor(center - edge));
+            const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half;
+            const bf = inv > 320 ? .3 : inv > 160 ? .6 : 1, af = inv < -320 ? .3 : inv < -160 ? .6 : 1;
+            const mine = 34 * liq, others = (this.lotsTo(-1, b0 - 4) + this.lotsTo(1, a0 + 4)) / 2, share = clamp(1.15 - others / (mine * 5), .55, 1);
+            for (let i = 0; i < 14; i++) {
+                const base = (5 + 2.6 * i) * liq * share;
+                this.limit("mm", 1, b0 - i, Math.max(1, Math.round(base * bf * (.8 + this.rnd() * .4))), { post: true });
+                this.limit("mm", -1, a0 + i, Math.max(1, Math.round(base * af * (.8 + this.rnd() * .4))), { post: true });
+            }
+        }
+        nzStep() {
+            const d = this.d;
+            this.cancelWhere((r) => r.o === "nz" && r.exp <= d.step);
+            const p = Math.min(.75, .27 * d.act * clamp(this.size("nz"), .5, 1)), back = clamp(this.lots("nz") / 3e3, -1, 1) * .12;
+            for (let k = 0; k < 3; k++)
+                if (this.rnd() < p) {
+                    const pb = .5 + clamp((d.fair - d.last) / 30, -1, 1) * .2 - back;
+                    this.market("nz", this.rnd() < pb ? 1 : -1, this.ri(1, 7));
+                }
+            if (this.rnd() < .5) {
+                const s = this.sgn();
+                this.limit("nz", s, d.last - s * this.ri(1, 9), this.ri(2, 14), { exp: d.step + this.ri(5, 40) });
+            }
+            if (this.rnd() < .07) {
+                const s = this.sgn();
+                let p = d.last - s * this.ri(8, 70);
+                if (this.rnd() < .5)
+                    p = Math.round(p / 50) * 50 + s * this.ri(0, 2);
+                if ((d.last - p) * s >= 6)
+                    this.limit("nz", s, p, this.ri(4, 22), { exp: d.step + this.ri(200, 1600) });
+            }
+        }
+        patient(s, from, to) {
+            this.limit("nz", s, this.d.last - s * this.ri(from, to), this.ri(5, 20), {
+                exp: this.d.step + this.ri(200, 1600),
+                post: true
+            });
+        }
+        depthStep() {
+            const d = this.d, k = clamp(d.ctl.mm, .5, 1);
+            for (const s of [1, -1]) {
+                if (this.lotsTo(-s, d.last - s * 20) < 70 * k) {
+                    this.patient(s, 5, 20);
+                    this.patient(s, 5, 20);
+                }
+                if (this.lotsTo(-s, d.last - s * 45) < 170 * k) {
+                    this.patient(s, 15, 45);
+                    this.patient(s, 15, 45);
+                }
+            }
+        }
+        rtMinute() {
+            const d = this.d;
+            d.stops = d.stops.filter((x) => x.pid);
+            if (d.cs.length < 6)
+                return;
+            const sw = this.swing(this.rnd() < .5 ? 12 : 30);
+            for (const s of [1, -1])
+                if (this.rnd() < .75) {
+                    const n = this.ri(2, 4);
+                    for (let i = 0; i < n; i++)
+                        this.addStop(s, (s > 0 ? sw.h : sw.l) + s * this.ri(1, 3), this.ri(4, 12), 0);
+                }
+        }
+        rtStep() {
+            const d = this.d, mom = this.momentum(), fomo = d.ctl.fomo * d.mood.rt * Math.min(1, this.size("rt"));
+            if (this.rnd() < (.05 + .06 * Math.abs(mom)) * fomo) {
+                const s = this.rnd() < .5 + clamp(.32 * mom * Math.min(1.6, d.ctl.fomo), -.45, .45) ? 1 : -1, q = this.ri(2, 8);
+                this.market("rt", s, q);
+                const sw = this.swing(this.ri(4, 14));
+                let trig = s > 0 ? sw.l - this.ri(1, 3) : sw.h + this.ri(1, 3);
+                if (this.rnd() < .5) {
+                    const r = s > 0 ? Math.floor(d.last / 50) * 50 : Math.ceil(d.last / 50) * 50;
+                    if (Math.abs(d.last - r) <= 30)
+                        trig = r - s * this.ri(1, 2);
+                }
+                this.hold(s, q, s > 0 ? Math.min(trig, d.last - 3) : Math.max(trig, d.last + 3));
+            }
+            for (const h of d.held.slice())
+                if ((h.s > 0 ? d.last >= h.tp : d.last <= h.tp) || d.step >= h.exp) {
+                    if (!d.held.includes(h))
+                        continue;
+                    d.held = d.held.filter((x) => x !== h);
+                    d.stops = d.stops.filter((x) => x.id !== h.sl);
+                    this.market("rt", -h.s, h.q);
+                }
+        }
+        clusters(range) {
+            const L = this.d.last, bands = {};
+            for (const st of this.d.stops) {
+                const a = Math.abs(st.trig - L);
+                if (a > range || a < 4)
+                    continue;
+                const side = st.trig < L ? -1 : 1;
+                if (side !== st.s)
+                    continue;
+                const k = side * Math.floor(a / 6), b = bands[k] || (bands[k] = {
+                    side,
+                    q: 0,
+                    ext: st.trig
+                });
+                b.q += st.q;
+                b.ext = side < 0 ? Math.min(b.ext, st.trig) : Math.max(b.ext, st.trig);
+            }
+            let best = null;
+            for (const b of Object.values(bands))
+                if (!best || b.q > best.q)
+                    best = b;
+            return best;
+        }
+        levels() {
+            const L = this.d.last, out = [], a = this.swing(12), b = this.swing(30), recent = [...this.d.cs.slice(-29), this.d.cur];
+            const add = (p, side, why) => {
+                p = Math.round(p);
+                const g = Math.abs(p - L);
+                if (g >= 4 && g <= 40 && (side < 0 ? p < L : p > L) && !out.some((o) => o.p === p))
+                    out.push({
+                        p,
+                        side,
+                        why,
+                        score: 0
+                    });
+            };
+            add(a.l - 2, -1, "low of the last 12 minutes");
+            add(a.h + 2, 1, "high of the last 12 minutes");
+            add(b.l - 2, -1, "low of the last 30 minutes");
+            add(b.h + 2, 1, "high of the last 30 minutes");
+            add(Math.floor(L / 50) * 50 - 2, -1, "round number");
+            add(Math.ceil(L / 50) * 50 + 2, 1, "round number");
+            for (const o of out) {
+                const lvl = o.p + o.side * 2;
+                o.score = recent.filter((c) => Math.abs((o.side < 0 ? c[2] : c[1]) - lvl) <= 3).length + (o.why === "round number" ? 2 : 0);
+            }
+            return out.sort((x, y) => y.score - x.score);
+        }
+        hunt(dir, target, why) {
+            const d = this.d;
+            d.hf = Object.assign(Object.assign({}, IDLE), { st: "push", dir,
+                target, budget: 260 * d.ctl.hfAgg * Math.min(1.2, this.size("hf")), pnl0: this.pnl("hf") });
+            this.say("push", `Hedge fund: expects stop-losses ${dir < 0 ? "below" : "above"} ${fmt(target)} (${why}) and pushes the price there`);
+        }
+        hfStep() {
+            var _a, _b;
+            const d = this.d, H = d.hf, q = this.lots("hf"), agg = d.ctl.hfAgg * d.mood.hf;
+            const away = (s) => this.cancelWhere((r) => r.o === "hf" && r.s === s);
+            if (H.st === "idle") {
+                if (d.step < H.until || !d.ctl.hfOn)
+                    return;
+                const edge = d.fair - d.last, pn = d.pend;
+                if (pn && pn.at - d.step > 35) {
+                    const dir = pn.j > 0 ? -1 : 1, px = Math.round(d.last + dir * this.ri(1, 3));
+                    d.hf = Object.assign(Object.assign({}, IDLE), { st: "ice", dir,
+                        px, until: pn.at - 4, newsAt: pn.at, pnl0: this.pnl("hf") });
+                    this.say("ice", `Hedge fund: a large hidden ${dir < 0 ? "BUY" : "SELL"} order at ${fmt(px)}; only 40 lots show and it refills`);
+                    return;
+                }
+                if (Math.abs(edge) >= 14 && this.rnd() < .3) {
+                    this.join(edge > 0 ? 1 : -1, "the price is far from its value");
+                    return;
+                }
+                if (Math.abs(d.imb) >= 80 && Math.sign(d.imb) === Math.sign(this.momentum()) && this.rnd() < .25) {
+                    this.join(d.imb > 0 ? 1 : -1, "one side has been trading heavily");
+                    return;
+                }
+                const lv = this.levels().find((l) => l.score >= 4 && Math.abs(l.p - d.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= 3);
+                if (lv && this.rnd() < .3 * Math.min(2, agg)) {
+                    this.hunt(lv.side, lv.p, lv.why);
+                    return;
+                }
+                H.until = d.step + Math.round(this.ri(50, 110) / Math.max(.1, agg));
+                return;
+            }
+            if (H.st === "join") {
+                if (Math.abs(q) < H.budget && d.step < H.until - 60)
+                    this.market("hf", H.dir, this.ri(4, 9));
+                const gain = (d.last - H.px) * H.dir;
+                if (d.step >= H.until || gain <= -14 || gain >= 26 || (H.newsAt === -1 ? Math.abs(d.fair - d.last) < 3 : Math.abs(d.imb) < 25 && d.step > H.exitBy)) {
+                    H.st = "exit";
+                    H.exitBy = d.step + 40;
+                }
+                return;
+            }
+            if (H.st === "push") {
+                const n = Math.round((this.ri(5, 10) + Math.floor(H.spent / 80)) * agg);
+                this.market("hf", H.dir, n);
+                H.spent += n;
+                if (!H.pre && Math.abs(d.last - H.target) <= 4) {
+                    H.pre = true;
+                    const per = Math.ceil((H.spent + 60) / 3);
+                    for (let k = 1; k <= 3; k++)
+                        this.limit("hf", -H.dir, H.target + H.dir * k, per);
+                    this.say("trap", `Hedge fund: large ${H.dir < 0 ? "BUY" : "SELL"} orders wait just ${H.dir < 0 ? "below" : "above"} the stops (${fmt(H.target + H.dir)} to ${fmt(H.target + H.dir * 3)})`);
+                }
+                if (H.dir < 0 ? d.last <= H.target - 1 : d.last >= H.target + 1) {
+                    H.st = "absorb";
+                    H.px = d.last;
+                    H.q0 = q;
+                    H.until = d.step + this.ri(20, 34);
+                    this.say("absorb", `Stops triggered: the hedge fund's waiting orders take the panic ${H.dir < 0 ? "selling" : "buying"}`);
+                }
+                else if (H.spent > H.budget) {
+                    away(1);
+                    away(-1);
+                    H.st = "exit";
+                    H.exitBy = d.step + 20;
+                    this.say("exit", "Hedge fund: the push did not reach the stops, it cuts the position");
+                }
+                return;
+            }
+            if (H.st === "absorb" || H.st === "ice") {
+                const s = -H.dir;
+                if (H.st === "ice") {
+                    away(1);
+                    away(-1);
+                    this.limit("hf", s, H.px, 40);
+                }
+                else if (q * s < 30) {
+                    this.cancelWhere((r) => r.o === "hf" && r.tag === "abs");
+                    this.limit("hf", s, d.last + H.dir, 30, { tag: "abs" });
+                }
+                const net = (q - H.q0) * s;
+                if (d.step >= H.until || net >= 360) {
+                    away(1);
+                    away(-1);
+                    if (q * s < 15 && (H.newsAt || (d.fair - d.last) * s < 2)) {
+                        H.st = "exit";
+                        H.exitBy = d.step + 30;
+                        this.say("exit", "Hedge fund: too little was filled, it closes the small position");
+                        return;
+                    }
+                    H.st = "markup";
+                    H.px = d.last;
+                    H.until = H.newsAt ? H.newsAt + this.ri(12, 30) : d.step + this.ri(50, 100);
+                    this.say("markup", `Hedge fund: now holds ${Math.abs(q)} lots ${s > 0 ? "long" : "short"} and waits for the price to come back`);
+                }
+                return;
+            }
+            if (H.st === "markup") {
+                const s = -H.dir;
+                if (q * s < 40)
+                    this.market("hf", s, this.ri(6, 12));
+                else if (this.rnd() < .2)
+                    this.market("hf", s, this.ri(2, 5));
+                if (H.newsAt ? d.step >= H.until : (d.last - d.fair) * s >= -1 || (d.last - H.px) * s >= 30 || d.step >= H.until) {
+                    H.st = "exit";
+                    H.exitBy = d.step + this.ri(60, 100);
+                    this.say("exit", `Hedge fund: the price came back; it leaves quietly by ${s > 0 ? "selling into the asks" : "buying from the bids"}`);
+                }
+                return;
+            }
+            away(1);
+            away(-1);
+            if (Math.abs(q) <= 6) {
+                if (q)
+                    this.market("hf", -Math.sign(q), Math.abs(q));
+                const made = this.pnl("hf") - H.pnl0;
+                d.mood.hf = clamp(d.mood.hf * (made >= 0 ? 1.08 : .86), .5, 1.4);
+                this.say("flat", `Hedge fund: flat, ${made >= 0 ? "+" : ""}${fmt(made)} points × lots in this round`);
+                d.hf = Object.assign(Object.assign({}, IDLE), { until: d.step + Math.round(this.ri(60, 160) / Math.max(.1, agg)) });
+                return;
+            }
+            const s = -Math.sign(q);
+            if (d.step >= H.exitBy) {
+                this.market("hf", s, Math.min(Math.abs(q), this.ri(6, 12)));
+                return;
+            }
+            this.limit("hf", s, s < 0 ? Math.max((_a = this.bestAsk()) !== null && _a !== void 0 ? _a : d.last + 1, Math.round(d.fair)) : Math.min((_b = this.bestBid()) !== null && _b !== void 0 ? _b : d.last - 1, Math.round(d.fair)), Math.min(Math.abs(q), 30));
+        }
+        join(dir, why) {
+            const d = this.d, fade = why.startsWith("the price");
+            d.hf = Object.assign(Object.assign({}, IDLE), { st: "join", dir, px: d.last, budget: Math.round(this.ri(40, 90) * d.ctl.hfAgg * d.mood.hf), until: d.step + this.ri(140, 260), exitBy: d.step + 40, newsAt: fade ? -1 : 0, pnl0: this.pnl("hf") });
+            this.say("join", `Hedge fund: ${dir > 0 ? "buys" : "sells"} because ${why}`);
+        }
+        program(dir, fast) {
+            const d = this.d, k = Math.max(.2, d.ctl.bp) * Math.min(1.2, this.size("bp")), total = Math.round(this.ri(900, 2600) * k * (fast ? .6 : 1)), mins = fast ? this.ri(12, 30) : this.ri(40, 120), dur = mins * 20;
+            d.bp = {
+                st: "work",
+                until: 0,
+                dir,
+                total,
+                start: d.step,
+                end: d.step + dur,
+                every: Math.max(1, Math.round(dur / (total / 7))),
+                next: d.step,
+                q0: this.lots("bp"),
+                px0: d.last
+            };
+            this.say("bp", `Big institution: starts to ${dir > 0 ? "BUY" : "SELL"} about ${total} lots over ${mins} minutes, in small pieces`);
+        }
+        bpStep() {
+            var _a, _b;
+            const d = this.d, B = d.bp, k = d.ctl.bp;
+            if (B.st === "idle") {
+                if (k <= 0 || d.step < B.until)
+                    return;
+                const cs = d.cs.slice(-120), trend = cs.length > 10 ? cs[cs.length - 1][3] - cs[0][0] : 0;
+                const carry = this.lots("bp");
+                this.program(Math.abs(carry) > 4500 ? carry > 0 ? -1 : 1 : (d.fair - d.last) * .8 + trend * .1 + this.randn() * 12 - carry * .012 >= 0 ? 1 : -1, false);
+                return;
+            }
+            const done = (this.lots("bp") - B.q0) * B.dir;
+            if (done >= B.total || d.step > B.end + 600 || k <= 0) {
+                this.cancelWhere((r) => r.o === "bp");
+                this.say("bpdone", `Big institution: finished ${B.dir > 0 ? "buying" : "selling"} (${Math.max(0, done)} of ${B.total} lots)`);
+                d.bp = Object.assign(Object.assign({}, B), { st: "idle", until: d.step + Math.round(this.ri(1500, 4500) / Math.max(.2, k)) });
+                return;
+            }
+            if (d.step < B.next)
+                return;
+            B.next = d.step + B.every + this.ri(-1, 2);
+            const plan = B.total * Math.min(1, (d.step - B.start) / (B.end - B.start)), child = Math.min(B.total - done, this.ri(4, 10)), ran = (d.last - B.px0) * B.dir;
+            this.cancelWhere((r) => r.o === "bp");
+            const near = B.dir > 0 ? (_a = this.bestBid()) !== null && _a !== void 0 ? _a : d.last - 1 : (_b = this.bestAsk()) !== null && _b !== void 0 ? _b : d.last + 1;
+            if (ran > 90 && done > plan * .6)
+                this.limit("bp", B.dir, near - B.dir, child);
+            else if (done < plan * .85 || this.rnd() < .3)
+                this.market("bp", B.dir, child);
+            else
+                this.limit("bp", B.dir, near, child);
+        }
+        eventsStep() {
+            const d = this.d, c = d.ctl;
+            if (c.news > 0 && this.rnd() < c.news * 1.5 / 7500)
+                this.fire("news", 0);
+            if (c.news > 0 && !d.pend && this.rnd() < c.news / 9e4) {
+                const dir = this.sgn();
+                if (c.hfOn && this.rnd() < .4) {
+                    d.pend = {
+                        at: d.step + this.ri(80, 130),
+                        j: dir * this.ri(90, 190)
+                    };
+                    if (d.hf.st === "idle")
+                        d.hf.until = 0;
+                    this.say("leak", `Only the hedge fund knows: big ${dir > 0 ? "good" : "bad"} news is on its way`);
+                }
+                else
+                    this.fire("bigNews", dir);
+            }
+            if (c.events > 0 && this.rnd() < c.events / 6e4)
+                this.fire("flash", 0);
+            if (d.pend && d.step >= d.pend.at) {
+                const j = d.pend.j;
+                d.pend = null;
+                d.fair += j;
+                this.say("bignews", `Big news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? "more" : "less"} now`);
+            }
+            for (const x of d.sched.slice())
+                if (d.step >= x.at) {
+                    d.sched = d.sched.filter((y) => y !== x);
+                    this.fire(x.kind, 0);
+                }
+        }
+        fire(kind, dir) {
+            const d = this.d, s = dir || this.sgn();
+            if (kind === "news") {
+                const j = s * this.ri(8, 22);
+                d.fair += j;
+                this.say("news", `Minor news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? "more" : "less"} now`);
+                return;
+            }
+            if (kind === "bigNews") {
+                const j = s * this.ri(90, 190);
+                d.fair += j;
+                this.say("bignews", `Big news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? "more" : "less"} now. Market makers pull back, everybody reprices`);
+                return;
+            }
+            const cl = this.clusters(45);
+            if (cl && d.hf.st === "idle" && d.ctl.hfOn && (!dir || cl.side === dir)) {
+                this.hunt(cl.side, cl.ext, "a sudden move toward the largest group of stops");
+                d.hf.budget *= 2.5;
+                this.say("flash", `Sudden move ${cl.side > 0 ? "up" : "down"}: someone large drives the price toward ${fmt(cl.ext)}`);
+                return;
+            }
+            const q = this.ri(60, 140);
+            this.market("bp", s, q);
+            this.say("flash", `Sudden move: one ${s > 0 ? "buy" : "sell"} order of ${q} lots sweeps the book; NIFTY ${fmt(d.last)}`);
+        }
+        command(name, dir) {
+            const d = this.d;
+            if (name === "program") {
+                if (d.bp.st === "work")
+                    return "The big institution is already working on an order.";
+                this.program(dir, false);
+                return null;
+            }
+            if (d.hf.st !== "idle")
+                return "The hedge fund is busy with another move. Try again in a few minutes.";
+            const lv = this.levels().find((l) => l.side === dir);
+            this.hunt(dir, lv ? lv.p : Math.round(d.last + dir * 12), lv ? lv.why : "the nearest side");
+            return null;
+        }
+        newDay() {
+            const d = this.d;
+            d.prevClose = d.last;
+            let g = this.randn() * .0045 * d.last;
+            if (this.rnd() < .1)
+                g += this.sgn() * this.ri(60, 150);
+            g = Math.round(g);
+            d.fair += g;
+            this.cancelWhere(() => true);
+            d.stops = d.stops.filter((x) => x.pid);
+            if (d.hf.st !== "idle")
+                d.hf = Object.assign(Object.assign({}, d.hf), { st: "exit", exitBy: d.step + 10 });
+            d.last = d.open = d.hi = d.lo = Math.max(100, Math.round(d.fair));
+            d.vol = 0;
+            d.cur = [
+                d.last,
+                d.last,
+                d.last,
+                d.last,
+                0
+            ];
+            d.flow = d.imb = 0;
+            this.say("open", `Market open: ${d.last >= d.prevClose ? "up" : "down"} ${Math.abs(d.last - d.prevClose)} points on yesterday's close (${fmt(d.prevClose)} → ${fmt(d.last)})`);
+            if (d.ctl.bp > 0 && d.bp.st !== "work" && this.rnd() < .25 * Math.min(2, d.ctl.bp))
+                this.program((this.rnd() < .6 ? 1 : -1) * (g >= 0 ? 1 : -1), true);
+        }
+        step(players) {
+            const d = this.d;
+            if (d.step % 7500 === 0) {
+                this.newDay();
+                for (const s of [1, -1])
+                    for (let i = 0; i < 26; i++)
+                        this.patient(s, 6, 90);
+            }
+            const m = Math.floor(d.step % DAY_STEPS$1 / 20), before = d.last;
+            if (d.step % 20 === 0)
+                this.rtMinute();
+            d.fair += this.randn() * 2.4 * tod(m) * d.ctl.vol;
+            this.eventsStep();
+            players === null || players === void 0 ? void 0 : players.start();
+            this.mmStep();
+            players === null || players === void 0 ? void 0 : players.quote();
+            this.nzStep();
+            this.depthStep();
+            this.rtStep();
+            this.hfStep();
+            this.bpStep();
+            for (const s of [1, -1])
+                if (!(s > 0 ? this.bidPx : this.askPx).length)
+                    for (let i = 1; i <= 5; i++)
+                        this.limit("mm", s, d.last - s * (2 * i + 1), 6);
+            d.ew = .94 * d.ew + .06 * Math.abs(d.last - before);
+            d.flow *= .9;
+            d.imb *= .97;
+            d.vEw += (d.vol - d.vEw) / 200;
+            d.tEw += (LOTS_A_STEP * tod(m) / TOD_AVG - d.tEw) / 200;
+            d.act = clamp(d.act * Math.exp(.012 * clamp(Math.log(d.tEw / Math.max(.3, d.vEw)), -1, 1)), .45, 2.6);
+            const rec = {
+                last: d.last,
+                hi: d.hi,
+                lo: d.lo,
+                v: d.vol
+            };
+            d.step++;
+            d.hi = d.lo = d.last;
+            d.vol = 0;
+            if (d.step % 20 === 0) {
+                d.cs.push(d.cur.slice());
+                if (d.cs.length > 130)
+                    d.cs.shift();
+                d.cur = [
+                    d.last,
+                    d.last,
+                    d.last,
+                    d.last,
+                    0
+                ];
+                if (d.step % 1200 === 0) {
+                    const p = this.pnl("rt");
+                    d.mood.rt = clamp(d.mood.rt * (p >= d.rtBase ? 1.1 : .94), .65, 1.35);
+                    d.rtBase = p;
+                }
+            }
+            return rec;
+        }
+    };
+    const moves = (o) => o[0] === "@" || o === "bp" || o === "om";
+    const keyOf = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
+    const MON = [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec"
+    ];
+    const KEEP = 130;
+    const pad = (n) => String(n).padStart(2, "0");
+    const localDate = (key) => {
+        const [y, m, d] = key.split("-").map(Number);
+        return new Date(y, m - 1, d);
+    };
+    const keyOfDate = (x) => x.getFullYear() + "-" + pad(x.getMonth() + 1) + "-" + pad(x.getDate());
+    const hhmm = (m) => {
+        const t = 555 + m;
+        return pad(Math.floor(t / 60)) + ":" + pad(t % 60);
+    };
+    var Prices = class {
+        constructor(start, mins) {
+            this.k = 0;
+            this.m = 0;
+            this.last = 0;
+            this.ivx = 0;
+            this.dates = new Map();
+            this.memo = {
+                at: -1,
+                last: NaN,
+                ivx: NaN,
+                n: -1,
+                v: 0
+            };
+            this.start = start;
+            this.mins = mins;
+        }
+        at(steps, last) {
+            const s = Math.max(1, steps);
+            this.k = Math.floor((s - 1) / DAY_STEPS$1);
+            this.m = Math.floor((s - 1 - this.k * DAY_STEPS$1) / 20);
+            this.last = last;
+        }
+        push(close, day) {
+            const M = this.mins;
+            M.c.push(close);
+            M.d.push(day);
+            M.v.push(null);
+            if (M.c.length > KEEP) {
+                M.c.shift();
+                M.d.shift();
+                M.v.shift();
+            }
+        }
+        date(k) {
+            let d = this.dates.get(k);
+            if (!d) {
+                d = dateOfDay(this.start, k);
+                this.dates.set(k, d);
+            }
+            return d;
+        }
+        label(k) {
+            const [, mo, d] = this.date(k).split("-").map(Number);
+            return pad(d) + " " + MON[mo - 1];
+        }
+        stamp() {
+            return this.label(this.k) + " " + hhmm(this.m);
+        }
+        cursor() {
+            return this.k * 375 + this.m;
+        }
+        name(i) {
+            return i.type === "FUT" ? "NIFTY FUT" : `NIFTY ${this.label(i.exp)} ${i.K} ${i.type}`;
+        }
+        T(exp) {
+            return timeToExpiry(exp, this.k, this.m);
+        }
+        expiries() {
+            return expiryDays(this.k, this.m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOfDate(x)));
+        }
+        atm() {
+            const { c, d, v } = this.mins, n = c.length, q = this.memo;
+            if (q.at === this.cursor() && q.last === this.last && q.ivx === this.ivx && q.n === n)
+                return q.v;
+            const close = (j) => j < n ? c[j] : this.last, day = (j) => j < n ? d[j] : this.k;
+            const iv = ivAtmAt(n, (j) => {
+                var _a;
+                if (j < n)
+                    return (_a = v[j]) !== null && _a !== void 0 ? _a : (v[j] = ivAtMinute(j, close, day));
+                return ivAtMinute(j, close, day);
+            }) + this.ivx;
+            this.memo = {
+                at: this.cursor(),
+                last: this.last,
+                ivx: this.ivx,
+                n,
+                v: iv
+            };
+            return iv;
+        }
+        option(i, spot = this.last) {
+            return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.atm());
+        }
+        value(i, spot) {
+            return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m), i.type).p;
+        }
+    };
+    const L = 1e5;
+    const CR = 1e7;
+    const ROLES = {
+        retail: {
+            name: "Retail trader",
+            capital: 5 * L,
+            group: "retail",
+            tools: [],
+            maxLots: null,
+            share: null,
+            charges: true,
+            what: "Buy and sell options, or futures as far as the margin allows."
+        },
+        big: {
+            name: "Big Player",
+            capital: 10 * CR,
+            group: "inst",
+            tools: ["program"],
+            maxLots: 500,
+            share: .2,
+            charges: true,
+            what: "Builds large positions. A program splits one large order into small ones over time."
+        },
+        hedge: {
+            name: "Hedge Fund",
+            capital: 25 * CR,
+            group: "inst",
+            tools: ["program", "iceberg"],
+            maxLots: 800,
+            share: .15,
+            charges: true,
+            what: "Programs and icebergs (only a part of the order shows), long, short and hedged."
+        },
+        maker: {
+            name: "Market Maker",
+            capital: 10 * CR,
+            group: "inst",
+            tools: ["quotes"],
+            maxLots: 300,
+            share: .1,
+            charges: false,
+            what: "Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges."
+        },
+        vol: {
+            name: "Volatility Manager",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["vol"],
+            maxLots: 100,
+            share: .1,
+            charges: true,
+            what: "Sets how much the background moves: calm, normal or active."
+        },
+        event: {
+            name: "Event Manager",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["event"],
+            maxLots: 100,
+            share: .1,
+            charges: true,
+            what: "Decides when news and sudden moves come. The market decides their direction."
+        },
+        lab: {
+            name: "Market Lab Controller",
+            capital: 2 * CR,
+            group: "control",
+            tools: ["lab"],
+            maxLots: 100,
+            share: .1,
+            charges: true,
+            what: "Has every control of the Market Lab. Each change is announced to all players."
+        }
+    };
+    const ROLE_LIST = Object.keys(ROLES);
+    const GROUPS = {
+        retail: "Retail",
+        inst: "Institutions",
+        control: "Market controls"
+    };
+    const BOT_CAPITAL = {
+        mm: 50 * CR,
+        hf: 25 * CR,
+        bp: 100 * CR,
+        rt: 50 * CR,
+        nz: 50 * CR,
+        om: 50 * CR
+    };
+    const BOT_NAMES = {
+        mm: "Market makers",
+        hf: "Hedge fund",
+        bp: "Big institution",
+        rt: "Retail crowd",
+        nz: "Background traders",
+        om: "Option market maker"
+    };
+    const SCAN = [
+        -.1,
+        -.066,
+        -.033,
+        0,
+        .033,
+        .066,
+        .1
+    ];
+    const EXPOSURE = .02;
+    const VOL_LEVELS = {
+        calm: .6,
+        normal: 1,
+        active: 1.6
+    };
+    const SPEEDS = [
+        1,
+        2,
+        5,
+        10
+    ];
+    const IDLE_MS = 9e5;
+    const EVENT_NAMES = {
+        news: "Minor news",
+        bigNews: "Big news",
+        flash: "Sudden move"
+    };
+    const STEP_MS = 3e3;
+    const no = (msg) => ({
+        ok: false,
+        msg
+    });
+    const inr = (v) => (v < 0 ? "−" : "") + "₹" + Math.abs(Math.round(v)).toLocaleString("en-IN");
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const lotsWord = (n) => `${n.toLocaleString("en-IN")} lot${n === 1 ? "" : "s"}`;
+    const own = (uid) => "@" + uid;
+    const int = (v, a, b) => {
+        const x = Math.floor(Number(v));
+        return Number.isFinite(x) && x >= a && x <= b ? x : null;
+    };
+    const num = (v) => {
+        const x = Number(v);
+        return v !== null && v !== "" && Number.isFinite(x) ? x : null;
+    };
+    const isRole = (r) => typeof r === "string" && Object.prototype.hasOwnProperty.call(ROLES, r);
+    var ArenaHost = class ArenaHost {
+        constructor(saved) {
+            this.seen = {};
+            this.seq = 0;
+            this.spill = null;
+            this.deal = null;
+            this.s = JSON.parse(JSON.stringify(saved));
+            this.E = new ArenaEngine(this.s.E);
+            this.P = new Prices(this.s.conf.start, this.s.mins);
+            this.P.ivx = this.s.ivx;
+            this.P.at(this.E.d.step, this.E.d.last);
+        }
+        static create(x) {
+            const last = x.before.slice(-130), E = new ArenaEngine({
+                seed: x.conf.seed,
+                price: x.conf.price0,
+                caps: BOT_CAPITAL,
+                lot: x.conf.lot,
+                before: last
+            }).dump();
+            const h = new ArenaHost({
+                v: 1,
+                conf: x.conf,
+                st: "lobby",
+                clock: {
+                    at: x.now,
+                    speed: 1,
+                    until: null
+                },
+                E,
+                mins: {
+                    c: last.map((b) => b[3]),
+                    d: last.map((b) => b[5]),
+                    v: last.map(() => null)
+                },
+                ivx: 0,
+                om: {
+                    cash: 0,
+                    pos: {}
+                },
+                fees: 0,
+                cover: 0,
+                issued: 0,
+                accts: {},
+                asks: {},
+                days: [],
+                today: null,
+                cur: [],
+                feed: [],
+                fn: 0,
+                plan: [],
+                results: null,
+                endedAt: null,
+                bv: 1,
+                rids: []
+            });
+            h.say("comp", `${x.conf.name} was created.`);
+            return h;
+        }
+        dump() {
+            return JSON.parse(JSON.stringify(Object.assign(Object.assign({}, this.s), { E: this.E.dump(), ivx: this.P.ivx })));
+        }
+        get step() {
+            return this.E.d.step;
+        }
+        get open() {
+            return this.s.st === "live" && this.s.clock.until == null && this.step % 7500 !== 0;
+        }
+        tick(now, max = 2e4) {
+            const s = this.s, c = s.clock;
+            let n = 0;
+            while (s.st === "live" && n < max) {
+                if (c.until != null) {
+                    if (now < c.until)
+                        break;
+                    c.at = c.until;
+                    c.until = null;
+                }
+                const per = STEP_MS / c.speed, due = Math.floor((now - c.at) / per);
+                if (due <= 0)
+                    break;
+                const left = DAY_STEPS$1 - this.step % DAY_STEPS$1, run = Math.min(due, left, max - n);
+                for (let i = 0; i < run; i++)
+                    this.one();
+                n += run;
+                c.at += run * per;
+                if (run === left) {
+                    this.closeDay(c.at);
+                    if (s.st !== "live")
+                        break;
+                    c.until = c.at + s.conf.breakMs;
+                }
+                else if (run === due)
+                    break;
+            }
+            return n;
+        }
+        waited(from, to) {
+            const c = this.s.clock;
+            if (this.s.st !== "live" || to <= from)
+                return;
+            this.tick(from);
+            if (c.until != null)
+                c.until += to - from;
+            else
+                c.at += to - from;
+            const min = Math.round((to - from) / 6e4);
+            this.say("comp", `The market waited ${min >= 120 ? Math.round(min / 60) + " hours" : min + " minutes"}: nobody was connected.`);
+        }
+        one() {
+            const s = this.s, E = this.E, P = this.P, at = this.step, inDay = at % DAY_STEPS$1;
+            if (at > 0 && at % 20 === 0)
+                P.push(E.d.cs[E.d.cs.length - 1][3], Math.floor((at - 1) / DAY_STEPS$1));
+            P.at(at + 1, E.d.last);
+            if (s.plan.length)
+                for (const p of s.plan.filter((x) => at >= x.at)) {
+                    s.plan = s.plan.filter((x) => x !== p);
+                    this.happen(p);
+                }
+            const rec = E.step({
+                start: () => {
+                    if (inDay === 0)
+                        this.openDay();
+                    this.tools();
+                    this.settle();
+                },
+                quote: () => {
+                    this.quotes();
+                    this.settle();
+                }
+            });
+            this.settle();
+            P.last = E.d.last;
+            s.cur.push([
+                rec.last,
+                rec.hi,
+                rec.lo,
+                rec.v
+            ]);
+            if (this.step % 20 === 0)
+                this.minuteDone();
+            this.events();
+            this.after(rec, this.step % DAY_STEPS$1 === 0);
+            P.last = E.d.last;
+        }
+        openDay() {
+            const s = this.s, d = this.E.d;
+            this.P.last = d.last;
+            s.today = {
+                k: this.P.k,
+                date: this.P.date(this.P.k),
+                prev: d.prevClose,
+                open: d.open,
+                bars: [],
+                steps: []
+            };
+            s.cur = [];
+            for (const A of Object.values(s.accts))
+                for (const o of A.orders.slice())
+                    if (o.inst.type === "FUT" && o.type === "LMT")
+                        this.rest(A, o);
+        }
+        minuteDone() {
+            const s = this.s, T = s.today, o = T.bars.length ? T.bars[T.bars.length - 1][3] : T.open, c = s.cur;
+            T.steps.push(encodeSteps(o, {
+                last: c.map((x) => x[0]),
+                hi: c.map((x) => x[1]),
+                lo: c.map((x) => x[2]),
+                v: c.map((x) => x[3])
+            }));
+            if (T.steps.length > 150)
+                T.steps[T.steps.length - 151] = "";
+            T.bars.push([
+                o,
+                Math.max(o, ...c.map((x) => x[1])),
+                Math.min(o, ...c.map((x) => x[2])),
+                c[c.length - 1][0],
+                c.reduce((a, x) => a + x[3], 0)
+            ]);
+            s.cur = [];
+        }
+        closeDay(now) {
+            const s = this.s, T = s.today;
+            const b = T.bars;
+            s.days.push({
+                k: T.k,
+                date: T.date,
+                prev: T.prev,
+                open: T.open,
+                close: b[b.length - 1][3],
+                bars: encodeSteps(T.open, {
+                    last: b.map((x) => x[3]),
+                    hi: b.map((x) => x[1]),
+                    lo: b.map((x) => x[2]),
+                    v: b.map((x) => x[4])
+                })
+            });
+            s.cur = [];
+            this.say("close", `Market closed: day ${T.k + 1} ended at ${fmt(b[b.length - 1][3])}.`);
+            if (s.conf.days > 0 && T.k + 1 >= s.conf.days)
+                this.finish(now, `${s.conf.name} is over after ${s.conf.days} market day${s.conf.days === 1 ? "" : "s"}.`);
+        }
+        say(k, text) {
+            const s = this.s;
+            s.feed.push({
+                n: ++s.fn,
+                step: this.E ? this.step : 0,
+                k,
+                text
+            });
+            if (s.feed.length > 120)
+                s.feed.splice(0, s.feed.length - 120);
+        }
+        events() {
+            for (const e of this.E.events)
+                if (PUBLIC.has(e.k))
+                    this.say(e.k, e.msg + (/[.!]$/.test(e.msg) ? "" : "."));
+            this.E.events = [];
+        }
+        live() {
+            return Object.values(this.s.accts).filter((A) => !A.out);
+        }
+        quoteOf(i, spot) {
+            var _a, _b, _c;
+            if (i.type === "FUT") {
+                const L = this.E.d.last;
+                return {
+                    ltp: L,
+                    bid: (_a = this.E.bestBid()) !== null && _a !== void 0 ? _a : L - 1,
+                    ask: (_b = this.E.bestAsk()) !== null && _b !== void 0 ? _b : L + 1,
+                    delta: 1
+                };
+            }
+            const q = this.P.option(i, spot);
+            return {
+                ltp: q.ltp,
+                bid: q.bid,
+                ask: q.ask,
+                delta: (_c = q.delta) !== null && _c !== void 0 ? _c : 0
+            };
+        }
+        money(A, add) {
+            const S = this.E.d.last, items = Object.values(A.pos).filter((p) => p.q).map((p) => ({
+                inst: p.inst,
+                q: p.q,
+                cost: p.avg * p.q
+            }));
+            if (add) {
+                const m = items.find((x) => keyOf(x.inst) === keyOf(add.inst));
+                if (m) {
+                    m.q += add.q;
+                    m.cost += add.px * add.q;
+                }
+                else
+                    items.push({
+                        inst: add.inst,
+                        q: add.q,
+                        cost: add.px * add.q
+                    });
+            }
+            let cash = A.cap + A.real - A.ch - A.base, open = 0, risky = false, notional = 0;
+            for (const x of items)
+                if (x.inst.type === "FUT") {
+                    open += S * x.q - x.cost;
+                    if (x.q)
+                        risky = true;
+                    notional += Math.abs(x.q);
+                }
+                else {
+                    cash -= x.cost;
+                    open += this.quoteOf(x.inst).ltp * x.q;
+                    if (x.q < 0) {
+                        risky = true;
+                        notional += -x.q;
+                    }
+                }
+            const equity = cash + open;
+            let free = cash, need = 0;
+            if (risky) {
+                let worst = 1e400;
+                for (const mv of SCAN) {
+                    const at = S * (1 + mv);
+                    let v = cash;
+                    for (const x of items)
+                        v += x.inst.type === "FUT" ? at * x.q - x.cost : x.q ? this.P.value(x.inst, at) * x.q : 0;
+                    worst = Math.min(worst, v);
+                }
+                worst -= EXPOSURE * S * notional;
+                need = equity - worst;
+                free = Math.min(cash, worst);
+            }
+            return {
+                cash,
+                equity,
+                free,
+                need
+            };
+        }
+        poor(A, inst, side, qty, px) {
+            var _a, _b;
+            const had = (_b = (_a = A.pos[keyOf(inst)]) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0;
+            if (had && Math.sign(had) === -side && qty <= Math.abs(had))
+                return null;
+            const m = this.money(A, {
+                inst,
+                q: side * qty,
+                px
+            }), now = this.money(A);
+            if (m.free >= 0)
+                return null;
+            const need = Math.max(0, now.free - m.free);
+            return `Not enough ${side > 0 && inst.type !== "FUT" ? "balance" : "margin"}: this order needs about ${inr(need)}, available ${inr(Math.max(0, now.free))}.`;
+        }
+        lotsHeld(A) {
+            let fut = 0, opt = 0;
+            for (const p of Object.values(A.pos))
+                if (p.q) {
+                    if (p.inst.type === "FUT")
+                        fut = p.q / this.s.conf.lot;
+                    else
+                        opt += Math.abs(p.q) / this.s.conf.lot;
+                }
+            return {
+                fut,
+                opt
+            };
+        }
+        tooMany(A, inst, side, lots) {
+            var _a, _b;
+            const R = ROLES[A.role], h = this.lotsHeld(A), had = ((_b = (_a = A.pos[keyOf(inst)]) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0) / this.s.conf.lot;
+            if (inst.type === "FUT") {
+                const to = Math.abs(h.fut + side * lots);
+                return R.maxLots != null && to > R.maxLots && to > Math.abs(h.fut) ? `A ${R.name} can hold at most ${lotsWord(R.maxLots)} of futures (you hold ${h.fut}).` : null;
+            }
+            const max = R.maxLots == null ? 500 : R.maxLots * 2, to = h.opt - Math.abs(had) + Math.abs(had + side * lots);
+            return to > max && to > h.opt ? `A ${R.name} can hold at most ${lotsWord(max)} of options (you hold ${h.opt}).` : null;
+        }
+        waiting(A, side) {
+            let n = 0;
+            for (const o of A.orders)
+                if (!o.exit && o.inst.type === "FUT" && o.side === side)
+                    n += o.lots;
+            return n;
+        }
+        marketLots() {
+            return this.E.d.cs.slice(-5).reduce((a, x) => a + x[4], 0) + this.E.d.cur[4];
+        }
+        takeLeft(A) {
+            const R = ROLES[A.role];
+            if (R.share == null)
+                return null;
+            A.win = A.win.filter((w) => this.step - w[0] < 100);
+            return Math.max(0, Math.max(15, Math.floor(R.share * this.marketLots())) - A.win.reduce((a, w) => a + w[1], 0));
+        }
+        tell(A, text, bad = true) {
+            var _a, _b;
+            A.note = {
+                n: ((_b = (_a = A.note) === null || _a === void 0 ? void 0 : _a.n) !== null && _b !== void 0 ? _b : 0) + 1,
+                step: this.step,
+                text,
+                bad
+            };
+            A.ver++;
+        }
+        book(A, inst, side, qty, px, why, tool = false) {
+            const k = keyOf(inst), P = this.P, S = this.E.d.last, lot = this.s.conf.lot, p = A.pos[k] || (A.pos[k] = {
+                inst,
+                q: 0,
+                avg: 0,
+                real: 0,
+                n: 0,
+                t0: "",
+                why0: "",
+                s0: S,
+                g0: 0,
+                sAvg: S
+            }), q = p.q, stamp = P.stamp();
+            const start = () => {
+                p.n = ++A.pn;
+                p.t0 = stamp;
+                p.why0 = why;
+                p.s0 = S;
+                p.g0 = P.cursor();
+                p.sAvg = S;
+            };
+            if (q === 0 || Math.sign(q) === side) {
+                if (q === 0)
+                    start();
+                else
+                    p.sAvg = (p.sAvg * Math.abs(q) + S * qty) / (Math.abs(q) + qty);
+                p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
+            }
+            else {
+                const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, buy = dir > 0 ? p.avg : px, sell = dir > 0 ? px : p.avg;
+                const ch = !ROLES[A.role].charges && why === "Quotes" ? 0 : r2((inst.type === "FUT" ? futuresCharges(buy, sell, cl) : roundTripCharges(buy, sell, cl)).total);
+                p.real += gross;
+                A.real += gross;
+                A.ch += ch;
+                this.s.fees += ch;
+                const c0 = A.closed[0];
+                if (tool && c0 && c0.exitWhy === why && c0.dir === dir && keyOf(c0.inst) === k && c0.closedAt.slice(0, 6) === stamp.slice(0, 6)) {
+                    const n = c0.qty + cl;
+                    c0.entry = r2((c0.entry * c0.qty + p.avg * cl) / n);
+                    c0.exit = r2((c0.exit * c0.qty + px * cl) / n);
+                    c0.qty = n;
+                    c0.lots = n / lot;
+                    c0.gross = r2(c0.gross + gross);
+                    c0.charges = r2(c0.charges + ch);
+                    c0.pts = r2(c0.gross / n);
+                    c0.closedAt = stamp;
+                    c0.spotOut = S;
+                }
+                else {
+                    A.closed.unshift({
+                        id: A.cid++,
+                        name: P.name(inst),
+                        inst,
+                        dir,
+                        qty: cl,
+                        lots: cl / lot,
+                        entry: r2(p.avg),
+                        exit: r2(px),
+                        pts: r2((px - p.avg) * dir),
+                        gross: r2(gross),
+                        charges: ch,
+                        openedAt: p.t0,
+                        closedAt: stamp,
+                        entryWhy: p.why0,
+                        exitWhy: why,
+                        spotIn: p.s0,
+                        spotOut: S,
+                        pn: p.n
+                    });
+                    if (this.spill && A.closed.length > 60)
+                        this.spill(A.uid, A.closed.splice(40));
+                    else if (A.closed.length > 1e3)
+                        A.closed.pop();
+                }
+                if (qty > Math.abs(q)) {
+                    p.avg = px;
+                    start();
+                }
+            }
+            p.q += side * qty;
+            A.ver++;
+            A.n++;
+            A.last = this.step;
+            if (!tool)
+                this.s.bv++;
+            const t0 = A.trades[0];
+            if (tool && t0 && t0.why === why && t0.side === side && t0.t === stamp) {
+                t0.px = r2((t0.px * t0.qty + px * qty) / (t0.qty + qty));
+                t0.qty += qty;
+            }
+            else {
+                A.trades.unshift({
+                    t: stamp,
+                    name: P.name(inst),
+                    side,
+                    qty,
+                    px: r2(px),
+                    why
+                });
+                if (A.trades.length > 100)
+                    A.trades.pop();
+            }
+            if (p.q === 0)
+                delete A.pos[k];
+            if (A.orders.some((o) => o.exit))
+                this.trim(A, k);
+            this.tidy(A);
+        }
+        optionFill(A, inst, side, lots, why, limit) {
+            var _a;
+            const lot = this.s.conf.lot, q0 = this.quoteOf(inst);
+            A.easy = ((_a = A.easy) !== null && _a !== void 0 ? _a : []).filter((x) => this.step - x[0] < 20);
+            const free = Math.min(lots, Math.max(0, 20 - A.easy.reduce((n, x) => n + x[1], 0))), rest = lots - free;
+            let px = side > 0 ? q0.ask : q0.bid;
+            if (rest > 0) {
+                const n = Math.round(Math.abs(q0.delta) * lots), r = n > 0 ? this.E.market("om", Math.sign(q0.delta) * side, n) : {
+                    f: 0,
+                    val: 0
+                };
+                if (r.f) {
+                    const q = this.quoteOf(inst, r.val / r.f), p2 = side > 0 ? Math.max(px, q.ask) : Math.min(px, q.bid);
+                    px = Math.max(.05, Math.round((px * free + p2 * rest) / lots * 20) / 20);
+                }
+            }
+            if (free)
+                A.easy.push([this.step, free]);
+            if (limit != null)
+                px = side > 0 ? Math.min(px, limit) : Math.max(px, limit);
+            this.omTakes(inst, -side, lots * lot, px);
+            this.book(A, inst, side, lots * lot, px, why);
+            this.cover();
+            this.settle();
+            return px;
+        }
+        cover(most = 200) {
+            var _a, _b;
+            let delta = this.E.lots("om"), vega = 0;
+            const om = this.s.om;
+            for (const p of Object.values(om.pos))
+                if (p.inst.type !== "FUT") {
+                    const q = this.P.option(p.inst);
+                    delta += p.q / this.s.conf.lot * ((_a = q.delta) !== null && _a !== void 0 ? _a : 0);
+                    vega += p.q * ((_b = q.vega) !== null && _b !== void 0 ? _b : 0);
+                }
+            if (Math.abs(delta) >= 1)
+                this.E.market("om", -Math.sign(delta), Math.min(most, Math.floor(Math.abs(delta))));
+            return vega;
+        }
+        omTakes(inst, side, qty, px) {
+            const om = this.s.om, k = keyOf(inst), p = om.pos[k] || (om.pos[k] = {
+                inst,
+                q: 0
+            });
+            p.q += side * qty;
+            om.cash -= side * qty * px;
+            if (!p.q)
+                delete om.pos[k];
+        }
+        futuresFill(A, side, lots, why, band = .01) {
+            const id = A.nid++;
+            this.deal = {
+                uid: A.uid,
+                id,
+                f: 0,
+                val: 0
+            };
+            this.E.market(own(A.uid), side, lots, id, "", band);
+            this.settle();
+            const d = this.deal;
+            this.deal = null;
+            if (d.f) {
+                if (ROLES[A.role].share != null)
+                    A.win.push([this.step, d.f]);
+                this.book(A, { type: "FUT" }, side, d.f * this.s.conf.lot, d.val / d.f, why);
+                this.settle();
+            }
+            return {
+                f: d.f,
+                px: d.f ? d.val / d.f : 0
+            };
+        }
+        settle() {
+            const E = this.E, lot = this.s.conf.lot;
+            while (E.fills.length) {
+                const f = E.fills.shift(), A = this.s.accts[f.o.slice(1)];
+                if (!A)
+                    continue;
+                if (f.tag) {
+                    if (f.f)
+                        this.toolFill(A, f);
+                    continue;
+                }
+                if (this.deal && f.taker && this.deal.uid === A.uid && this.deal.id === f.ref) {
+                    this.deal.f += f.f;
+                    this.deal.val += f.f * f.px;
+                    continue;
+                }
+                if (f.taker && f.f && ROLES[A.role].share != null)
+                    A.win.push([this.step, f.f]);
+                const o = A.orders.find((x) => x.id === f.ref);
+                if (!o) {
+                    if (f.f)
+                        this.book(A, { type: "FUT" }, f.s, f.f * lot, f.px, "Limit");
+                    continue;
+                }
+                if (!f.f) {
+                    A.orders = A.orders.filter((x) => x !== o);
+                    this.tell(A, `${sideWord(o.side)} order at ${fmt(o.px)} was cancelled: it would have traded with your own order.`);
+                    continue;
+                }
+                o.lots -= f.f;
+                o.qty -= f.f * lot;
+                if (o.lots <= 0)
+                    A.orders = A.orders.filter((x) => x !== o);
+                if (o.exit)
+                    this.less(A, o, f.f);
+                this.book(A, o.inst, f.s, f.f * lot, f.px, o.exit ? o.why : o.src || "Limit");
+                if (!o.exit)
+                    this.exits(A, o, f.f);
+            }
+        }
+        rest(A, o) {
+            this.E.limit(own(A.uid), o.side, o.px, o.lots, { ref: o.id });
+        }
+        tidy(A) {
+            var _a, _b;
+            const have = new Map(A.orders.filter((o) => o.inst.type === "FUT" && o.type === "LMT").map((o) => [o.id, o.lots]));
+            for (const r of this.E.ordersOf(own(A.uid)))
+                if (!r.tag) {
+                    const n = (_b = have.get((_a = r.ref) !== null && _a !== void 0 ? _a : -1)) !== null && _b !== void 0 ? _b : 0;
+                    if (n <= 0)
+                        this.E.cancel(r.id);
+                    else {
+                        if (n < r.q)
+                            r.q = n;
+                        have.set(r.ref, n - r.q);
+                    }
+                }
+        }
+        trim(A, k) {
+            const lot = this.s.conf.lot, p = A.pos[k], max = p ? Math.abs(p.q) / lot : 0, side = p ? -Math.sign(p.q) : 0;
+            for (const f of [
+                (o) => o.type === "LMT",
+                (o) => o.type === "SL",
+                (o) => { var _a; return o.type === "ULX" && /target/i.test((_a = o.why) !== null && _a !== void 0 ? _a : ""); },
+                (o) => { var _a; return o.type === "ULX" && !/target/i.test((_a = o.why) !== null && _a !== void 0 ? _a : ""); }
+            ]) {
+                let left = max;
+                for (const o of A.orders.filter((x) => x.exit && keyOf(x.inst) === k && f(x)).reverse()) {
+                    const n = o.side === side ? Math.min(o.lots, left) : 0;
+                    if (n !== o.lots) {
+                        o.lots = n;
+                        o.qty = n * lot;
+                    }
+                    left -= n;
+                }
+            }
+            if (A.orders.some((o) => o.exit && o.lots <= 0))
+                A.orders = A.orders.filter((o) => !(o.exit && o.lots <= 0));
+        }
+        exits(A, o, lots) {
+            var _a, _b;
+            if (!o.tgt && !o.sl && !o.ulTP && !o.ulSL)
+                return;
+            const held = A.pos[keyOf(o.inst)];
+            lots = Math.min(lots, held && Math.sign(held.q) === o.side ? Math.abs(held.q) / this.s.conf.lot : 0);
+            if (!(lots > 0))
+                return;
+            const lot = this.s.conf.lot, grp = "g" + o.id, S = this.E.d.last, fut = o.inst.type === "FUT", side = -o.side;
+            const add = (x) => {
+                const old = A.orders.find((y) => y.grp === grp && y.why === x.why);
+                if (old) {
+                    old.lots += lots;
+                    old.qty += lots * lot;
+                    if (fut && old.type === "LMT")
+                        this.E.limit(own(A.uid), side, old.px, lots, { ref: old.id });
+                    return;
+                }
+                const n = Object.assign({ id: A.nid++, inst: o.inst, side, qty: lots * lot, lots, exit: true, grp, t: this.P.stamp() }, x);
+                A.orders.push(n);
+                if (fut && n.type === "LMT")
+                    this.rest(A, n);
+            };
+            const tp = fut ? (_a = o.tgt) !== null && _a !== void 0 ? _a : o.ulTP : o.tgt, sl = fut ? (_b = o.sl) !== null && _b !== void 0 ? _b : o.ulSL : o.sl;
+            if (sl)
+                add({
+                    type: "SL",
+                    trig: sl,
+                    why: "Stop-loss hit"
+                });
+            if (!fut && o.ulSL)
+                add({
+                    type: "ULX",
+                    lvl: o.ulSL,
+                    dir: Math.sign(o.ulSL - S) || -1,
+                    why: "Nifty stop level hit"
+                });
+            if (tp)
+                add({
+                    type: "LMT",
+                    px: tp,
+                    why: "Target hit"
+                });
+            if (!fut && o.ulTP)
+                add({
+                    type: "ULX",
+                    lvl: o.ulTP,
+                    dir: Math.sign(o.ulTP - S) || 1,
+                    why: "Nifty target level hit"
+                });
+            this.trim(A, keyOf(o.inst));
+            this.tidy(A);
+            A.ver++;
+            this.settle();
+        }
+        less(A, o, lots) {
+            const lot = this.s.conf.lot;
+            for (const x of A.orders.slice())
+                if (x !== o && x.grp === o.grp && x.exit) {
+                    x.lots -= lots;
+                    x.qty -= lots * lot;
+                    if (x.lots <= 0)
+                        A.orders = A.orders.filter((y) => y !== x);
+                }
+            this.tidy(A);
+        }
+        fire(A, o) {
+            var _a, _b, _c;
+            if (!A.orders.includes(o))
+                return;
+            const lot = this.s.conf.lot, k = keyOf(o.inst), fut = o.inst.type === "FUT", why = o.exit ? o.why : o.src || (o.type === "SL" ? "Stop" : "Limit"), had = (_b = (_a = A.pos[k]) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0;
+            const lots = o.exit ? Math.min(o.lots, Math.sign(had) === -o.side ? Math.abs(had) / lot : 0) : o.lots;
+            if (!o.exit) {
+                const q = this.quoteOf(o.inst), bad = (_c = this.poor(A, o.inst, o.side, o.qty, o.side > 0 ? q.ask : q.bid)) !== null && _c !== void 0 ? _c : this.tooMany(A, o.inst, o.side, o.lots);
+                if (bad) {
+                    A.orders = A.orders.filter((x) => x !== o);
+                    this.tell(A, `Your waiting ${this.P.name(o.inst)} order was cancelled when its price came. ${bad}`);
+                    return;
+                }
+            }
+            A.orders = A.orders.filter((x) => x !== o);
+            A.ver++;
+            if (o.exit)
+                this.less(A, o, o.lots);
+            if (!(lots > 0))
+                return;
+            let done = lots;
+            if (fut)
+                done = this.futuresFill(A, o.side, lots, why, o.exit ? .03 : .01).f;
+            else
+                this.optionFill(A, o.inst, o.side, lots, why, o.type === "LMT" ? o.px : void 0);
+            if (!o.exit) {
+                if (done)
+                    this.exits(A, o, done);
+            }
+            else if (done < lots && A.pos[k]) {
+                o.lots = Math.min(lots - done, Math.abs(A.pos[k].q) / lot);
+                o.qty = o.lots * lot;
+                A.orders.push(o);
+            }
+        }
+        over(exp, atClose) {
+            return this.P.T(exp) <= 0 && (atClose || this.P.k > exp);
+        }
+        after(rec, atClose) {
+            const s = this.s, E = this.E;
+            for (const A of Object.values(s.accts)) {
+                const keys = Object.keys(A.pos);
+                if (!keys.length && !A.orders.length && !A.shut)
+                    continue;
+                for (const k of keys) {
+                    const p = A.pos[k];
+                    if (p && p.inst.type !== "FUT" && this.over(p.inst.exp, atClose)) {
+                        const i = p.inst, v = Math.max(0, i.type === "CE" ? E.d.last - i.K : i.K - E.d.last), q = p.q;
+                        this.omTakes(i, Math.sign(q), Math.abs(q), v);
+                        this.book(A, i, -Math.sign(q), Math.abs(q), v, "Expiry settlement (intrinsic value)");
+                    }
+                }
+                if (A.orders.some((o) => o.inst.type !== "FUT" && this.over(o.inst.exp, atClose))) {
+                    A.orders = A.orders.filter((o) => !(o.inst.type !== "FUT" && this.over(o.inst.exp, atClose)));
+                    A.ver++;
+                }
+                if (atClose)
+                    continue;
+                const hit = [];
+                for (const o of A.orders) {
+                    if (o.type === "ULX") {
+                        if (o.dir > 0 ? rec.hi >= o.lvl : rec.lo <= o.lvl)
+                            hit.push(o);
+                        continue;
+                    }
+                    if (o.inst.type === "FUT") {
+                        if (o.type === "SL" && (o.side > 0 ? rec.hi >= o.trig : rec.lo <= o.trig))
+                            hit.push(o);
+                        continue;
+                    }
+                    const q = this.quoteOf(o.inst);
+                    if (o.type === "LMT" ? o.side > 0 ? q.ask <= o.px : q.bid >= o.px : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig)
+                        hit.push(o);
+                }
+                hit.sort((a, b) => { var _a, _b; return Number(/stop/i.test((_a = b.why) !== null && _a !== void 0 ? _a : "")) - Number(/stop/i.test((_b = a.why) !== null && _b !== void 0 ? _b : "")); });
+                for (const o of hit)
+                    this.fire(A, o);
+                if (this.step % 5 === 0 || A.shut)
+                    this.risk(A);
+            }
+            if (atClose)
+                return;
+            const om = s.om, vega = this.cover(40);
+            if (Object.keys(om.pos).length || this.P.ivx)
+                this.P.ivx = Math.round(Math.max(-.04, Math.min(.04, -vega / 4e6 * .04)) * 1e5) / 1e5;
+            this.settle();
+            for (const k of Object.keys(om.pos)) {
+                const p = om.pos[k];
+                if (p.inst.type !== "FUT" && this.over(p.inst.exp, false))
+                    delete om.pos[k];
+            }
+        }
+        risk(A) {
+            if (!Object.keys(A.pos).length) {
+                if (A.shut) {
+                    A.shut = false;
+                    A.ver++;
+                }
+                if (!A.out)
+                    this.even(A);
+                return;
+            }
+            if (!A.shut) {
+                const m = this.money(A);
+                const need = m.need || Math.max(0, -m.cash);
+                if (need > 0 && m.equity < need * .5) {
+                    A.shut = true;
+                    this.tell(A, `Margin call: your equity (${inr(m.equity)}) fell below half of what it must cover (${inr(need)}). The exchange closes your positions.`);
+                    this.say("margin", `Margin call for ${A.name}: the exchange closes the positions.`);
+                }
+            }
+            if (A.shut)
+                this.closeAll(A, "Margin call");
+        }
+        even(A) {
+            const eq = A.cap + A.real - A.ch - A.base;
+            if (eq < -.005) {
+                this.s.cover += -eq;
+                A.base += eq;
+                A.ver++;
+                this.tell(A, `Your account ended below zero. The exchange covered ${inr(-eq)}.`);
+            }
+        }
+        stopTools(A, why) {
+            const t = A.tool;
+            for (const x of [
+                t.prog,
+                t.ice,
+                t.mm
+            ])
+                if (x === null || x === void 0 ? void 0 : x.on) {
+                    x.on = false;
+                    x.why = why;
+                }
+            for (const r of this.E.ordersOf(own(A.uid)))
+                if (r.tag)
+                    this.E.cancel(r.id);
+        }
+        closeAll(A, why) {
+            this.stopTools(A, why);
+            A.orders = [];
+            this.tidy(A);
+            for (const k of Object.keys(A.pos)) {
+                const p = A.pos[k];
+                if (!p)
+                    continue;
+                const lots = Math.abs(p.q) / this.s.conf.lot, side = -Math.sign(p.q);
+                if (p.inst.type === "FUT")
+                    this.futuresFill(A, side, lots, why, .03);
+                else
+                    this.optionFill(A, p.inst, side, lots, why);
+            }
+            A.ver++;
+            if (!Object.keys(A.pos).length) {
+                A.shut = false;
+                this.even(A);
+            }
+            else
+                A.shut = true;
+        }
+        toolFill(A, f) {
+            const t = A.tool, x = f.tag === "prog" ? t.prog : f.tag === "ice" ? t.ice : null;
+            if (x) {
+                x.done += f.f;
+                x.val += f.f * f.px;
+            }
+            if (f.taker)
+                A.win.push([this.step, f.f]);
+            this.book(A, { type: "FUT" }, f.s, f.f * this.s.conf.lot, f.px, f.tag === "prog" ? "Program" : f.tag === "ice" ? "Iceberg" : "Quotes", true);
+            if (x && x.done >= x.lots) {
+                x.on = false;
+                x.why = "";
+                this.tell(A, `${f.tag === "prog" ? "Program" : "Iceberg"} finished: ${sideWord(x.side).toLowerCase()} ${lotsWord(x.done)} at ${fmt(x.val / x.done)} on average.`, false);
+            }
+        }
+        tools() {
+            var _a, _b, _c, _d, _e, _f;
+            const E = this.E, lot = this.s.conf.lot, FUT = { type: "FUT" };
+            for (const A of Object.values(this.s.accts)) {
+                const t = A.tool;
+                if (A.out || !(((_a = t.prog) === null || _a === void 0 ? void 0 : _a.on) || ((_b = t.ice) === null || _b === void 0 ? void 0 : _b.on) || ((_c = t.mm) === null || _c === void 0 ? void 0 : _c.on)))
+                    continue;
+                const me = own(A.uid), mine = E.ordersOf(me), drop = (tag) => {
+                    for (const r of mine)
+                        if (r.tag === tag)
+                            E.cancel(r.id);
+                };
+                const halt = (x, name, why) => {
+                    x.on = false;
+                    x.why = why;
+                    this.tell(A, `${name} stopped. ${why}`);
+                };
+                const blocked = (side, n) => {
+                    var _a;
+                    const all = n + this.waiting(A, side);
+                    return (_a = this.poor(A, FUT, side, all * lot, E.d.last)) !== null && _a !== void 0 ? _a : this.tooMany(A, FUT, side, all);
+                };
+                const p = t.prog;
+                if (p === null || p === void 0 ? void 0 : p.on) {
+                    drop("prog");
+                    const left = p.lots - p.done, plan = p.lots * Math.min(1, (this.step + 1 - p.from) / (p.to - p.from)), late = p.done < plan * .85 - 2 || this.step >= p.to - 20;
+                    if (this.step > p.to + 200)
+                        halt(p, "Program", `Time is over with ${p.done} of ${lotsWord(p.lots)} done.`);
+                    else if (plan > p.done || late) {
+                        const n = Math.min(left, Math.max(1, Math.ceil(plan - p.done))), room = this.takeLeft(A), bad = blocked(p.side, n);
+                        if (bad)
+                            halt(p, "Program", bad);
+                        else if (late) {
+                            const k = Math.min(n, room !== null && room !== void 0 ? room : n);
+                            if (k > 0)
+                                E.market(me, p.side, k, 0, "prog");
+                        }
+                        else
+                            E.limit(me, p.side, p.side > 0 ? (_d = E.bestBid()) !== null && _d !== void 0 ? _d : E.d.last - 1 : (_e = E.bestAsk()) !== null && _e !== void 0 ? _e : E.d.last + 1, n, { tag: "prog" });
+                    }
+                }
+                const i = t.ice;
+                if (i === null || i === void 0 ? void 0 : i.on) {
+                    const cur = mine.find((r) => r.tag === "ice"), n = Math.min(i.show, i.lots - i.done);
+                    if (!cur || cur.q < n) {
+                        drop("ice");
+                        const bad = n > 0 ? blocked(i.side, n) : null;
+                        if (bad)
+                            halt(i, "Iceberg", bad);
+                        else if (n > 0)
+                            E.limit(me, i.side, i.px, n, {
+                                tag: "ice",
+                                post: true
+                            });
+                    }
+                }
+                if ((_f = t.mm) === null || _f === void 0 ? void 0 : _f.on)
+                    drop("mm");
+            }
+        }
+        quotes() {
+            const E = this.E, lot = this.s.conf.lot, FUT = { type: "FUT" };
+            for (const A of Object.values(this.s.accts)) {
+                const q = A.tool.mm;
+                if (A.out || !(q === null || q === void 0 ? void 0 : q.on))
+                    continue;
+                const me = own(A.uid), inv = E.lots(me), way = inv > 0 ? 1 : -1, bad = Math.abs(inv) < q.max ? this.poor(A, FUT, way, lot, E.d.last) : null;
+                if (bad) {
+                    q.on = false;
+                    q.why = bad;
+                    this.tell(A, `Quotes stopped. ${bad}`);
+                    continue;
+                }
+                const mid = E.midFor(me) + (q.lean ? -inv / q.max * (q.gap + 3) : 0);
+                for (let l = 0; l < q.levels; l++)
+                    for (const s of [1, -1]) {
+                        const n = Math.min(q.size, q.max - s * inv - l * q.size), at = mid - s * (q.gap + l * Math.max(1, Math.round(q.gap / 2)));
+                        if (n > 0)
+                            E.limit(me, s, s > 0 ? Math.floor(at) : Math.ceil(at), n, {
+                                tag: "mm",
+                                post: true
+                            });
+                    }
+            }
+        }
+        happen(p) {
+            var _a;
+            const E = this.E;
+            if (p.kind === "vol" || p.kind === "ctl") {
+                Object.assign(E.d.ctl, p.ctl);
+                this.say("ctl", p.text);
+            }
+            else if (p.kind === "event") {
+                this.say("ctl", p.text);
+                E.fire(p.ev, (_a = p.dir) !== null && _a !== void 0 ? _a : 0);
+            }
+            else {
+                const why = E.command(p.cmd, p.dir);
+                this.say("ctl", why ? `${p.text} did not happen: ${why}` : p.text);
+            }
+        }
+        asleep(A) {
+            const idle = this.step - Math.max(A.last, A.since);
+            return idle >= 1200 ? `Your controls are locked: you have not traded for ${Math.floor(idle / 20)} market minutes. Make a trade to unlock them (at least one every 60 minutes).` : null;
+        }
+        when(steps) {
+            const at = this.step + steps, inDay = at % DAY_STEPS$1;
+            return at < (Math.floor(this.step / 7500) + 1) * 7500 ? hhmm(Math.floor(inDay / 20)) : "the next open";
+        }
+        req(w, m, now) {
+            var _a;
+            const s = this.s, a = String((_a = m === null || m === void 0 ? void 0 : m.a) !== null && _a !== void 0 ? _a : ""), A = s.accts[w.uid], inIt = !!A && !A.out;
+            const rid = typeof (m === null || m === void 0 ? void 0 : m.rid) === "string" ? w.uid + ":" + m.rid.slice(0, 24) : "";
+            if (rid) {
+                const old = s.rids.find((x) => x[0] === rid);
+                if (old)
+                    return old[1];
+            }
+            const out = this.does(w, a, m, now, A, inIt);
+            if (rid) {
+                s.rids.push([rid, out]);
+                if (s.rids.length > 60)
+                    s.rids.shift();
+            }
+            return out;
+        }
+        does(w, a, m, now, A, inIt) {
+            var _a, _b, _c;
+            const s = this.s;
+            if (s.st === "ended")
+                return no("This competition is over.");
+            this.tick(now);
+            if (s.st === "ended")
+                return no("This competition is over.");
+            if (a === "join")
+                return this.join(w, m);
+            if (MASTER.has(a))
+                return w.admin ? this.master(w, a, m, now) : no("Only the Master can do that.");
+            if (!inIt)
+                return no("You are not in this competition yet.");
+            if (typeof m.dev === "string")
+                A.dev = m.dev.slice(0, 40);
+            if (a === "leave") {
+                this.leave(A, "left");
+                this.say("player", `${A.name} left.`);
+                return {
+                    ok: true,
+                    msg: "You left the competition. Your result stays in the ranking."
+                };
+            }
+            if (a === "askRole") {
+                if (!isRole(m.role))
+                    return no("Unknown role.");
+                if (m.role === A.role)
+                    return no(`You already are ${an(A.role)}.`);
+                A.want = m.role;
+                A.ver++;
+                return {
+                    ok: true,
+                    msg: `Asked for ${ROLES[m.role].name}. The Master decides.`
+                };
+            }
+            if (a === "seen")
+                return { ok: true };
+            if (a === "cancel")
+                return this.cancel(A, (_a = int(m.id, 1, 1e9)) !== null && _a !== void 0 ? _a : 0);
+            if (s.st === "lobby")
+                return no("The competition has not started yet.");
+            if (s.st === "paused")
+                return no("The Master paused the competition. Orders are possible again when it goes on.");
+            if (!this.open)
+                return no("The market is closed. It opens again in a moment.");
+            if (A.shut)
+                return no("Your positions are being closed. Try again in a moment.");
+            if (a === "order")
+                return this.order(A, (_b = m.o) !== null && _b !== void 0 ? _b : {});
+            if (a === "exit")
+                return this.exit(A, String((_c = m.key) !== null && _c !== void 0 ? _c : ""));
+            if (a === "exitAll") {
+                const k = Object.keys(A.pos);
+                if (!k.length)
+                    return no("You have no open position.");
+                let last = { ok: true };
+                for (const x of k)
+                    last = this.exit(A, x);
+                return last.ok ? {
+                    ok: true,
+                    msg: "All positions closed at market."
+                } : last;
+            }
+            if (a === "tool")
+                return this.tool(A, m);
+            return no("Unknown request.");
+        }
+        join(w, m) {
+            var _a;
+            const s = this.s, A = s.accts[w.uid];
+            if (A && !A.out)
+                return no("You are already in this competition.");
+            const role = isRole(m.role) ? m.role : "retail", code = String((_a = m.code) !== null && _a !== void 0 ? _a : "").trim().toUpperCase();
+            if (code) {
+                if (!s.conf.codeOn || code !== s.conf.code)
+                    return no("This code is not valid for this competition.");
+                if ((A === null || A === void 0 ? void 0 : A.out) === "removed")
+                    return no("The Master removed you from this competition. Ask to join instead.");
+                if (A) {
+                    this.back(A);
+                    return {
+                        ok: true,
+                        msg: `Welcome back: ${ROLES[A.role].name}, your account goes on where you left it.`
+                    };
+                }
+                this.enter(w, "retail", s.conf.caps.retail);
+                if (role !== "retail")
+                    s.accts[w.uid].want = role;
+                return {
+                    ok: true,
+                    msg: `You are in: ${ROLES.retail.name} with ${inr(s.conf.caps.retail)}.${role !== "retail" ? ` Your request for ${ROLES[role].name} is with the Master.` : ""}`
+                };
+            }
+            if (!s.conf.ask)
+                return no("This competition is open with an invitation code only.");
+            s.asks[w.uid] = Object.assign({ uid: w.uid, name: w.name, lid: w.lid, role, at: this.step }, A ? { was: r2(((A.cap + A.real - A.ch - A.base) / A.cap - 1) * 100) } : {});
+            return {
+                ok: true,
+                msg: "Your request is with the Master. You are in as soon as it is approved."
+            };
+        }
+        enter(w, role, cap) {
+            const s = this.s;
+            let A = s.accts[w.uid];
+            delete s.asks[w.uid];
+            if (!A) {
+                A = s.accts[w.uid] = {
+                    uid: w.uid,
+                    name: w.name,
+                    lid: w.lid,
+                    role,
+                    cap,
+                    base: 0,
+                    gone: 0,
+                    pos: {},
+                    orders: [],
+                    closed: [],
+                    trades: [],
+                    real: 0,
+                    ch: 0,
+                    nid: 1,
+                    cid: 1,
+                    pn: 0,
+                    ver: 1,
+                    joined: this.step,
+                    since: this.step,
+                    last: this.step,
+                    n: 0,
+                    n0: 0,
+                    win: [],
+                    tool: {},
+                    note: null
+                };
+                s.issued += cap;
+                this.say("player", `${A.name} joined as ${an(role)}.`);
+                s.bv++;
+                return A;
+            }
+            const wasOut = !!A.out, old = A.cap + A.real - A.ch - A.base;
+            if (!wasOut) {
+                A.gone += old - A.cap;
+                s.issued += cap - old;
+            }
+            else
+                s.issued += cap;
+            A.base = A.real - A.ch;
+            A.cap = cap;
+            A.role = role;
+            A.since = this.step;
+            A.last = this.step;
+            A.n0 = A.n;
+            A.tool = {};
+            A.win = [];
+            delete A.out;
+            delete A.want;
+            A.shut = false;
+            A.ver++;
+            this.say("player", wasOut ? `${A.name} is back as ${an(role)}.` : `${A.name} is now ${an(role)}.`);
+            s.bv++;
+            return A;
+        }
+        back(A) {
+            const eq = A.cap + A.real - A.ch - A.base;
+            delete A.out;
+            delete this.s.asks[A.uid];
+            this.s.issued += eq;
+            A.gone -= eq - A.cap;
+            A.last = this.step;
+            A.ver++;
+            this.say("player", `${A.name} is back.`);
+            this.s.bv++;
+        }
+        leave(A, how) {
+            const why = how === "left" ? "Left the competition" : "Removed";
+            if (this.open)
+                this.closeAll(A, why);
+            else
+                this.squareAtLast(A, why);
+            if (Object.keys(A.pos).length)
+                this.squareAtLast(A, why);
+            const eq = A.cap + A.real - A.ch - A.base;
+            A.gone += eq - A.cap;
+            this.s.issued -= eq;
+            A.out = how;
+            A.shut = false;
+            delete A.want;
+            A.ver++;
+            this.s.bv++;
+        }
+        squareAtLast(A, why) {
+            A.orders = [];
+            this.stopTools(A, why);
+            this.tidy(A);
+            const L = this.E.d.last;
+            for (const k of Object.keys(A.pos)) {
+                const p = A.pos[k];
+                if (!p)
+                    continue;
+                const side = -Math.sign(p.q), qty = Math.abs(p.q);
+                if (p.inst.type === "FUT") {
+                    const n = side * qty / this.s.conf.lot, me = this.E.d.P[own(A.uid)], om = this.E.d.P.om;
+                    me[0] += n;
+                    me[1] -= n * L;
+                    om[0] -= n;
+                    om[1] += n * L;
+                    this.book(A, p.inst, side, qty, L, why);
+                }
+                else {
+                    const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp;
+                    this.omTakes(p.inst, -side, qty, v);
+                    this.book(A, p.inst, side, qty, v, why);
+                }
+            }
+        }
+        master(w, a, m, now) {
+            var _a, _b, _c;
+            const s = this.s, c = s.clock, A = s.accts[String((_a = m.uid) !== null && _a !== void 0 ? _a : "")];
+            const capOf = (role) => {
+                const v = m.cap == null || m.cap === "" ? s.conf.caps[role] : num(m.cap);
+                return v != null && v >= 1e4 && v <= 1e10 ? v : null;
+            };
+            switch (a) {
+                case "start":
+                    if (s.st !== "lobby")
+                        return no("It has already started.");
+                    s.st = "live";
+                    c.at = now;
+                    c.until = null;
+                    this.say("comp", `${s.conf.name} started. Good luck!`);
+                    return {
+                        ok: true,
+                        msg: "Started."
+                    };
+                case "pause":
+                    if (s.st !== "live")
+                        return no("It is not running.");
+                    s.st = "paused";
+                    c.at = now - c.at;
+                    if (c.until != null)
+                        c.until -= now;
+                    this.say("comp", "The Master paused the competition.");
+                    return {
+                        ok: true,
+                        msg: "Paused."
+                    };
+                case "resume":
+                    if (s.st !== "paused")
+                        return no("It is not paused.");
+                    s.st = "live";
+                    c.at = now - Math.max(0, Math.min(STEP_MS, c.at));
+                    if (c.until != null)
+                        c.until += now;
+                    this.say("comp", "The competition goes on.");
+                    return {
+                        ok: true,
+                        msg: "Running again."
+                    };
+                case "speed": {
+                    const x = Number(m.x);
+                    if (!SPEEDS.includes(x))
+                        return no("Choose 1x, 2x, 5x or 10x.");
+                    if (x === c.speed)
+                        return { ok: true };
+                    if (s.st === "live" && c.until == null)
+                        c.at = now - (now - c.at) * c.speed / x;
+                    else if (s.st === "paused" && c.until == null)
+                        c.at = c.at * c.speed / x;
+                    c.speed = x;
+                    this.say("comp", `Speed is ${x}x now: one market day takes ${daysTake(x)}.`);
+                    return {
+                        ok: true,
+                        msg: `Speed ${x}x.`
+                    };
+                }
+                case "end":
+                    this.finish(now, "The Master ended the competition.");
+                    return {
+                        ok: true,
+                        msg: "The competition is over. The results are saved."
+                    };
+                case "approve":
+                case "assign": {
+                    const role = isRole(m.role) ? m.role : null;
+                    if (!role)
+                        return no("Choose a role.");
+                    const cap = capOf(role);
+                    if (cap == null)
+                        return no("Capital must be between ₹10,000 and ₹1,000 crore.");
+                    if ((A === null || A === void 0 ? void 0 : A.out) && A.role === role && (m.cap == null || m.cap === "")) {
+                        this.back(A);
+                        return {
+                            ok: true,
+                            msg: `${A.name} is back with the same account.`
+                        };
+                    }
+                    const who = (_b = s.asks[String(m.uid)]) !== null && _b !== void 0 ? _b : (A ? {
+                        uid: A.uid,
+                        name: A.name,
+                        lid: A.lid
+                    } : m.name && m.uid ? {
+                        uid: String(m.uid),
+                        name: String(m.name).slice(0, 24),
+                        lid: String((_c = m.lid) !== null && _c !== void 0 ? _c : "")
+                    } : null);
+                    if (!who)
+                        return no("That request no longer exists.");
+                    if (A && !A.out) {
+                        if (this.open)
+                            this.closeAll(A, "Role changed");
+                        if (Object.keys(A.pos).length || A.orders.length)
+                            this.squareAtLast(A, "Role changed");
+                        this.stopTools(A, "Role changed");
+                        A.shut = false;
+                    }
+                    this.enter(who, role, cap);
+                    return {
+                        ok: true,
+                        msg: `${who.name} is ${an(role)} with ${inr(cap)}.`
+                    };
+                }
+                case "reject": {
+                    const ask = s.asks[String(m.uid)];
+                    if (ask) {
+                        delete s.asks[ask.uid];
+                        return {
+                            ok: true,
+                            msg: `${ask.name}'s request was turned down.`
+                        };
+                    }
+                    if (A === null || A === void 0 ? void 0 : A.want) {
+                        delete A.want;
+                        this.tell(A, "The Master turned down your request for another role.");
+                        return {
+                            ok: true,
+                            msg: `${A.name} keeps the role ${ROLES[A.role].name}.`
+                        };
+                    }
+                    return no("That request no longer exists.");
+                }
+                case "remove":
+                    if (!A || A.out)
+                        return no("That player is not in the competition.");
+                    this.leave(A, "removed");
+                    this.say("player", `${A.name} was removed by the Master.`);
+                    return {
+                        ok: true,
+                        msg: `${A.name} was removed.`
+                    };
+                case "conf": {
+                    const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, "").trim();
+                    if (n != null) {
+                        if (n.length < 2 || n.length > 40)
+                            return no("The name needs 2 to 40 characters.");
+                        s.conf.name = n;
+                    }
+                    if (typeof m.ask === "boolean")
+                        s.conf.ask = m.ask;
+                    if (typeof m.codeOn === "boolean")
+                        s.conf.codeOn = m.codeOn;
+                    if (typeof m.code === "string" && /^[A-Z0-9-]{4,20}$/.test(m.code))
+                        s.conf.code = m.code;
+                    if (m.days != null) {
+                        const d = int(m.days, 0, 250);
+                        if (d == null)
+                            return no("0 to 250 market days.");
+                        if (d > 0 && d <= this.s.days.length)
+                            return no(`${this.s.days.length} days are already over.`);
+                        s.conf.days = d;
+                    }
+                    return {
+                        ok: true,
+                        msg: "Saved."
+                    };
+                }
+            }
+            return no("Unknown request.");
+        }
+        finish(now, text) {
+            const s = this.s;
+            s.st = "ended";
+            s.clock.until = null;
+            s.endedAt = now;
+            s.plan = [];
+            for (const A of Object.values(s.accts))
+                if (!A.out) {
+                    this.squareAtLast(A, "Competition ended");
+                    this.even(A);
+                }
+            s.asks = {};
+            s.results = this.rows();
+            s.bv++;
+            const win = (g) => {
+                const r = s.results.find((x) => x.group === g && x.rank === 1 && x.n > 0);
+                return r ? `${r.name} ${r.ret > 0 ? "+" : r.ret < 0 ? "−" : ""}${Math.abs(r.ret).toFixed(2)}% (${GROUPS[g]})` : "";
+            }, w = [
+                "retail",
+                "inst",
+                "control"
+            ].map(win).filter(Boolean).join(" · ");
+            this.say("comp", text + (w ? ` Best: ${w}.` : ""));
+        }
+        contract(x) {
+            if ((x === null || x === void 0 ? void 0 : x.type) === "FUT")
+                return { type: "FUT" };
+            if ((x === null || x === void 0 ? void 0 : x.type) !== "CE" && (x === null || x === void 0 ? void 0 : x.type) !== "PE")
+                return "Unknown contract.";
+            const K = Number(x.K), exp = Number(x.exp), last = this.E.d.last;
+            if (!(K > 0) || K % 50 !== 0 || Math.abs(K - last) > 3e3)
+                return "This strike cannot be traded now.";
+            if (!this.P.expiries().some((e) => e.d === exp) || this.P.T(exp) <= 0)
+                return "This expiry is over. Choose another one.";
+            return {
+                type: x.type,
+                K,
+                exp
+            };
+        }
+        order(A, x) {
+            var _a, _b, _c, _d, _e;
+            const inst = this.contract(x.inst);
+            if (typeof inst === "string")
+                return no(inst);
+            const side = x.side === 1 || x.side === -1 ? x.side : null;
+            if (!side)
+                return no("Choose Buy or Sell.");
+            const lots = int(x.lots, 1, 200);
+            if (lots == null)
+                return no(`Enter 1 to 200 lots.`);
+            const type = x.type;
+            if (type !== "MKT" && type !== "LMT" && type !== "SL")
+                return no("Unknown order type.");
+            if (((_b = (_a = A.tool.lab) === null || _a === void 0 ? void 0 : _a.quiet) !== null && _b !== void 0 ? _b : 0) > this.step)
+                return no("You started a market event: you can trade again 1 minute after it.");
+            const lot = this.s.conf.lot, fut = inst.type === "FUT", q = this.quoteOf(inst), px = num(x.px), trig = num(x.trig), opt = (v) => {
+                const y = num(v);
+                return y != null && y > 0 ? y : null;
+            };
+            if (type === "LMT" && !(px > 0))
+                return no("Enter a limit price.");
+            if (type === "SL") {
+                if (!(trig > 0))
+                    return no("Enter a trigger price.");
+                if (side > 0 ? trig <= q.ltp : trig >= q.ltp)
+                    return no(side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.");
+            }
+            if (fut && (type === "LMT" && Math.abs(px / q.ltp - 1) > .1 || type === "SL" && Math.abs(trig / q.ltp - 1) > .1))
+                return no("The price is more than 10% away from the market.");
+            let ref = type === "LMT" ? px : type === "SL" ? trig : side > 0 ? q.ask : q.bid;
+            const qty = lots * lot;
+            if (type === "MKT") {
+                const n = fut ? lots : lots > 20 ? Math.round(Math.abs(q.delta) * lots) : 0, at = n ? this.E.estimate(fut ? side : Math.sign(q.delta) * side, n) : null;
+                if (at != null) {
+                    if (fut)
+                        ref = at;
+                    else {
+                        const y = this.quoteOf(inst, at);
+                        ref = side > 0 ? Math.max(ref, y.ask) : Math.min(ref, y.bid);
+                    }
+                }
+            }
+            const bad = (_c = this.poor(A, inst, side, qty, ref)) !== null && _c !== void 0 ? _c : this.tooMany(A, inst, side, lots);
+            if (bad)
+                return no(bad);
+            if (fut) {
+                const wait = this.waiting(A, side);
+                if (wait) {
+                    const b2 = (_d = this.poor(A, inst, side, qty + wait * lot, ref)) !== null && _d !== void 0 ? _d : this.tooMany(A, inst, side, lots + wait);
+                    if (b2)
+                        return no(`Together with your waiting orders: ${b2}`);
+                }
+            }
+            const heavy = fut ? type === "MKT" ? lots : type === "LMT" ? Math.min(lots, this.E.lotsTo(side, Math.round(px))) : 0 : type === "MKT" ? Math.round(lots * Math.abs(q.delta)) : 0, left = this.takeLeft(A);
+            if (left != null && heavy > left) {
+                const R = ROLES[A.role];
+                return no(`This is too large for the market now: ${an(A.role)} may take ${Math.round(R.share * 100)}% of what trades in 5 minutes, ${lotsWord(left)} left. ${R.tools.includes("program") ? "Use a program to spread it over time." : "Send a smaller order, or a limit order that waits."}`);
+            }
+            const o = Object.assign(Object.assign(Object.assign({ id: A.nid, inst,
+                side,
+                qty,
+                lots,
+                type }, type === "LMT" ? { px: fut ? Math.round(px) : r2(px) } : {}), type === "SL" ? { trig } : {}), { tgt: opt(x.tgt), sl: opt(x.sl), ulTP: opt(x.ulTP), ulSL: opt(x.ulSL), t: this.P.stamp(), src: String((_e = x.src) !== null && _e !== void 0 ? _e : "").slice(0, 40) });
+            const wrong = this.badExits(o, ref, q.delta);
+            if (wrong)
+                return no(wrong);
+            A.nid++;
+            A.ver++;
+            if (type !== "MKT") {
+                A.orders.push(o);
+                if (fut && type === "LMT") {
+                    this.rest(A, o);
+                    this.settle();
+                }
+                return {
+                    ok: true,
+                    id: o.id,
+                    msg: A.orders.includes(o) ? "Order placed." : "Order filled."
+                };
+            }
+            if (!fut) {
+                const p = this.optionFill(A, inst, side, lots, o.src || "Market");
+                if (left != null)
+                    A.win.push([this.step, Math.round(lots * Math.abs(q.delta))]);
+                this.exits(A, o, lots);
+                return {
+                    ok: true,
+                    id: o.id,
+                    msg: `Filled at ${p.toFixed(2)}.`
+                };
+            }
+            const r = this.futuresFill(A, side, lots, o.src || "Market");
+            if (!r.f)
+                return no("Nobody takes the other side within 1% of the price now. Try again.");
+            this.exits(A, o, r.f);
+            return {
+                ok: true,
+                id: o.id,
+                msg: r.f < lots ? `Filled ${r.f} of ${lotsWord(lots)} at ${fmt(r.px)}; the rest was cancelled, because the price would have moved more than 1%.` : `Filled at ${r.px.toFixed(2)}.`
+            };
+        }
+        badExits(o, ref, delta) {
+            var _a, _b;
+            const S = this.E.d.last, up = o.side * (delta || 1) > 0, fut = o.inst.type === "FUT", tp = fut ? (_a = o.tgt) !== null && _a !== void 0 ? _a : o.ulTP : o.tgt, sl = fut ? (_b = o.sl) !== null && _b !== void 0 ? _b : o.ulSL : o.sl;
+            if (tp && (o.side > 0 ? tp <= ref : tp >= ref))
+                return `The target must be ${o.side > 0 ? "above" : "below"} the entry (${ref.toFixed(2)}).`;
+            if (sl && (o.side > 0 ? sl >= ref : sl <= ref))
+                return `The stop must be ${o.side > 0 ? "below" : "above"} the entry (${ref.toFixed(2)}).`;
+            if (!fut && o.ulTP && (up ? o.ulTP <= S : o.ulTP >= S))
+                return `This trade gains when NIFTY ${up ? "rises" : "falls"}: the NIFTY target must be ${up ? "above" : "below"} ${fmt(S)}.`;
+            if (!fut && o.ulSL && (up ? o.ulSL >= S : o.ulSL <= S))
+                return `The NIFTY stop must be ${up ? "below" : "above"} ${fmt(S)}.`;
+            return null;
+        }
+        cancel(A, id) {
+            const o = A.orders.find((x) => x.id === id);
+            if (!o)
+                return no("That order no longer exists.");
+            A.orders = A.orders.filter((x) => x !== o && !(o.exit && o.grp && x.grp === o.grp));
+            this.tidy(A);
+            A.ver++;
+            return {
+                ok: true,
+                msg: "Cancelled."
+            };
+        }
+        exit(A, key) {
+            var _a, _b;
+            const p = A.pos[key];
+            if (!p)
+                return no("That position is already closed.");
+            if (((_b = (_a = A.tool.lab) === null || _a === void 0 ? void 0 : _a.quiet) !== null && _b !== void 0 ? _b : 0) > this.step)
+                return no("You started a market event: you can trade again 1 minute after it.");
+            const lots = Math.abs(p.q) / this.s.conf.lot, side = -Math.sign(p.q), d = p.inst.type === "FUT" ? 1 : Math.abs(this.quoteOf(p.inst).delta), left = this.takeLeft(A), can = left == null || lots * d <= left ? lots : Math.floor(left / Math.max(.01, d));
+            if (can < 1)
+                return no(`This is too large for the market now. ${ROLES[A.role].name}: try again in a minute, or close it with a program.`);
+            if (p.inst.type === "FUT") {
+                for (const x of [
+                    A.tool.prog,
+                    A.tool.ice,
+                    A.tool.mm
+                ])
+                    if (x === null || x === void 0 ? void 0 : x.on)
+                        return no("Stop your tool first: it is still trading this position.");
+            }
+            if (can >= lots) {
+                A.orders = A.orders.filter((o) => !(keyOf(o.inst) === key && o.exit));
+                this.tidy(A);
+            }
+            let done = can;
+            if (p.inst.type === "FUT")
+                done = this.futuresFill(A, side, can, "Manual exit").f;
+            else {
+                this.optionFill(A, p.inst, side, can, "Manual exit");
+                if (left != null)
+                    A.win.push([this.step, Math.round(can * d)]);
+            }
+            A.ver++;
+            return done >= lots ? {
+                ok: true,
+                msg: "Closed at market."
+            } : {
+                ok: true,
+                msg: `Closed ${done} of ${lotsWord(lots)}: more would be too much for the market at once. Press Exit again in a minute, or use a program.`
+            };
+        }
+        tool(A, m) {
+            var _a, _b, _c, _d, _e, _f, _g, _h, _j;
+            const R = ROLES[A.role], t = A.tool, d = this.E.d, kind = String((_a = m.t) !== null && _a !== void 0 ? _a : ""), side = m.side === 1 || m.side === -1 ? m.side : null;
+            const drop = (tag) => {
+                for (const r of this.E.ordersOf(own(A.uid)))
+                    if (r.tag === tag)
+                        this.E.cancel(r.id);
+            };
+            if (kind === "program" && R.tools.includes("program")) {
+                if (m.stop) {
+                    if (!((_b = t.prog) === null || _b === void 0 ? void 0 : _b.on))
+                        return no("No program is running.");
+                    t.prog.on = false;
+                    t.prog.why = "Stopped by you.";
+                    drop("prog");
+                    A.ver++;
+                    return {
+                        ok: true,
+                        msg: `Program stopped: ${t.prog.done} of ${lotsWord(t.prog.lots)} done.`
+                    };
+                }
+                if ((_c = t.prog) === null || _c === void 0 ? void 0 : _c.on)
+                    return no("A program is already running. Stop it first.");
+                if ((_d = t.ice) === null || _d === void 0 ? void 0 : _d.on)
+                    return no("An iceberg is running. Stop it first.");
+                const lots = int(m.lots, 2, R.maxLots * 2), mins = int(m.mins, 2, 240);
+                if (!side)
+                    return no("Choose Buy or Sell.");
+                if (lots == null)
+                    return no(`Enter 2 to ${R.maxLots * 2} lots.`);
+                if (mins == null)
+                    return no("Enter 2 to 240 market minutes.");
+                const bad = this.tooMany(A, { type: "FUT" }, side, lots);
+                if (bad)
+                    return no(bad);
+                const pace = R.share * 90, least = Math.ceil(lots / pace);
+                if (mins < least)
+                    return no(`${lotsWord(lots)} need at least ${least} minutes: ${an(A.role)} may take ${Math.round(R.share * 100)}% of the market's volume.`);
+                t.prog = {
+                    side,
+                    lots,
+                    done: 0,
+                    val: 0,
+                    from: this.step,
+                    to: this.step + mins * 20,
+                    on: true,
+                    why: ""
+                };
+                A.ver++;
+                return {
+                    ok: true,
+                    msg: `Program started: ${side > 0 ? "buy" : "sell"} ${lotsWord(lots)} over ${mins} minutes.`
+                };
+            }
+            if (kind === "iceberg" && R.tools.includes("iceberg")) {
+                if (m.stop) {
+                    if (!((_e = t.ice) === null || _e === void 0 ? void 0 : _e.on))
+                        return no("No iceberg is running.");
+                    t.ice.on = false;
+                    t.ice.why = "Stopped by you.";
+                    drop("ice");
+                    A.ver++;
+                    return {
+                        ok: true,
+                        msg: `Iceberg stopped: ${t.ice.done} of ${lotsWord(t.ice.lots)} done.`
+                    };
+                }
+                if ((_f = t.ice) === null || _f === void 0 ? void 0 : _f.on)
+                    return no("An iceberg is already running. Stop it first.");
+                if ((_g = t.prog) === null || _g === void 0 ? void 0 : _g.on)
+                    return no("A program is running. Stop it first.");
+                const lots = int(m.lots, 2, R.maxLots * 2), show = int(m.show, 1, 50), px = num(m.px);
+                if (!side)
+                    return no("Choose Buy or Sell.");
+                if (lots == null)
+                    return no(`Enter 2 to ${R.maxLots * 2} lots.`);
+                if (show == null || show > lots)
+                    return no("Show 1 to 50 lots, not more than the whole order.");
+                if (px == null || Math.abs(px / d.last - 1) > .05)
+                    return no("Enter a price within 5% of the market.");
+                if (side > 0 ? px >= ((_h = this.E.bestAsk()) !== null && _h !== void 0 ? _h : d.last) : px <= ((_j = this.E.bestBid()) !== null && _j !== void 0 ? _j : d.last))
+                    return no(`An iceberg waits in the book: its price must be ${side > 0 ? "below" : "above"} the market (${fmt(d.last)}).`);
+                const bad = this.tooMany(A, { type: "FUT" }, side, lots);
+                if (bad)
+                    return no(bad);
+                t.ice = {
+                    side,
+                    px: Math.round(px),
+                    lots,
+                    show,
+                    done: 0,
+                    val: 0,
+                    on: true,
+                    why: ""
+                };
+                A.ver++;
+                return {
+                    ok: true,
+                    msg: `Iceberg placed: ${side > 0 ? "buy" : "sell"} ${lotsWord(lots)} at ${fmt(px)}, showing ${show}.`
+                };
+            }
+            if (kind === "quotes" && R.tools.includes("quotes")) {
+                if (m.stop) {
+                    if (t.mm) {
+                        t.mm.on = false;
+                        t.mm.why = "Stopped by you.";
+                    }
+                    drop("mm");
+                    A.ver++;
+                    return {
+                        ok: true,
+                        msg: "Quotes withdrawn. Your inventory stays open."
+                    };
+                }
+                const gap = int(m.gap, 1, 25), size = int(m.size, 1, 50), levels = int(m.levels, 1, 5), max = int(m.max, 5, R.maxLots);
+                if (gap == null)
+                    return no("Distance: 1 to 25 points from the price.");
+                if (size == null)
+                    return no("Size: 1 to 50 lots at each price.");
+                if (levels == null)
+                    return no("1 to 5 prices on each side.");
+                if (max == null)
+                    return no(`Inventory limit: 5 to ${R.maxLots} lots.`);
+                t.mm = {
+                    on: true,
+                    gap,
+                    size,
+                    levels,
+                    max,
+                    lean: m.lean !== false,
+                    why: ""
+                };
+                A.ver++;
+                return {
+                    ok: true,
+                    msg: `Quoting ${size} lots × ${levels} on both sides, ${gap} point${gap === 1 ? "" : "s"} from the price.`
+                };
+            }
+            if ([
+                "vol",
+                "event",
+                "lab"
+            ].includes(kind) && R.tools.includes(kind)) {
+                const lock = this.asleep(A);
+                if (lock)
+                    return no(lock);
+                return kind === "vol" ? this.setVol(A, m) : kind === "event" ? this.setEvent(A, m) : this.setLab(A, m);
+            }
+            return no(`${an(A.role, true)} does not have this tool.`);
+        }
+        announce(p, note, steps = 40) {
+            this.s.plan.push(Object.assign(Object.assign({}, p), { at: this.step + steps }));
+            this.say("ctl", note);
+        }
+        setVol(A, m) {
+            const level = String(m.level);
+            if (!Object.prototype.hasOwnProperty.call(VOL_LEVELS, level))
+                return no("Choose Calm, Normal or Active.");
+            const v = A.tool.vol, wait = v ? 300 - (this.step - v.at) : 0;
+            if (wait > 0)
+                return no(`One change in 15 market minutes. The next one is possible in ${Math.ceil(wait / 20)}.`);
+            A.tool.vol = {
+                level,
+                at: this.step
+            };
+            A.ver++;
+            this.announce({
+                kind: "vol",
+                ctl: { vol: VOL_LEVELS[level] },
+                by: A.uid,
+                text: `Background volatility is ${level} now.`
+            }, `${A.name}: background volatility goes to ${level} at ${this.when(40)}.`);
+            return {
+                ok: true,
+                msg: `Announced. It changes in 2 market minutes.`
+            };
+        }
+        setEvent(A, m) {
+            const ev = String(m.ev);
+            if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev))
+                return no("Choose an event.");
+            const day = Math.floor(this.step / DAY_STEPS$1), e = A.tool.ev && A.tool.ev.day === day ? A.tool.ev : {
+                day,
+                n: 0,
+                at: -99999
+            };
+            if (e.n >= 3)
+                return no(`3 events a day. You have used them.`);
+            const wait = 200 - (this.step - e.at);
+            if (wait > 0)
+                return no(`Events need 10 market minutes between them. The next one is possible in ${Math.ceil(wait / 20)}.`);
+            A.tool.ev = {
+                day,
+                n: e.n + 1,
+                at: this.step
+            };
+            A.ver++;
+            this.announce({
+                kind: "event",
+                ev,
+                dir: 0,
+                by: A.uid,
+                text: `${EVENT_NAMES[ev]} is out.`
+            }, `${A.name}: ${EVENT_NAMES[ev].toLowerCase()} is expected at ${this.when(40)}. The direction is not known.`);
+            return {
+                ok: true,
+                msg: "Announced. It comes in 2 market minutes; the market decides the direction."
+            };
+        }
+        setLab(A, m) {
+            var _a;
+            if (m.ctl && typeof m.ctl === "object") {
+                const c = {}, said = [], lim = {
+                    mm: [
+                        .3,
+                        2,
+                        "market makers"
+                    ],
+                    hfAgg: [
+                        0,
+                        2,
+                        "hedge funds"
+                    ],
+                    bp: [
+                        0,
+                        2,
+                        "big institutions"
+                    ],
+                    fomo: [
+                        0,
+                        2,
+                        "retail crowd"
+                    ],
+                    vol: [
+                        .3,
+                        2,
+                        "background volatility"
+                    ],
+                    news: [
+                        0,
+                        2,
+                        "news"
+                    ],
+                    events: [
+                        0,
+                        2,
+                        "sudden moves"
+                    ]
+                };
+                for (const k of Object.keys(lim))
+                    if (k in m.ctl) {
+                        const v = num(m.ctl[k]);
+                        if (v == null || v < lim[k][0] || v > lim[k][1])
+                            return no(`${lim[k][2]}: ${lim[k][0] * 100}% to ${lim[k][1] * 100}%.`);
+                        if (k === "hfAgg") {
+                            c.hfOn = v > 0;
+                            c.hfAgg = Math.max(.1, v);
+                        }
+                        else
+                            c[k] = v;
+                        said.push(`${lim[k][2]} ${Math.round(v * 100)}%`);
+                    }
+                if (m.ctl.reset) {
+                    Object.assign(c, NORMAL);
+                    said.length = 0;
+                    said.push("everything back to normal");
+                }
+                if (!said.length)
+                    return no("Nothing to change.");
+                this.announce({
+                    kind: "ctl",
+                    ctl: c,
+                    by: A.uid,
+                    text: `Market Lab: ${said.join(", ")}.`
+                }, `${A.name} (Market Lab): ${said.join(", ")} from ${this.when(40)}.`);
+                A.ver++;
+                return {
+                    ok: true,
+                    msg: "Announced. It changes in 2 market minutes."
+                };
+            }
+            const ev = String((_a = m.ev) !== null && _a !== void 0 ? _a : ""), dir = m.dir === 1 || m.dir === -1 ? m.dir : null, names = Object.assign(Object.assign({}, EVENT_NAMES), { program: "A big institution starts to trade", hunt: "A hedge fund goes after the stops" });
+            if (!names[ev] || !dir)
+                return no("Unknown Market Lab action.");
+            if (Object.keys(A.pos).length || A.orders.length)
+                return no("Close your positions and orders first: you choose the direction of this event, so you cannot hold a position while it comes.");
+            if (this.s.plan.some((p) => p.by === A.uid && p.kind !== "ctl"))
+                return no("One event at a time. The last one is still to come.");
+            A.tool.lab = { quiet: this.step + 40 + 20 };
+            A.ver++;
+            this.announce(ev === "program" || ev === "hunt" ? {
+                kind: "cmd",
+                cmd: ev,
+                dir,
+                by: A.uid,
+                text: names[ev]
+            } : {
+                kind: "event",
+                ev,
+                dir,
+                by: A.uid,
+                text: `Market Lab: ${names[ev].toLowerCase()} is out.`
+            }, `${A.name} (Market Lab): ${names[ev].toLowerCase()}, expected at ${this.when(40)}. The direction is not known.`);
+            return {
+                ok: true,
+                msg: "Announced (without the direction). It comes in 2 market minutes. You can trade again 1 minute after it."
+            };
+        }
+        equity(A) {
+            return this.money(A).equity;
+        }
+        rows() {
+            var _a;
+            const all = Object.values(this.s.accts).filter((A) => !(A.out === "removed" && !A.n)).map((A) => {
+                const eq = A.out ? A.cap + (A.real - A.ch - A.base) : this.equity(A);
+                return Object.assign({ uid: A.uid, name: A.name, role: A.role, group: ROLES[A.role].group, eq: r2(eq), cap: A.cap, ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3, n: A.n - A.n0, rank: 0 }, A.out ? { out: A.out } : {});
+            });
+            const g = {};
+            all.sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name));
+            for (const r of all)
+                r.rank = g[r.group] = ((_a = g[r.group]) !== null && _a !== void 0 ? _a : 0) + 1;
+            return all;
+        }
+        get bn() {
+            return this.s.bv * 1e6 + Math.floor(this.step / 5);
+        }
+        flows() {
+            const lot = this.s.conf.lot, d = this.E.d, by = {
+                retail: {
+                    n: 0,
+                    v: 0
+                },
+                inst: {
+                    n: 0,
+                    v: 0
+                },
+                control: {
+                    n: 0,
+                    v: 0
+                }
+            };
+            for (const A of Object.values(this.s.accts)) {
+                const g = by[ROLES[A.role].group];
+                g.n++;
+                g.v += A.gone + (A.out ? 0 : this.equity(A) - A.cap);
+            }
+            let om = this.s.om.cash + this.E.pnl("om") * lot;
+            for (const p of Object.values(this.s.om.pos))
+                om += p.q * this.quoteOf(p.inst).ltp;
+            const rows = Object.keys(by).filter((g) => by[g].n).map((g) => ({
+                k: g,
+                name: `${GROUPS[g]} (players)`,
+                v: r2(by[g].v)
+            }));
+            for (const b of BOTS)
+                rows.push({
+                    k: b,
+                    name: BOT_NAMES[b],
+                    v: r2(b === "om" ? om : (d.P[b][1] + d.P[b][0] * d.last) * lot)
+                });
+            rows.push({
+                k: "ex",
+                name: "Exchange (charges)",
+                v: r2(this.s.fees - this.s.cover)
+            });
+            return rows;
+        }
+        leak() {
+            let v = this.s.fees - this.s.cover - this.s.issued;
+            const lot = this.s.conf.lot;
+            for (const A of Object.values(this.s.accts))
+                if (!A.out)
+                    v += this.equity(A);
+            for (const b of BOTS)
+                v += this.E.pnl(b) * lot;
+            v += this.s.om.cash;
+            for (const p of Object.values(this.s.om.pos))
+                v += p.q * this.quoteOf(p.inst).ltp;
+            return v;
+        }
+        hello(w) {
+            var _a, _b, _c, _d;
+            const s = this.s, A = s.accts[w.uid];
+            if (s.st === "ended" && !A && !w.admin)
+                return null;
+            return Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), me: A && !A.out ? {
+                    role: A.role,
+                    cap: A.cap,
+                    want: (_a = A.want) !== null && _a !== void 0 ? _a : null
+                } : null, asked: (_c = (_b = s.asks[w.uid]) === null || _b === void 0 ? void 0 : _b.role) !== null && _c !== void 0 ? _c : null, out: (_d = A === null || A === void 0 ? void 0 : A.out) !== null && _d !== void 0 ? _d : null }, w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {});
+        }
+        stepsFrom(T, from) {
+            var _a, _b;
+            const mi = Math.floor(from / 20), openOf = (i) => i === 0 ? T.open : T.bars[i - 1][3], out = {
+                last: [],
+                hi: [],
+                lo: [],
+                v: []
+            };
+            let before = from === 0 ? T.open : NaN;
+            for (let i = mi; i < T.bars.length; i++) {
+                if (!T.steps[i])
+                    return {
+                        steps: "",
+                        ok: false
+                    };
+                const d = decodeSteps(openOf(i), T.steps[i]), skip = i === mi ? from % 20 : 0;
+                if (i === mi)
+                    before = skip ? d.last[skip - 1] : openOf(i);
+                for (let j = skip; j < d.last.length; j++) {
+                    out.last.push(d.last[j]);
+                    out.hi.push(d.hi[j]);
+                    out.lo.push(d.lo[j]);
+                    out.v.push(d.v[j]);
+                }
+            }
+            const skip = mi >= T.bars.length ? from - T.bars.length * 20 : 0;
+            if (mi >= T.bars.length)
+                before = skip > 0 ? (_b = (_a = this.s.cur[skip - 1]) === null || _a === void 0 ? void 0 : _a[0]) !== null && _b !== void 0 ? _b : NaN : openOf(T.bars.length);
+            for (const x of this.s.cur.slice(skip)) {
+                out.last.push(x[0]);
+                out.hi.push(x[1]);
+                out.lo.push(x[2]);
+                out.v.push(x[3]);
+            }
+            return {
+                steps: out.last.length ? encodeSteps(before, out) : "",
+                ok: true
+            };
+        }
+        view(w, cur, now) {
+            var _a, _b;
+            const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
+            if (!w.admin && !A)
+                return null;
+            const out = {
+                id: s.conf.id,
+                name: s.conf.name,
+                st: s.st,
+                now,
+                G,
+                speed: s.clock.speed,
+                until: s.clock.until,
+                ivx: this.P.ivx,
+                touch: [this.E.bestBid(), this.E.bestAsk()],
+                dep: this.E.depth(5),
+                players: this.live().length
+            };
+            const dayStart = T ? T.k * DAY_STEPS$1 : 0;
+            if (cur.G === -2) { }
+            else if (cur.G < 0) {
+                out.mp = {
+                    id: s.conf.id,
+                    name: s.conf.name,
+                    start: s.conf.start,
+                    price0: s.conf.price0,
+                    lot: s.conf.lot,
+                    hseed: s.conf.hseed,
+                    created: s.conf.created
+                };
+                out.days = s.days;
+                if (T && s.days.length <= T.k) {
+                    const n = T.bars.length * 20;
+                    out.today = {
+                        k: T.k,
+                        date: T.date,
+                        prev: T.prev,
+                        open: T.open,
+                        bars: T.bars,
+                        from: n,
+                        steps: this.stepsFrom(T, n).steps
+                    };
+                }
+            }
+            else if (cur.G < G) {
+                if (T && cur.G >= dayStart) {
+                    const x = this.stepsFrom(T, cur.G - dayStart);
+                    if (x.ok) {
+                        out.k = T.k;
+                        out.from = cur.G - dayStart;
+                        out.open = T.open;
+                        out.steps = x.steps;
+                    }
+                    else
+                        out.again = true;
+                }
+                else
+                    out.again = true;
+            }
+            else if (cur.G > G)
+                out.again = true;
+            if (cur.fn < s.fn)
+                out.feed = s.feed.filter((f) => f.n > cur.fn);
+            const bn = this.bn;
+            if (bn !== cur.bn) {
+                out.bn = bn;
+                out.board = (_a = s.results) !== null && _a !== void 0 ? _a : this.rows();
+                out.flows = this.flows();
+            }
+            if (A) {
+                const m = this.money(A);
+                out.bal = {
+                    cash: r2(m.cash),
+                    free: r2(m.free),
+                    need: r2(m.need),
+                    equity: r2(m.equity),
+                    take: this.takeLeft(A),
+                    lock: ROLES[A.role].group === "control" ? this.asleep(A) : null
+                };
+                if (A.ver !== cur.ver && cur.ver !== -2)
+                    out.acct = this.acctView(A, (_b = cur.cid) !== null && _b !== void 0 ? _b : 0);
+            }
+            if (w.admin)
+                out.master = {
+                    code: s.conf.code,
+                    codeOn: s.conf.codeOn,
+                    ask: s.conf.ask,
+                    days: s.conf.days,
+                    caps: s.conf.caps,
+                    asks: Object.values(s.asks),
+                    ctl: this.E.d.ctl,
+                    players: Object.values(s.accts).map((x) => {
+                        var _a, _b, _c;
+                        return ({
+                            uid: x.uid,
+                            name: x.name,
+                            lid: x.lid,
+                            role: x.role,
+                            cap: x.cap,
+                            want: (_a = x.want) !== null && _a !== void 0 ? _a : null,
+                            out: (_b = x.out) !== null && _b !== void 0 ? _b : null,
+                            eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)),
+                            n: x.n - x.n0,
+                            held: this.lotsHeld(x),
+                            on: now - ((_c = this.seen[x.uid]) !== null && _c !== void 0 ? _c : 0) < 3e4,
+                            idle: this.step - Math.max(x.last, x.since)
+                        });
+                    })
+                };
+            return out;
+        }
+        acctView(A, cid) {
+            var _a, _b;
+            return {
+                ver: A.ver,
+                role: A.role,
+                cap: A.cap,
+                base: A.base,
+                want: (_a = A.want) !== null && _a !== void 0 ? _a : null,
+                out: (_b = A.out) !== null && _b !== void 0 ? _b : null,
+                since: A.since,
+                dev: A.dev,
+                note: A.note,
+                tool: A.tool,
+                ctl: ROLES[A.role].tools.includes("lab") ? this.E.d.ctl : void 0,
+                state: {
+                    real: A.real,
+                    ch: A.ch,
+                    pos: A.pos,
+                    orders: A.orders,
+                    closed: A.closed.filter((c) => c.id >= cid),
+                    trades: A.trades.slice(0, 60),
+                    nid: A.nid,
+                    cid: A.cid
+                }
+            };
+        }
+    };
+    const PUBLIC = new Set([
+        "open",
+        "news",
+        "bignews",
+        "flash",
+        "cascade",
+        "liq"
+    ]);
+    const MASTER = new Set([
+        "start",
+        "pause",
+        "resume",
+        "speed",
+        "end",
+        "approve",
+        "reject",
+        "assign",
+        "remove",
+        "conf"
+    ]);
+    const sideWord = (s) => s > 0 ? "Buy" : "Sell";
+    const an = (r, cap = false) => (cap ? "A" : "a") + (/^[AEIOU]/.test(ROLES[r].name) ? "n " : " ") + ROLES[r].name;
+    const daysTake = (x) => {
+        const m = Math.round(375 / x);
+        return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`;
+    };
+    const ARENA_HISTORY = {
+        histDays: 250,
+        intraDays: 1310,
+        history: "realistic"
+    };
+    const historyEnd = (start) => {
+        const [y, m, d] = tradingBefore(start).split("-").map(Number);
+        return new Date(y, m - 1, d);
+    };
+    function arenaBefore(hseed, start, price0, n = 130) {
+        const mk = makeMarket(hseed, Object.assign(Object.assign({}, ARENA_HISTORY), { engine: new TapeEngine(price0), histEnd: historyEnd(start), endPrice: price0, remoteFills: true }));
+        return mk.M.slice(mk.M.length - n).map((b) => [
+            b.o,
+            b.h,
+            b.l,
+            b.c,
+            b.v,
+            b.d - mk.LIVE0
+        ]);
+    }
+    const PIECE = 6e4;
+    const SAFE_MS = 6e4;
+    const LOG_FULL = 6e3;
+    const TICK_MS = 2400;
+    const STATE = "arena/state";
+    const INDEX = "arena/index";
+    const readJson = (v) => {
+        try {
+            return v ? JSON.parse(v) : null;
+        }
+        catch (_a) {
+            return null;
+        }
+    };
+    var Keeper = class {
+        constructor(d) {
+            this.before = 0;
+            this.d = d;
+        }
+        quick() {
+            for (let go = 0; go < 2; go++) {
+                const p = readJson(this.d.cacheGet("ar:p"));
+                if (!p)
+                    return null;
+                const keys = Array.from({ length: p.n }, (_, i) => `ar:${p.at}:${i}`), got = this.d.cacheAll(keys);
+                let out = "", ok = true;
+                for (const k of keys) {
+                    const v = got[k];
+                    if (v == null || v.slice(0, p.tag.length) !== p.tag) {
+                        ok = false;
+                        break;
+                    }
+                    out += v.slice(p.tag.length);
+                }
+                if (ok)
+                    return out;
+            }
+            return null;
+        }
+        quickPut(v, now) {
+            var _a, _b;
+            const at = (((_b = (_a = readJson(this.d.cacheGet("ar:p"))) === null || _a === void 0 ? void 0 : _a.at) !== null && _b !== void 0 ? _b : -1) + 1) % 3, tag = now.toString(36) + "|", n = Math.ceil(v.length / PIECE), o = {};
+            for (let i = 0; i < n; i++)
+                o[`ar:${at}:${i}`] = tag + v.slice(i * PIECE, (i + 1) * PIECE);
+            this.d.cachePutAll(o);
+            this.d.cachePut("ar:p", JSON.stringify({
+                at,
+                n,
+                tag
+            }));
+        }
+        host(s) {
+            const h = new ArenaHost(s.s);
+            h.seq = s.seq;
+            h.spill = (uid, old) => this.spill(s.s.conf.id, uid, old);
+            return h;
+        }
+        load() {
+            var _a;
+            const quick = readJson(this.quick());
+            if (quick)
+                return this.host(quick);
+            const safe = readJson(this.d.rowGet(STATE));
+            if (!safe)
+                return null;
+            const h = this.host(safe);
+            for (const e of (_a = readJson(this.d.logGet())) !== null && _a !== void 0 ? _a : [])
+                if (e.q > h.seq) {
+                    if (e.to != null)
+                        h.waited(e.t, e.to);
+                    else if (e.w && e.m)
+                        h.req(e.w, e.m, e.t);
+                    h.seq = e.q;
+                }
+            return h;
+        }
+        save(h, now, safe) {
+            const json = JSON.stringify({
+                seq: h.seq,
+                s: h.dump()
+            });
+            this.quickPut(json, now);
+            const at = Number(this.d.cacheGet("ar:safe")) || 0;
+            if (safe || now - at > SAFE_MS) {
+                this.d.rowPut(STATE, json);
+                this.d.logPut(null);
+                this.d.cachePut("ar:safe", String(now));
+            }
+            this.meta(h, now);
+        }
+        meta(h, now) {
+            const s = h.s, who = {};
+            for (const A of Object.values(s.accts))
+                who[A.uid] = A.out ? "-" + A.out : A.role;
+            for (const a of Object.values(s.asks))
+                who[a.uid] = "?" + a.role;
+            const m = {
+                id: s.conf.id,
+                name: s.conf.name,
+                st: s.st,
+                ended: s.endedAt,
+                t: now,
+                step: h.step,
+                players: Object.values(s.accts).filter((A) => !A.out).length,
+                ask: s.conf.ask,
+                codeOn: s.conf.codeOn,
+                speed: s.clock.speed,
+                days: s.conf.days,
+                day: h.P.k + (h.step ? 1 : 0),
+                who,
+                asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length,
+                code: s.conf.code
+            };
+            this.d.cachePut("ar:meta", JSON.stringify(m));
+            return m;
+        }
+        getMeta() {
+            const c = this.d.cacheGet("ar:meta");
+            if (c === "none")
+                return null;
+            const m = readJson(c);
+            if (m)
+                return m;
+            const h = this.load();
+            if (h)
+                return this.meta(h, 0);
+            this.d.cachePut("ar:meta", "none");
+            return null;
+        }
+        code() {
+            const m = this.getMeta();
+            return m && m.codeOn && m.st !== "ended" ? m.code || null : null;
+        }
+        spill(id, uid, old) {
+            var _a;
+            const path = `arena/${id}/trades/${uid}`, had = (_a = readJson(this.d.rowGet(path))) !== null && _a !== void 0 ? _a : [], ids = new Set(had.map((c) => c.id));
+            this.d.rowPut(path, JSON.stringify([...old.filter((c) => !ids.has(c.id)), ...had]));
+        }
+        serve(w, q) {
+            var _a;
+            const now = this.d.now();
+            if (q.past)
+                return {
+                    ok: true,
+                    past: this.past(w)
+                };
+            if (q.open)
+                return {
+                    ok: true,
+                    record: this.record(w, q.open)
+                };
+            if (((_a = q.m) === null || _a === void 0 ? void 0 : _a.a) === "create")
+                return Object.assign({ ok: true, r: this.create(w, q.m, now) }, this.look(w, q, now, null));
+            const meta = this.getMeta();
+            if (!meta)
+                return {
+                    ok: true,
+                    r: q.m ? {
+                        ok: false,
+                        msg: "There is no competition now."
+                    } : void 0,
+                    hello: null
+                };
+            let h = null, r;
+            const inIt = w.admin || !!meta.who[w.uid];
+            if (inIt)
+                this.present(w, now);
+            if (q.m || inIt && q.cur !== void 0 && meta.st === "live" && now - meta.t >= TICK_MS) {
+                const got = this.d.turn(q.m ? 15e3 : 50, () => {
+                    var _a, _b;
+                    const x = this.load();
+                    if (!x)
+                        return null;
+                    const log = q.m ? (_a = readJson(this.d.logGet())) !== null && _a !== void 0 ? _a : [] : [];
+                    let safe = false;
+                    const from = this.idleFrom(now);
+                    if (from != null && x.s.st === "live") {
+                        x.waited(from, now);
+                        const l2 = q.m ? log : (_b = readJson(this.d.logGet())) !== null && _b !== void 0 ? _b : [];
+                        l2.push({
+                            q: ++x.seq,
+                            t: from,
+                            to: now
+                        });
+                        if (!q.m)
+                            this.d.logPut(JSON.stringify(l2));
+                    }
+                    let a;
+                    if (q.m) {
+                        const was = x.s.st;
+                        a = x.req(w, q.m, now);
+                        log.push({
+                            q: ++x.seq,
+                            w,
+                            m: q.m,
+                            t: now
+                        });
+                        const t = JSON.stringify(log);
+                        if (x.s.st === "ended" && was !== "ended") {
+                            this.archive(x, now);
+                            safe = true;
+                        }
+                        else if (t.length > LOG_FULL)
+                            safe = true;
+                        else
+                            this.d.logPut(t);
+                    }
+                    else {
+                        const was = x.s.st;
+                        x.tick(now);
+                        if (x.s.st === "ended" && was !== "ended") {
+                            this.archive(x, now);
+                            safe = true;
+                        }
+                    }
+                    this.save(x, now, safe);
+                    return {
+                        x,
+                        a
+                    };
+                });
+                if (got) {
+                    h = got.x;
+                    r = got.a;
+                }
+                else if (q.m)
+                    r = {
+                        ok: false,
+                        msg: "The market is busy at the moment. Nothing was sent; try again."
+                    };
+            }
+            return Object.assign(Object.assign({ ok: true }, r ? { r } : {}), this.look(w, q, now, h));
+        }
+        look(w, q, now, h) {
+            var _a, _b;
+            if (q.cur === void 0) {
+                const m = h ? this.meta(h, now) : this.getMeta();
+                return { hello: m ? this.hello(m, w) : null };
+            }
+            h !== null && h !== void 0 ? h : (h = this.load());
+            if (!h)
+                return { hello: null };
+            h.seen = (_a = readJson(this.d.cacheGet("ar:seen"))) !== null && _a !== void 0 ? _a : {};
+            const cur = (_b = q.cur) !== null && _b !== void 0 ? _b : {
+                G: -1,
+                ver: -1,
+                fn: 0,
+                bn: -1,
+                cid: 0
+            }, view = h.view(w, cur, now);
+            if ((view === null || view === void 0 ? void 0 : view.acct) && !(cur.cid > 0) && cur.ver !== -2) {
+                const old = readJson(this.d.rowGet(`arena/${h.s.conf.id}/trades/${w.uid}`));
+                if (old === null || old === void 0 ? void 0 : old.length) {
+                    const have = new Set(view.acct.state.closed.map((c) => c.id));
+                    view.acct.state.closed.push(...old.filter((c) => !have.has(c.id)));
+                }
+            }
+            return {
+                hello: h.hello(w),
+                view
+            };
+        }
+        hello(m, w) {
+            var _a;
+            const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", out = x[0] === "-" ? x.slice(1) : null, asked = x[0] === "?" ? x.slice(1) : null;
+            if (m.st === "ended" && !x && !w.admin)
+                return null;
+            return Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, me: x && !out && !asked ? { role: x } : null, asked,
+                out }, w.admin ? { asks: m.asks } : {});
+        }
+        present(w, now) {
+            var _a, _b;
+            const s = (_a = readJson(this.d.cacheGet("ar:seen"))) !== null && _a !== void 0 ? _a : {};
+            if (now - ((_b = s[w.uid]) !== null && _b !== void 0 ? _b : 0) > 8e3) {
+                this.before = Math.max(0, ...Object.values(s));
+                s[w.uid] = now;
+                this.d.cachePut("ar:seen", JSON.stringify(s));
+            }
+        }
+        idleFrom(now) {
+            return this.before > 0 && now - this.before > 9e5 ? this.before + IDLE_MS : null;
+        }
+        create(w, m, now) {
+            var _a, _b, _c, _d, _e, _f;
+            const no = (msg) => ({
+                ok: false,
+                msg
+            });
+            if (!w.admin)
+                return no("Only the Master can start a competition.");
+            const name = String((_a = m.name) !== null && _a !== void 0 ? _a : "").replace(/[\u0000-\u001f\u007f<>"`]/g, "").trim();
+            if (name.length < 2 || name.length > 40)
+                return no("Give the competition a name of 2 to 40 characters.");
+            const price = Math.round(Number((_b = m.price) !== null && _b !== void 0 ? _b : 24e3));
+            if (!(price >= 1e3 && price <= 2e5))
+                return no("Choose a start price between 1,000 and 2,00,000.");
+            const speed = Number((_c = m.speed) !== null && _c !== void 0 ? _c : 1);
+            if (!SPEEDS.includes(speed))
+                return no("Choose 1x, 2x, 5x or 10x.");
+            const days = Math.floor(Number((_d = m.days) !== null && _d !== void 0 ? _d : 0));
+            if (!(days >= 0 && days <= 250))
+                return no("0 to 250 market days.");
+            const caps = {}, given = (_e = m.caps) !== null && _e !== void 0 ? _e : {};
+            for (const r of ROLE_LIST) {
+                const v = given[r] == null || given[r] === "" ? ROLES[r].capital : Number(given[r]);
+                if (!(v >= 1e4 && v <= 1e10))
+                    return no(`${ROLES[r].name}: capital between ₹10,000 and ₹1,000 crore.`);
+                caps[r] = Math.round(v);
+            }
+            return (_f = this.d.turn(2e4, () => {
+                const old = this.load();
+                if (old && old.s.st !== "ended")
+                    return no(`${old.s.conf.name} is still ${old.s.st === "lobby" ? "waiting to start" : old.s.st}. End it first.`);
+                const LET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                let code = "";
+                for (let i = 0; i < 6; i++)
+                    code += LET[this.d.random() % 32];
+                const hseed = this.d.random() % 2e9 + 1, start = tradingOnOrAfter(istNow(now).key);
+                const conf = {
+                    id: "a" + this.d.id(),
+                    name,
+                    seed: this.d.random() || 1,
+                    hseed,
+                    start,
+                    price0: price,
+                    lot: 65,
+                    caps,
+                    code,
+                    codeOn: m.codeOn !== false,
+                    ask: m.ask !== false,
+                    breakMs: 6e4,
+                    days,
+                    created: now,
+                    by: w.uid
+                };
+                const h = ArenaHost.create({
+                    conf,
+                    before: arenaBefore(hseed, start, price),
+                    now
+                });
+                h.s.clock.speed = speed;
+                h.spill = (uid, x) => this.spill(conf.id, uid, x);
+                const role = m.myRole;
+                if (role && role !== "none") {
+                    const a = h.req(w, {
+                        a: "assign",
+                        uid: w.uid,
+                        name: w.name,
+                        lid: w.lid,
+                        role
+                    }, now);
+                    if (!a.ok)
+                        return a;
+                }
+                if (m.go)
+                    h.req(w, { a: "start" }, now);
+                this.d.logPut(null);
+                this.d.cachePut("ar:seen", JSON.stringify({ [w.uid]: now }));
+                this.save(h, now, true);
+                return {
+                    ok: true,
+                    msg: m.go ? `${name} is running.` : `${name} is ready. Share the code ${code}, then press Start.`
+                };
+            })) !== null && _f !== void 0 ? _f : no("Another request is still running. Try again in a moment.");
+        }
+        archive(h, now) {
+            var _a, _b;
+            const s = h.s, id = s.conf.id, rows = (_a = s.results) !== null && _a !== void 0 ? _a : [], win = rows.filter((r) => r.rank === 1 && r.n > 0).map((r) => ({
+                group: r.group,
+                name: r.name,
+                ret: r.ret
+            }));
+            const accounts = Object.values(s.accts).map((A) => {
+                var _a;
+                return ({
+                    uid: A.uid,
+                    name: A.name,
+                    id: A.lid,
+                    role: A.role,
+                    cap: A.cap,
+                    gone: A.gone,
+                    base: A.base,
+                    real: A.real,
+                    charges: A.ch,
+                    trades: A.n,
+                    joined: A.joined,
+                    out: (_a = A.out) !== null && _a !== void 0 ? _a : null,
+                    closed: A.closed
+                });
+            });
+            this.d.rowPut(`arena/${id}/end`, JSON.stringify({
+                id,
+                name: s.conf.name,
+                start: s.conf.start,
+                price0: s.conf.price0,
+                last: h.E.d.last,
+                created: s.conf.created,
+                ended: now,
+                days: s.days.map((d) => ({
+                    date: d.date,
+                    open: d.open,
+                    close: d.close
+                })),
+                results: rows,
+                flows: h.flows(),
+                accounts,
+                feed: s.feed
+            }));
+            const list = (_b = readJson(this.d.rowGet(INDEX))) !== null && _b !== void 0 ? _b : [];
+            this.d.rowPut(INDEX, JSON.stringify([{
+                    id,
+                    name: s.conf.name,
+                    created: s.conf.created,
+                    ended: now,
+                    days: Math.ceil(h.step / 7500),
+                    players: rows.length,
+                    winners: win,
+                    uids: rows.map((r) => r.uid)
+                }, ...list.filter((x) => x.id !== id)].slice(0, 200)));
+        }
+        past(w) {
+            var _a;
+            return ((_a = readJson(this.d.rowGet(INDEX))) !== null && _a !== void 0 ? _a : []).filter((x) => w.admin || x.uids.includes(w.uid)).slice(0, 50).map((_a) => {
+                var { uids } = _a, x = __rest(_a, ["uids"]);
+                return (Object.assign(Object.assign({}, x), { me: null, mine: uids.includes(w.uid) }));
+            });
+        }
+        record(w, id) {
+            if (!/^a[a-z0-9]{4,16}$/i.test(id))
+                return null;
+            const e = readJson(this.d.rowGet(`arena/${id}/end`));
+            if (!e)
+                return null;
+            if (!w.admin && !e.results.some((r) => r.uid === w.uid))
+                return null;
+            const accounts = e.accounts.filter((a) => w.admin || a.uid === w.uid).map((a) => {
+                var _a;
+                const old = (_a = readJson(this.d.rowGet(`arena/${id}/trades/${a.uid}`))) !== null && _a !== void 0 ? _a : [], have = new Set(a.closed.map((c) => c.id));
+                return Object.assign(Object.assign({}, a), { closed: [...a.closed, ...old.filter((c) => !have.has(c.id))] });
+            });
+            return Object.assign(Object.assign({}, e), { accounts });
+        }
+    };
+    const MP_VERSION = 3;
     exports.DAY = DAY;
     exports.DAY_STEPS = DAY_STEPS;
+    exports.Keeper = Keeper;
     exports.MP_VERSION = MP_VERSION;
     exports.MpMarket = MpMarket;
     exports.SPC = SPC;

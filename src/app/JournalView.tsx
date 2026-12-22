@@ -166,7 +166,7 @@ function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: {
       <dl className="kv j-facts">
         <dt>Side</dt><dd>{t.dir > 0 ? 'Long' : 'Short'} {lotsWord(t.lots)} ({t.qty} qty)</dd>
         <dt>Opened → closed (sim)</dt><dd className="mono">{t.openedAt} → {t.closedAt}</dd>
-        <dt>Premium</dt><dd className="mono">{f2(t.entry)} → {f2(t.exit)} ({sgn(t.pts)} pts)</dd>
+        <dt>{t.inst?.type === 'FUT' ? 'Price' : 'Premium'}</dt><dd className="mono">{f2(t.entry)} → {f2(t.exit)} ({sgn(t.pts)} pts)</dd>
         <dt>Gross · charges</dt><dd className="mono">{inr(t.gross)} · {t.charges == null ? 'not counted (futures)' : inr(t.charges)}</dd>
         <dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd>
         <dt>Exit</dt><dd>{t.exitWhy || '–'}</dd>

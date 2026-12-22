@@ -12,13 +12,13 @@ export class GatewayError extends Error {
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
-const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const time = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
 export function gateMessage(j: Record<string, unknown>): string {
   switch (j.code) {
     case 'wrong': return `Wrong user ID, password or code. ${j.left} ${j.left === 1 ? 'try' : 'tries'} left before sign-in is locked for 15 minutes.`;
     case 'locked': return `Too many wrong tries. Try again after ${time(Number(j.until))}.`;
-    case 'bad_invite': return `That invite code is not valid, has expired or is used up. ${j.left} ${j.left === 1 ? 'try' : 'tries'} left before sign-up is locked for 15 minutes.`;
+    case 'bad_invite': return `That code is not valid, has expired or is used up. ${j.left} ${j.left === 1 ? 'try' : 'tries'} left before sign-up is locked for 15 minutes.`;
     case 'id_taken': return 'That user ID is taken. Choose another one.';
     case 'bad_name': return 'Display name: 2 to 24 characters, not starting with = + - @ or an apostrophe.';
     case 'name_taken': return 'Someone already uses that display name. Choose another one.';
@@ -37,6 +37,11 @@ export function gateMessage(j: Record<string, unknown>): string {
     case 'too_many_docs': return 'You have 3,000 saved items (each drawing counts one). Delete some drawings first.';
     case 'no_setup_code': return 'There is no valid setup code. In your Apps Script editor run "setup" again and use the new code within 30 minutes.';
     case 'bad_id': return 'User ID must be 3 to 32 characters: letters, numbers, dot, dash or underscore.';
+    case 'bad_new_id': return 'User ID: exactly 4 letters and then 4 numbers, for example ABCD1234.';
+    case 'bad_email': return 'Enter a complete email address, for example name@example.com.';
+    case 'email_taken': return 'Another account already uses this email address.';
+    case 'invite_needed': return 'New accounts need a code: an invite code, or the code of the competition. Ask the organizer for one.';
+    case 'too_many_today': return 'Too many new accounts today. Try again tomorrow, or ask the organizer for an invite code.';
     case 'bad_password': return 'Password must be at least 8 characters.';
     case 'not_ready': return 'This gatekeeper has no sign-in yet. Use first-time setup.';
     case 'signed_out': return 'This device was signed out. Please sign in again.';
@@ -105,11 +110,11 @@ export class GatewayStore implements RemoteStore {
 // ----- what this device remembers: the gatekeeper link and its sign-in. Nothing else. -----
 export interface SavedLogin { url: string; token: string; id: string; session: string }
 /** Who is signed in (gatekeeper v3, app 0.20.0). An older gatekeeper has one user, the owner. */
-export interface Profile { id: string; uid: string; name: string; role: 'admin' | 'player'; version: number; mustChange: boolean }
+export interface Profile { id: string; uid: string; name: string; role: 'admin' | 'player'; version: number; mustChange: boolean; /** gatekeeper 4 */ email?: string }
 export async function whoAmI(gate: Gateway, fallbackId: string): Promise<Profile> {
-  const r = await gate.call<{ id?: string; uid?: string; name?: string; role?: string; version?: number; mustChange?: boolean }>('whoami');
+  const r = await gate.call<{ id?: string; uid?: string; name?: string; role?: string; version?: number; mustChange?: boolean; email?: string }>('whoami');
   const id = r.id || fallbackId;
-  return { id, uid: r.uid || 'admin', name: r.name || id, role: r.role === 'player' ? 'player' : 'admin', version: Number(r.version) || 2, mustChange: !!r.mustChange };
+  return { id, uid: r.uid || 'admin', name: r.name || id, role: r.role === 'player' ? 'player' : 'admin', version: Number(r.version) || 2, mustChange: !!r.mustChange, email: r.email || '' };
 }
 const LOGIN_KEY = 'nifty-login', LINK_KEY = 'nifty-gateway-link';
 

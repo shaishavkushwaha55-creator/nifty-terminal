@@ -4,4 +4,6 @@ export { DAY, DAY_STEPS, SPC, makeDayTape, mpClock, decodeSteps, encodeSteps, ba
 export { MpMarket, advance, equity, accountOf, newMpAccount, kOf, sOf, available, ikey } from './fills';
 export { historyTail } from './history';
 export { place, cancelOrder, closePos, stateOf } from '../sim/paper';
-export const MP_VERSION = 2;
+/** Competitions with a live market (0.30.0, gatekeeper 4). */
+export { Keeper } from '../arena/keeper';
+export const MP_VERSION = 3;

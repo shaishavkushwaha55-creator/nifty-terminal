@@ -47,7 +47,7 @@ export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26) 
 }
 export type FakeSheet = ReturnType<typeof makeSheet>;
 
-export function loadGatekeeper(startRows: string[][] = []) {
+export function loadGatekeeper(startRows: string[][] = [], /** another version of the file, e.g. the one that is live now */ file = fileURLToPath(new URL('../server/Code.gs', import.meta.url))) {
   const props = new Map<string, string>();
   const cache = new Map<string, string>();
   const grid: Cell[][] = startRows.map(r => [...r]);
@@ -66,7 +66,8 @@ export function loadGatekeeper(startRows: string[][] = []) {
       const sh = makeSheet(n, []);
       sheets.splice(i ?? sheets.length, 0, sh);
       return sh;
-    }
+    },
+    deleteSheet: (sh: FakeSheet) => { const i = sheets.indexOf(sh); if (i < 0) throw new Error('no such sheet'); if (sheets.length === 1) throw new Error("You can't remove all the sheets in a document."); sheets.splice(i, 1); }
   };
   const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); return ss; } };
   const toSigned = (b: number) => (b > 127 ? b - 256 : b);
@@ -80,10 +81,12 @@ export function loadGatekeeper(startRows: string[][] = []) {
     createTextOutput: (s: string) => ({ s, setMimeType() { return this; }, getContent() { return this.s; } }),
     MimeType: { JSON: 'JSON' }
   };
-  const LockService = { getScriptLock: () => ({ waitLock() { /* one caller at a time in tests */ }, releaseLock() { /* */ } }) };
+  const LockService = { getScriptLock: () => ({ waitLock() { /* one caller at a time in tests */ }, tryLock() { return true; }, releaseLock() { /* */ } }) };
   const CacheService = { getScriptCache: () => ({
     get: (k: string) => cache.get(k) ?? null,
-    put: (k: string, v: string, ttl?: number) => { if (ttl != null && ttl > 21600) throw new Error('cache time too long'); if (v.length > 100_000) throw new Error('cache value too large'); cache.set(k, v); },
+    put: (k: string, v: string, ttl?: number) => { if (ttl != null && ttl > 21600) throw new Error('cache time too long'); if (Buffer.byteLength(v) > 100_000) throw new Error('cache value too large'); cache.set(k, v); },
+    getAll: (ks: string[]) => { const o: Record<string, string> = {}; for (const k of ks) { const v = cache.get(k); if (v != null) o[k] = v; } return o; },
+    putAll: (o: Record<string, string>, ttl?: number) => { if (ttl != null && ttl > 21600) throw new Error('cache time too long'); for (const k in o) { if (Buffer.byteLength(o[k]) > 100_000) throw new Error('cache value too large'); cache.set(k, o[k]); } },
     remove: (k: string) => { cache.delete(k); },
     removeAll: (ks: string[]) => ks.forEach(k => cache.delete(k))
   }) };
@@ -97,17 +100,17 @@ export function loadGatekeeper(startRows: string[][] = []) {
   class FakeDate extends Date { static now() { return clock.t; } }
   const fakeConsole = { log: (s: string) => log.push(s) };
 
-  const code = readFileSync(fileURLToPath(new URL('../server/Code.gs', import.meta.url)), 'utf8');
-  const make = new Function('SpreadsheetApp', 'PropertiesService', 'CacheService', 'Utilities', 'LockService', 'ContentService', 'console', 'Date',
-    code + '\nreturn { doPost: doPost, doGet: doGet, setup: setup, pieces_: pieces_ };');
-  const gs = make(SpreadsheetApp, PropertiesService, CacheService, Utilities, LockService, ContentService, fakeConsole, FakeDate) as {
-    doPost(e: unknown): { getContent(): string }; doGet(): { getContent(): string }; setup(): string; pieces_(j: string): string[];
-  };
+  type Gs = { doPost(e: unknown): { getContent(): string }; doGet(): { getContent(): string }; setup(): string; pieces_(j: string): string[] };
+  const load = (path: string): Gs => new Function('SpreadsheetApp', 'PropertiesService', 'CacheService', 'Utilities', 'LockService', 'ContentService', 'console', 'Date',
+    readFileSync(path, 'utf8') + '\nreturn { doPost: doPost, doGet: doGet, setup: setup, pieces_: pieces_ };')(SpreadsheetApp, PropertiesService, CacheService, Utilities, LockService, ContentService, fakeConsole, FakeDate) as Gs;
+  let gs = load(file);
+  /** Another version of the code on the same data: what "New version" does in Google's editor. */
+  const update = (path: string) => { gs = load(path); };
   const post = (o: Record<string, unknown>) => JSON.parse(gs.doPost({ postData: { contents: JSON.stringify(o) } }).getContent());
   const fetchLike: FetchLike = async (_url, init) => {
     const body = String(init.body);
     return { ok: true, status: 200, text: async () => gs.doPost({ postData: { contents: body } }).getContent() };
   };
   const sheet = (n: string) => ss.getSheetByName(n);
-  return { gs, post, fetchLike, props, cache, grid, sheets, sheet, clock, log, stats };
+  return { gs, post, fetchLike, update, props, cache, grid, sheets, sheet, clock, log, stats };
 }

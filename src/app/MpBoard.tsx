@@ -15,7 +15,7 @@ export function MpBoardStrip({ feed }: { feed: MultiFeed }) {
           : <span className="muted">No trades yet</span>}
       </span>
       {b?.me && <span className="mp-me">You <b className="mono">#{b.me.rank}</b> <span className="mono">{inr(b.me.equity)}</span></span>}
-      <span className="mp-players"><b className="mono">{b ? b.players : '–'}</b> <span className="muted">players</span></span>
+      <span className="mp-players"><b className="mono">{b ? b.players : '–'}</b> <span className="muted">{b?.players === 1 ? 'player' : 'players'}</span></span>
       {err && <span className="err mp-err">Reconnecting…</span>}
     </div>
   );

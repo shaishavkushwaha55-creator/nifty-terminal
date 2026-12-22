@@ -1,4 +1,7 @@
 import type { MarkBook } from './TradeMarks';
+import type { ArenaFeed } from '../core/arena/ArenaFeed';
+import { ROLES } from '../core/arena/rules';
+import { CupTab, DeskTab } from './Arena';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
 import { f2, speedLabel } from './format';
@@ -35,6 +38,8 @@ interface Props {
   risk: RiskPrefs;
   /** Multiplayer (0.21.0): the shared market; no Market Lab, and trading waits for the gatekeeper (0.21.1). */
   multi?: { name: string; players: number; closedText: string } | null;
+  /** A competition with a live market (0.30.0): Ranking (with news) and Desk (the tools of a role) instead of Lab and Status. */
+  arena?: ArenaFeed | null; onAskRole?: () => void;
   /** Daily guardrails (0.22.0). */
   dayLimits?: DayLimits;
   /** This device only follows the market (0.27.1): the Market Lab is read only. */
@@ -47,13 +52,14 @@ interface Props {
   openTab?: { tab: 'objects'; n: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole }: Props) {
+  const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
-  type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
-  const [tab, setTabState] = useState<DockTab>(() => { try { const t = sessionStorage.getItem('maarg-dock-tab'); return t === 'trade' || t === 'objects' || t === 'lab' || t === 'sim' ? t : 'chain'; } catch { return 'chain'; } });
+  type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim' | 'cup' | 'desk';
+  const [tab, setTabState] = useState<DockTab>(() => { try { const t = sessionStorage.getItem('maarg-dock-tab'); return t === 'trade' || t === 'objects' || t === 'lab' || t === 'sim' || t === 'cup' || t === 'desk' ? t : 'chain'; } catch { return 'chain'; } });
   const setTab = (t: DockTab) => { setTabState(t); try { sessionStorage.setItem('maarg-dock-tab', t); } catch { /* storage off: the tab is not remembered */ } };
-  useEffect(() => { if ((multi || replay) && tab === 'lab') setTabState('chain'); }, [multi, replay, tab]);   // Multiplayer and a replay have no Lab
+  useEffect(() => { if (((multi || replay) && tab === 'lab') || (!arena && tab === 'cup') || (!desk && tab === 'desk')) setTabState(arena ? 'cup' : 'chain'); else if (arena && tab === 'sim') setTabState('cup'); }, [multi, replay, tab, arena, desk]);   // Multiplayer and a replay have no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   useEffect(() => { if (openTab && openTab.n > lastOpen) { lastOpen = openTab.n; setTab(openTab.tab); } }, [openTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const [expIdx, setExpIdx] = useState(0);
@@ -72,7 +78,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')} aria-label="Option Chain" title="Option Chain">Chain</button>
         <button role="tab" aria-selected={tab === 'objects'} className={tab === 'objects' ? 'on' : ''} onClick={() => setTab('objects')}>Objects</button>
         {!multi && !replay && <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>}
-        <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>
+        {arena ? <button role="tab" aria-selected={tab === 'cup'} className={tab === 'cup' ? 'on' : ''} onClick={() => setTab('cup')} title="The competition: ranking, news, where the money went">Ranking</button>
+          : <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>}
+        {desk && <button role="tab" aria-selected={tab === 'desk'} className={tab === 'desk' ? 'on' : ''} onClick={() => setTab('desk')} title="The tools of your role">Desk</button>}
       </div>
       {tab === 'chain' && (
         <section className="card" aria-label="Option chain">
@@ -104,7 +112,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && <TradePanel src={src} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} />}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} />}
+      {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
+      {tab === 'desk' && arena && desk && <DeskTab key={arena.hello!.me!.role} feed={arena} />}
       {tab === 'objects' && <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}
       {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}
       {tab === 'sim' && replay && (

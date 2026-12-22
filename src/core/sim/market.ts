@@ -6,7 +6,7 @@
 import { genRealisticIntraday, type DayInfo } from './history';
 import { NSE_HOLIDAYS } from './nseHolidays';
 import { makeSim, type Candle, type SimState } from './engine';
-import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, mtm as paperMtm, stateOf, setState, type PaperMarket } from './paper';
+import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, mtm as paperMtm, stateOf, setState, tidy, type PaperMarket } from './paper';
 import { NIGHT_MIN, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
 export { NIGHT_MIN };
 
@@ -210,8 +210,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     const i = curIdx();
     if (i < 0) return ivAt(-1);
     if (ivMin.size > 200000) ivMin.clear();
-    const live = isLive();
-    return ivAtmAt(i, k => {
+    const live = isLive(), shift = live ? eng.ivx ?? 0 : 0;
+    return shift + ivAtmAt(i, k => {
       const done = k < i || !live; let v = done ? ivMin.get(M[k].g) : undefined;
       if (v === undefined) { v = ivAt(k); if (done) ivMin.set(M[k].g, v); }
       return v;
@@ -220,7 +220,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   function iv(K: number, Sp: number, expD: number) { const n = now(); return skewIv(ivAtm(), K, Sp, expD, n.d, n.m); }
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
-    if (inst.type === 'FUT') { const half = isLive() && atSpot == null ? 0.5 : 0.5; return { mid: Sp, bid: Sp - half, ask: Sp + half, ltp: Sp }; }
+    if (inst.type === 'FUT') { const t = isLive() && atSpot == null ? eng.touch : null; return { mid: Sp, bid: t ? t[0] : Sp - 0.5, ask: t ? t[1] : Sp + 0.5, ltp: Sp }; }
     const n = now();
     return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
   }
@@ -237,7 +237,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const ikey = paperIkey;
   const iname = (i: any) => i.type === 'FUT' ? 'NIFTY SIM FUT' : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
   const stamp = () => { const n = now(); return dlabel(n.d) + ' ' + hhmm(n.m); };
-  const view: PaperMarket = { spot, quote: (i: any) => quote(i), T, stamp, cursor: () => S.cursor, iname };
+  const view: PaperMarket = { spot, quote: (i: any) => quote(i), T, stamp, cursor: () => S.cursor, iname, strict: true, over: exp => now().d > exp || eng.step % (eng.SPC * DAY) === 0 };
   const place = (o: any): string | null => paperPlace(A, view, o);
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
@@ -253,9 +253,10 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   /** The paper account as plain data (saved with the market), and putting it back after a reload. */
   const paperState = () => stateOf(A);
   const setPaperState = (st: any) => setState(A, st);
+  const tidyPaper = () => tidy(A);
 
   S.gen = 0;
   return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, mtm, busy, paperState, setPaperState };
+    bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

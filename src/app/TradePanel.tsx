@@ -1,4 +1,7 @@
 // Side panel › Trade (R4): paper order ticket, positions, open orders and closed trades. SIM only.
+import type { ArenaFeed } from '../core/arena/ArenaFeed';
+import { marginOf } from '../core/arena/margin';
+import { Depth } from './Arena';
 import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
 import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import { useEffect, useMemo, useState } from 'react';
@@ -23,6 +26,8 @@ interface Props {
   onCharges: (on: boolean) => void; preset: TicketPreset | null;
   /** Risk range for the lots suggestion (0.13.0). */
   risk: RiskPrefs;
+  /** A competition with a live market (0.30.0): the order book, margins and the limits of a large role. */
+  arena?: ArenaFeed | null;
   /** Why trading is off here, when it is (default: another device runs the market). */
   lockedText?: string;
   /** Daily guardrails (0.22.0). */
@@ -38,7 +43,8 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks }: Props) {
+export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null }: Props) {
+  const [sending, setSending] = useState(false);                     // one order at a time: a second click while the first is on its way does nothing
   const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
@@ -51,7 +57,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const [otype, setOtype] = useState<OType>('MKT');
   const [price, setPrice] = useState('');
   const [bracket, setBracket] = useState(false);
-  const [bmode, setBmode] = useState<'premium' | 'nifty'>('premium');
+  const [bmode0, setBmode] = useState<'premium' | 'nifty'>('premium');
   const [tgt, setTgt] = useState('');
   const [stop, setStop] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -74,6 +80,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   }, [preset?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const strikes = useMemo(() => (kind === 'FUT' ? [] : src.strikes(expOk ? exp : expiries[0]?.d ?? 0, 12)), [kind, exp, expOk, src, Math.round(src.getOptionChain(0).atm / 50)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bmode = kind === 'FUT' ? 'premium' : bmode0, word = kind === 'FUT' ? 'price' : 'premium';      // futures: the price is the NIFTY level, there is nothing to choose
   const inst: OrderRequest['instrument'] = kind === 'FUT' ? { type: 'FUT' } : { type: kind, strike, expiry: exp };
   const q = src.quote(inst);
   const lotN = Math.floor(num(lots)), qty = (lotN > 0 ? lotN : 0) * src.lotSize;
@@ -82,6 +89,8 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const entryRef = otype === 'LMT' ? num(price) : otype === 'SL' ? num(price) : side > 0 ? q.ask : q.bid;
   const spot = src.tick().spot;
   const bullish = kind === 'PE' ? side < 0 : side > 0;
+  // futures and sold options need margin in a competition: what this order alone would need (a hedge lowers it)
+  const need = arena && (kind === 'FUT' || side < 0) ? marginOf(kind === 'FUT' ? null : { K: strike, type: kind, prem: q.bid, value: S => src.mk.bsFull(S, strike, src.mk.T(exp), src.mk.iv(strike, S, exp), kind).p }, spot) * qty : 0;
 
   const check = (): string | null => {
     if (!(lotN >= 1 && lotN <= 200)) return 'Enter 1 to 200 lots.';
@@ -91,8 +100,8 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
     if (Number.isNaN(t) && Number.isNaN(s)) return 'Enter a target, a stop, or both (or turn the bracket off).';
     if (bmode === 'premium') {
       const e = entryRef;
-      if (!Number.isNaN(t) && (side > 0 ? t <= e : t >= e)) return `The target premium must be ${side > 0 ? 'above' : 'below'} the entry (${f2(e)}).`;
-      if (!Number.isNaN(s) && (side > 0 ? s >= e || s <= 0 : s <= e)) return `The stop premium must be ${side > 0 ? 'below' : 'above'} the entry (${f2(e)}).`;
+      if (!Number.isNaN(t) && (side > 0 ? t <= e : t >= e)) return `The target ${word} must be ${side > 0 ? 'above' : 'below'} the entry (${f2(e)}).`;
+      if (!Number.isNaN(s) && (side > 0 ? s >= e || s <= 0 : s <= e)) return `The stop ${word} must be ${side > 0 ? 'below' : 'above'} the entry (${f2(e)}).`;
     } else {
       if (!Number.isNaN(t) && (bullish ? t <= spot : t >= spot)) return `This trade gains when NIFTY ${bullish ? 'rises' : 'falls'}: the NIFTY target must be ${bullish ? 'above' : 'below'} ${f2(spot)}.`;
       if (!Number.isNaN(s) && (bullish ? s >= spot : s <= spot)) return `The NIFTY stop must be ${bullish ? 'below' : 'above'} ${f2(spot)}.`;
@@ -132,8 +141,9 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
       : { niftyTarget: Number.isNaN(t) ? undefined : t, niftyStop: Number.isNaN(s) ? undefined : s };
     const req = { instrument: inst, side, lots: lotN, type: otype, price: otype === 'LMT' ? num(price) : undefined, trigger: otype === 'SL' ? num(price) : undefined, source: 'Ticket', bracket: b } as const;
     if (src.multi) {                                            // Multiplayer (0.21.1): the gatekeeper fills it at its price
-      setMsg({ ok: true, text: 'Sending to the gatekeeper…' });
+      if (sending) return; setSending(true); setMsg({ ok: true, text: 'Sending the order…' });
       void src.placeRemote(req).then(r => {
+        setSending(false); if (arena) { setMsg({ ok: r.ok, text: r.ok ? `${sideWord(side)} ${lotsWord(lotN)} ${instName}: ${r.message ?? 'done.'}` : r.message || 'The order was not placed.' }); return; }
         const px = src.mk.A.trades[0]?.px as number | undefined;
         setMsg(r.ok ? { ok: true, text: `${sideWord(side)} ${lotsWord(lotN)} ${instName}: ${otype === 'MKT' ? `filled${px != null ? ' at ' + px.toFixed(2) : ''}` : 'order placed'} (Multiplayer).` } : { ok: false, text: r.message || 'The order was not placed.' });
       });
@@ -192,13 +202,13 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           {otype !== 'MKT' && <label className="field wide">{otype === 'LMT' ? 'Limit price' : 'Trigger price'}<input inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>}
           <label className="check"><input type="checkbox" checked={bracket} onChange={e => setBracket(e.target.checked)} /> Add target and stop (bracket)</label>
           {bracket && (<>
-            <div className="seg full" role="group" aria-label="Bracket levels">
+            {kind !== 'FUT' && <div className="seg full" role="group" aria-label="Bracket levels">
               <button className={bmode === 'premium' ? 'on' : ''} aria-pressed={bmode === 'premium'} onClick={() => setBmode('premium')}>Premium</button>
               <button className={bmode === 'nifty' ? 'on' : ''} aria-pressed={bmode === 'nifty'} onClick={() => setBmode('nifty')}>NIFTY level</button>
-            </div>
+            </div>}
             <div className="t-grid">
-              <label>Target<input inputMode="decimal" value={tgt} onChange={e => setTgt(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : 'premium'} /></label>
-              <label>Stop<input inputMode="decimal" value={stop} onChange={e => setStop(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : 'premium'} /></label>
+              <label>Target<input inputMode="decimal" value={tgt} onChange={e => setTgt(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : word} /></label>
+              <label>Stop<input inputMode="decimal" value={stop} onChange={e => setStop(e.target.value)} placeholder={bmode === 'nifty' ? 'NIFTY' : word} /></label>
             </div>
           </>)}
           {riskLots && (
@@ -207,7 +217,8 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
-          <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : ''}Available {inr(bal)}</p>
+          {arena && kind === 'FUT' && <Depth dep={arena.view.dep} />}
+          <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : arena && need > 0 ? <>Margin about <b className="mono">{inr(need)}</b> · </> : ''}Available {inr(bal)}{arena?.bal?.take != null && <> · at market up to {arena.bal.take} futures lots now</>}</p>
           {day.on && (
             <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">
               Today: <b className={'mono ' + pnlClass(day.pnl)}>{inr(day.pnl)}</b>{dayLimits.maxLoss > 0 && <> of −{inr(dayLimits.maxLoss)}</>}
@@ -222,7 +233,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
                 <button className="btn danger" onClick={() => place(true)}>Place anyway</button>
               </div>
             </div>)}
-          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} onClick={() => place()}>{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
+          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} disabled={sending} onClick={() => place()}>{sending ? 'Sending… ' : ''}{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>
         {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
@@ -232,9 +243,9 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
         {!positions.length ? <p className="note">No open positions.</p> : positions.map(p => (
           <div className="t-row" key={p.key}>
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
-            <div className="t-right"><span className={'mono ' + pnlClass(pnlOf(p))}>{inr(pnlOf(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title="Premium points">prem {sgn(p.pts)}</small></div>
-            <button className="btn small" disabled={!canTrade} onClick={() => {
-              if (src.multi) { setMsg({ ok: true, text: 'Sending to the gatekeeper…' }); void src.exitRemote(p.key).then(r => setMsg(r.ok ? { ok: true, text: `${p.name} closed at market.` } : { ok: false, text: r.message || 'Not closed.' })); return; }
+            <div className="t-right"><span className={'mono ' + pnlClass(pnlOf(p))}>{inr(pnlOf(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
+            <button className="btn small" disabled={!canTrade || sending} onClick={() => {
+              if (src.multi) { if (sending) return; setSending(true); setMsg({ ok: true, text: 'Closing…' }); void src.exitRemote(p.key).then(r => { setSending(false); setMsg(r.ok ? { ok: true, text: arena && r.message ? `${p.name}: ${r.message}` : `${p.name} closed at market.` } : { ok: false, text: r.message || 'Not closed.' }); }); return; }
               const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
           </div>
         ))}
@@ -260,15 +271,15 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             <div className="t-row" key={c.id}>
               <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {c.closedAt}</small>
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title="Premium points">prem {sgn(c.pts)}</small>
+              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
                 {r != null && <><br /><small className={'mono ' + pnlClass(r)} title="NIFTY points ÷ the stop planned at entry">{sgn(r)}R</small></>}</div>
               {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
                 : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
                     {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}</span>)}
             </div>); })}
-          {anyFut && chargesInPnl && <p className="note">Futures charges are not counted yet.</p>}
+          {anyFut && chargesInPnl && <p className="note">Older futures trades are listed without charges: they are counted since version 0.30.0.</p>}
         </>)}
-        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} Charges follow Zerodha's option rates. Results here do not prove an edge in the real market.</p>
+        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} Charges follow Zerodha's rates. Results here do not prove an edge in the real market.</p>
       </section>
     </div>
   );

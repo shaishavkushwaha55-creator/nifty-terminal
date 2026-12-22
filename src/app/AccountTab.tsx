@@ -2,9 +2,10 @@
 import { useEffect, useState } from 'react';
 import type { Account } from './App';
 import { SaveNote } from './inputs';
+import { dayYear } from './format';
 
 interface Device { session: string; label: string; created: number; seen: number; current: boolean }
-const day = (ms: number) => new Date(ms).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' });
+const day = dayYear;
 
 export function AccountTab({ account }: { account: Account }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
@@ -13,6 +14,7 @@ export function AccountTab({ account }: { account: Account }) {
   const [oldPw, setOldPw] = useState(''), [pw, setPw] = useState(''), [pw2, setPw2] = useState('');
   const prof = account.profile, v3 = prof.version >= 3, organizer = prof.role === 'admin';
   const [name, setName] = useState(prof.name);
+  const [mail, setMail] = useState(prof.email ?? ''), mailOk = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(mail.trim()) && mail.trim().toLowerCase() !== (prof.email ?? '');
   const nameN = name.replace(/\s+/g, ' ').trim();
   const nameOk = nameN.length >= 2 && nameN.length <= 24 && !/^[=+\-@']/.test(nameN) && nameN !== prof.name;
   const load = () => account.gate.call<{ devices: Device[] }>('devices').then(r => setDevices(r.devices)).catch(e => setMsg((e as Error).message));
@@ -35,6 +37,13 @@ export function AccountTab({ account }: { account: Account }) {
         <button className="btn primary" type="submit" disabled={!nameOk}>Save name</button>
         <SaveNote changed={nameN !== prof.name} ok={nameOk} saved={msg === 'Name saved.'} />
       </form>
+      {prof.version >= 4 && <><h3>Email address</h3>
+        <p className="note tight">{organizer ? 'For your own records.' : 'Only the organizer sees it, to know who is who.'}{!prof.email && ' You have not given one yet.'}</p>
+        <form className="row-gap tight" onSubmit={e => { e.preventDefault(); if (mailOk) void act('email', { email: mail.trim() }, 'Email saved.', () => account.setProfile({ ...prof, email: mail.trim().toLowerCase() })); }}>
+          <label className="field"><span className="sr">Email address</span><input type="email" value={mail} maxLength={100} onChange={e => setMail(e.target.value)} autoComplete="email" aria-label="Email address" /></label>
+          <button className="btn primary" type="submit" disabled={!mailOk}>Save email</button>
+          <SaveNote changed={mail.trim().toLowerCase() !== (prof.email ?? '')} ok={mailOk} saved={msg === 'Email saved.'} />
+        </form></>}
     </>)}
     <div className="row-gap">
       <button className="btn" onClick={() => void act('logout', {}, 'Signed out.', () => account.signOut('You signed out of this device.'))}>Sign out of this device</button>

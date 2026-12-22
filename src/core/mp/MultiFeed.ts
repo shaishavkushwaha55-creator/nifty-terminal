@@ -36,6 +36,7 @@ export const instToServer = (inst: any, live0: number) => (inst.type === 'FUT' ?
 export type FeedStatus = 'loading' | 'on' | 'error' | 'stopped';
 
 export class MultiFeed {
+  readonly kind = 'tape' as const;
   status: FeedStatus = 'loading';
   clock: MpClock | null = null;
   board: MpBoard | null = null;
@@ -56,6 +57,11 @@ export class MultiFeed {
       exit: key => this.send('mpExit', { key: this.serverKey(key) })
     };
   }
+  /** The same questions the newer competitions answer (ArenaFeed, 0.30.0). */
+  get name() { return this.mp.name; }
+  get dev() { return this.acct?.dev ?? null; }
+  get open() { return this.status !== 'error' && this.clock?.status === 'open'; }
+  get closedText() { return this.status === 'error' ? 'Reconnecting to the gatekeeper… Orders wait until it answers.' : `The Multiplayer market is closed. ${this.label().text.replace('CLOSED · ', '').replace(/^o/, 'O')} (IST).`; }
   /** A position's key in the gatekeeper's numbering. */
   private serverKey(key: string) { const [e, K, t] = key.split('|'); return t ? `${Number(e) - this.src.mk.LIVE0}|${K}|${t}` : key; }
   private applyAcct(a: MpAcct | null | undefined) {
@@ -121,7 +127,7 @@ export class MultiFeed {
   stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = null; if (this.status !== 'error') this.status = 'stopped'; }
 
   /** A one-line state for the chart toolbar. */
-  label(): { state: 'live' | 'closed' | 'wait'; text: string } {
+  label(): { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } {
     const c = this.clock;
     if (!c) return { state: 'wait', text: 'Connecting…' };
     if (c.status === 'open') return { state: 'live', text: 'LIVE' };
@@ -133,5 +139,5 @@ export class MultiFeed {
 const day = (key: string | null) => {
   if (!key) return '';
   const [y, m, d] = key.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short' });
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
 };

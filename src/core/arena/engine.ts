@@ -1,0 +1,454 @@
+// The live market of a competition (0.30.0): one NIFTY order book in which every player and every bot trades.
+// The ideas are those of the private simulator (core/sim/engine.ts). It is written again so that
+//  - a player is a trader in the book like any other: the price moves only when one order meets another;
+//  - all of its state is plain data: a server saves it after any step and goes on from there
+//    (same state + same orders = same market);
+//  - the bots adapt to volume, to order flow and to their own results. They never see whose order it is.
+// One step is 3 seconds of market. Prices are whole points, sizes are lots.
+
+export const SPC = 20, DAY = 375, DAY_STEPS = DAY * SPC;
+export type Side = 1 | -1;
+/** mm market makers, hf hedge fund, bp big institution, rt retail crowd, nz background traders, om option market maker. */
+export type Bot = 'mm' | 'hf' | 'bp' | 'rt' | 'nz' | 'om';
+export const BOTS: Bot[] = ['mm', 'hf', 'bp', 'rt', 'nz', 'om'];
+/** Every lot bought (or sold) by an institution or a player shifts what the market thinks NIFTY is worth by this many
+ *  points, whoever trades it: the lasting part of a large order's effect. 1 lot does nothing visible, 500 lots 17 points. */
+export const IMPACT = 0.035;
+
+export interface Controls { mm: number; hfAgg: number; hfOn: boolean; bp: number; fomo: number; vol: number; news: number; events: number }
+export const NORMAL: Controls = { mm: 1, hfAgg: 1, hfOn: true, bp: 1, fomo: 1, vol: 1, news: 1, events: 1 };
+
+export interface Order { id: number; o: string; s: Side; p: number; q: number; exp?: number; tag?: string; ref?: number }
+interface Stop { id: number; s: Side; trig: number; q: number; pid: number }            // the retail crowd's; pid 0: a breakout entry
+interface Held { id: number; s: Side; q: number; tp: number; exp: number; sl: number }   // one position inside the retail crowd
+interface Hf { st: 'idle' | 'push' | 'absorb' | 'ice' | 'markup' | 'exit' | 'join'; until: number; dir: Side; target: number; spent: number; budget: number; pre: boolean; px: number; q0: number; exitBy: number; newsAt: number; pnl0: number }
+interface Bp { st: 'idle' | 'work'; until: number; dir: Side; total: number; start: number; end: number; every: number; next: number; q0: number; px0: number }
+/** One fill of a player's order. taker: the order crossed the spread; ref and tag are the player's own marks on it.
+ *  f = 0: a resting order was cancelled because it would have traded with the same player. */
+export interface Fill { o: string; s: Side; f: number; px: number; ref: number; tag: string; id: number; taker: boolean }
+export interface StepRec { last: number; hi: number; lo: number; v: number }
+export interface MarketEvent { step: number; k: string; msg: string }
+
+export interface EngineData {
+  v: 1; rs: number; nid: number; step: number;
+  last: number; prevClose: number; open: number; fair: number;
+  /** Since the last finished step: the highest and lowest trade, and the lots traded. */
+  hi: number; lo: number; vol: number;
+  /** The minute in progress and the last 130 finished ones: [open, high, low, close, lots]. */
+  cur: number[]; cs: number[][];
+  book: (string | number | null)[][];                    // resting orders in time order (filled in by dump)
+  stops: Stop[]; held: Held[];
+  P: Record<string, [number, number]>;                   // everyone's futures: [lots, cash in points × lots]
+  cap: Record<string, number>;                           // the bots' capital in points × lots
+  ew: number; flow: number; imb: number; act: number; vEw: number; tEw: number; thin: number;
+  hf: Hf; bp: Bp; pend: { at: number; j: number } | null;
+  sched: { at: number; kind: 'news' | 'bigNews' | 'flash' }[];
+  ctl: Controls; mood: { hf: number; rt: number }; rtBase: number;
+}
+
+const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
+export const fmt = (p: number) => Math.round(p).toLocaleString('en-IN');
+/** Activity through the day: busiest at the open, calm at noon, busier again before the close. */
+export const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(DAY - m) / 40);
+const TOD_AVG = 0.877;
+/** Lots a step the market should trade in an average minute (90 lots a minute, the private simulator's median). */
+const LOTS_A_STEP = 4.5;
+const IDLE: Hf = { st: 'idle', until: 160, dir: 1, target: 0, spent: 0, budget: 0, pre: false, px: 0, q0: 0, exitBy: 0, newsAt: 0, pnl0: 0 };
+
+export interface EngineOpts { seed: number; price: number; /** bots' capital in ₹ */ caps: Record<Bot, number>; lot: number; /** the last one-minute candles before the first day, so the bots know the levels players see */ before?: number[][] }
+
+export class ArenaEngine {
+  d: EngineData;
+  /** Players' fills and the market's events since they were last taken away. */
+  fills: Fill[] = [];
+  events: MarketEvent[] = [];
+  private bids = new Map<number, Order[]>(); private asks = new Map<number, Order[]>();
+  private bidPx: number[] = []; private askPx: number[] = [];
+  private byId = new Map<number, Order>();
+  private inRun = false;
+
+  constructor(src: EngineOpts | EngineData) {
+    if ('v' in src) {
+      this.d = JSON.parse(JSON.stringify(src)) as EngineData;
+      for (const a of this.d.book) { const [id, o, s, p, q, exp, tag, ref] = a as [number, string, Side, number, number, number | null, string | null, number | null]; this.rest({ id, o, s, p, q, ...(exp != null ? { exp } : {}), ...(tag ? { tag } : {}), ...(ref != null ? { ref } : {}) }); }
+      this.d.book = [];
+      return;
+    }
+    const P: EngineData['P'] = {}, cap: Record<string, number> = {};
+    for (const b of BOTS) { P[b] = [0, 0]; cap[b] = src.caps[b] / src.lot; }
+    const x = src.price;
+    this.d = { v: 1, rs: (src.seed >>> 0) || 1, nid: 1, step: 0, last: x, prevClose: x, open: x, fair: x, hi: x, lo: x, vol: 0, cur: [x, x, x, x, 0], cs: (src.before ?? []).slice(-130).map(c => c.slice(0, 5)),
+      book: [], stops: [], held: [], P, cap, ew: 0.8, flow: 0, imb: 0, act: 1, vEw: LOTS_A_STEP, tEw: LOTS_A_STEP, thin: -999, hf: { ...IDLE }, bp: { st: 'idle', until: 300, dir: 1, total: 0, start: 0, end: 0, every: 1, next: 0, q0: 0, px0: 0 },
+      pend: null, sched: [], ctl: { ...NORMAL }, mood: { hf: 1, rt: 1 }, rtBase: 0 };
+  }
+  /** Everything needed to go on from here, as plain data. */
+  dump(): EngineData {
+    const book: EngineData['book'] = [], add = (m: Map<number, Order[]>, px: number[]) => { for (const p of px) for (const r of m.get(p)!) book.push([r.id, r.o, r.s, r.p, r.q, r.exp ?? null, r.tag ?? null, r.ref ?? null]); };
+    add(this.bids, this.bidPx); add(this.asks, this.askPx);
+    return JSON.parse(JSON.stringify({ ...this.d, book })) as EngineData;
+  }
+
+  // ---------------------------------------------------------------- chance (kept in the state, so a saved market goes on exactly)
+  private rnd() { let r = this.d.rs | 0; r = (r + 0x6D2B79F5) | 0; this.d.rs = r; let t = Math.imul(r ^ (r >>> 15), 1 | r); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
+  private randn() { let u = 0, v = 0; while (!u) u = this.rnd(); while (!v) v = this.rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+  private ri(a: number, b: number) { return a + Math.floor(this.rnd() * (b - a + 1)); }
+  private sgn(): Side { return this.rnd() < 0.5 ? -1 : 1; }
+
+  // ---------------------------------------------------------------- the book
+  bestBid() { return this.bidPx.length ? this.bidPx[0] : null; }
+  bestAsk() { return this.askPx.length ? this.askPx[0] : null; }
+  /** The best n price levels of both sides: [price, lots]. */
+  depth(n = 5) { const f = (m: Map<number, Order[]>, px: number[]) => px.slice(0, n).map(p => [p, m.get(p)!.reduce((a, r) => a + r.q, 0)]); return { b: f(this.bids, this.bidPx), a: f(this.asks, this.askPx) }; }
+  /** Lots that can be bought (s = 1) or sold (s = −1) up to a price. */
+  lotsTo(s: Side, p: number) { let n = 0; const m = s > 0 ? this.asks : this.bids; for (const x of s > 0 ? this.askPx : this.bidPx) { if (s > 0 ? x > p : x < p) break; for (const r of m.get(x)!) n += r.q; } return n; }
+  /** The average price a market order would get now, without sending it (null: the book is too small). */
+  estimate(s: Side, q: number): number | null { let left = q, val = 0; const m = s > 0 ? this.asks : this.bids; for (const x of s > 0 ? this.askPx : this.bidPx) { for (const r of m.get(x)!) { const f = Math.min(left, r.q); val += f * x; left -= f; if (!left) return val / q; } } return null; }
+  /** The middle of the market as one trader sees it: between the best prices of everybody else. */
+  midFor(o: string) {
+    const best = (m: Map<number, Order[]>, px: number[]) => { for (const p of px) if (m.get(p)!.some(r => r.o !== o)) return p; return null; }, b = best(this.bids, this.bidPx), a = best(this.asks, this.askPx);
+    return b != null && a != null ? (b + a) / 2 : this.d.last;
+  }
+  ordersOf(o: string) { return [...this.byId.values()].filter(r => r.o === o); }
+  lots(o: string) { return this.d.P[o]?.[0] ?? 0; }
+  /** A trader's futures result so far, in points × lots, at the price now. */
+  pnl(o: string) { const p = this.d.P[o]; return p ? p[1] + p[0] * this.d.last : 0; }
+
+  private rest(r: Order) {
+    const m = r.s > 0 ? this.bids : this.asks, px = r.s > 0 ? this.bidPx : this.askPx;
+    let q = m.get(r.p);
+    if (!q) { m.set(r.p, q = []); let lo = 0, hi = px.length; while (lo < hi) { const k = (lo + hi) >> 1; if (r.s > 0 ? px[k] > r.p : px[k] < r.p) lo = k + 1; else hi = k; } px.splice(lo, 0, r.p); }
+    q.push(r); this.byId.set(r.id, r);
+  }
+  private drop(r: Order) {
+    const m = r.s > 0 ? this.bids : this.asks, q = m.get(r.p);
+    if (q) { const i = q.indexOf(r); if (i >= 0) q.splice(i, 1); if (!q.length) { m.delete(r.p); const px = r.s > 0 ? this.bidPx : this.askPx, k = px.indexOf(r.p); if (k >= 0) px.splice(k, 1); } }
+    this.byId.delete(r.id);
+  }
+  cancel(id: number) { const r = this.byId.get(id); if (r) this.drop(r); return !!r; }
+  cancelWhere(f: (r: Order) => boolean) { const out: Order[] = []; for (const r of this.byId.values()) if (f(r)) out.push(r); for (const r of out) this.drop(r); return out; }
+
+  private trade(px: number, f: number, s: Side, taker: string, m: Order, ref: number, tag: string) {
+    const d = this.d; d.last = px;
+    if (px > d.hi) d.hi = px; if (px < d.lo) d.lo = px; d.vol += f;
+    const c = d.cur; if (px > c[1]) c[1] = px; if (px < c[2]) c[2] = px; c[3] = px; c[4] += f;
+    if (taker !== 'mm') { d.flow += s * f * 0.1; d.imb += s * f; }
+    const T = d.P[taker] ?? (d.P[taker] = [0, 0]), M = d.P[m.o] ?? (d.P[m.o] = [0, 0]);
+    T[0] += s * f; T[1] -= s * f * px; M[0] -= s * f; M[1] += s * f * px;
+    if (moves(taker)) d.fair += s * f * IMPACT; if (moves(m.o)) d.fair -= s * f * IMPACT;
+    if (taker[0] === '@') this.fills.push({ o: taker, s, f, px, ref, tag, id: 0, taker: true });
+    if (m.o[0] === '@') this.fills.push({ o: m.o, s: -s as Side, f, px, ref: m.ref ?? 0, tag: m.tag ?? '', id: m.id, taker: false });
+  }
+  /** Takes what rests on the other side, best price first. A player's order never trades with that player's own resting one:
+   *  the resting one is cancelled. Returns the lots filled and their value (points × lots). */
+  private take(o: string, s: Side, q: number, lim: number | null, ref = 0, tag = '') {
+    const m = s > 0 ? this.asks : this.bids, pxs = s > 0 ? this.askPx : this.bidPx;
+    let left = q, val = 0;
+    while (left > 0 && pxs.length) {
+      const px = pxs[0];
+      if (lim != null && (s > 0 ? px > lim : px < lim)) break;
+      const r = m.get(px)![0];
+      if (r.o === o && o[0] === '@') { this.drop(r); this.fills.push({ o, s: r.s, f: 0, px, ref: r.ref ?? 0, tag: r.tag ?? '', id: r.id, taker: false }); continue; }
+      const f = Math.min(left, r.q);
+      r.q -= f; left -= f; val += f * px;
+      this.trade(px, f, s, o, r, ref, tag);
+      if (r.q <= 0) this.drop(r);
+    }
+    return { f: q - left, val };
+  }
+  /** A market order. Players' and institutions' orders stop 1% away from the price they started at (what is left is cancelled). */
+  market(o: string, s: Side, q: number, ref = 0, tag = '', band = 0.01) {
+    q = Math.floor(q); if (!(q > 0)) return { f: 0, val: 0 };
+    const lim = moves(o) ? Math.round(this.d.last * (1 + s * band)) : null;
+    const r = this.take(o, s, q, lim, ref, tag); this.runStops(); return r;
+  }
+  /** A limit order: takes what it can up to its price, the rest waits in the book. post: only if it does not cross. */
+  limit(o: string, s: Side, p: number, q: number, x: { exp?: number; tag?: string; ref?: number; post?: boolean } = {}): number | null {
+    p = Math.round(p); q = Math.floor(q); if (!(q > 0) || !(p > 0)) return null;
+    if (x.post) { const opp = s > 0 ? this.bestAsk() : this.bestBid(); if (opp != null && (s > 0 ? p >= opp : p <= opp)) return null; }
+    const r = this.take(o, s, q, p, x.ref ?? 0, x.tag ?? ''); let id: number | null = null;
+    if (r.f < q) { id = this.d.nid++; this.rest({ id, o, s, p, q: q - r.f, ...(x.exp != null ? { exp: x.exp } : {}), ...(x.tag ? { tag: x.tag } : {}), ...(x.ref != null ? { ref: x.ref } : {}) }); }
+    if (r.f > 0) this.runStops();
+    return id;
+  }
+
+  // ---------------------------------------------------------------- the retail crowd's stops
+  private addStop(s: Side, trig: number, q: number, pid: number) { const id = this.d.nid++; this.d.stops.push({ id, s, trig: Math.round(trig), q, pid }); return id; }
+  private runStops() {
+    if (this.inRun) return; this.inRun = true;
+    const d = this.d; let n = 0, lots = 0, first: number | null = null;
+    while (n++ < 300) {
+      const L = d.last, i = d.stops.findIndex(x => x.s > 0 ? L >= x.trig : L <= x.trig); if (i < 0) break;
+      const st = d.stops.splice(i, 1)[0]; first ??= st.trig;
+      const H = d.hf;
+      if ((H.st === 'push' || H.st === 'absorb') && st.s === H.dir) {      // the hunter's orders wait where the stops fill
+        const px = d.last + st.s, opp = st.s < 0 ? this.bestAsk() : this.bestBid();
+        if (opp == null || (st.s < 0 ? px < opp : px > opp)) this.rest({ id: d.nid++, o: 'hf', s: -st.s as Side, p: px, q: Math.max(1, st.q) });
+      }
+      this.take('rt', st.s, st.q, null); lots += st.q;
+      if (st.pid) d.held = d.held.filter(h => h.id !== st.pid); else this.hold(st.s, st.q, st.trig - st.s * this.ri(9, 14));
+    }
+    this.inRun = false;
+    if (lots >= 60) this.say('cascade', `${lots} lots of stop orders triggered near ${fmt(first!)} and ran through the book; NIFTY reached ${fmt(d.last)}`);
+  }
+  private hold(s: Side, q: number, stop: number) {
+    const d = this.d, id = d.nid++;
+    d.held.push({ id, s, q, tp: d.last + s * this.ri(10, 28), exp: d.step + this.ri(60, 260), sl: this.addStop(-s as Side, stop, q, id) });
+  }
+  private say(k: string, msg: string) { this.events.push({ step: this.d.step, k, msg }); }
+
+  // ---------------------------------------------------------------- what the bots look at (the same chart players see)
+  private swing(k: number) { const cs = this.d.cs.slice(-(k - 1)); let h = this.d.cur[1], l = this.d.cur[2]; for (const c of cs) { h = Math.max(h, c[1]); l = Math.min(l, c[2]); } return { h, l }; }
+  private momentum() { const cs = this.d.cs.slice(-4); return cs.length < 2 ? 0 : clamp((cs[cs.length - 1][3] - cs[0][0]) / 22, -1, 1); }
+  /** How large a bot trades: its capital left, with its gains or losses so far. */
+  private size(o: Bot) { return clamp(1 + this.pnl(o) / this.d.cap[o], 0.1, 1.5); }
+
+  // ---------------------------------------------------------------- market makers: quote both sides, lean against their inventory
+  private mmStep() {
+    const d = this.d; this.cancelWhere(r => r.o === 'mm');
+    const inv = this.lots('mm'), liq = clamp((1.55 - d.ew * 0.5) * d.ctl.mm * this.size('mm'), 0.3 * Math.min(1, d.ctl.mm), 2.2);
+    if (liq < 0.6 && d.step - d.thin > 240) { d.thin = d.step; this.say('liq', 'Volatility rose: market makers quote less and wider. Small orders move the price more now'); }
+    const half = d.ew / d.ctl.mm < 1.1 ? 0 : Math.round(d.ew * 0.7 / d.ctl.mm);
+    const center = d.last - clamp(inv * 0.025, -5, 5) + clamp(d.flow * 0.12, -3, 3) + clamp((d.fair - d.last) * 0.9, -6, 6);
+    // a quote that somebody left far from its value is taken, like arbitrage desks do: standing orders must be looked after
+    const edge = 3 + half, bb = this.bestBid(), ba = this.bestAsk(), bite = Math.round(18 * liq);
+    if (bb != null && bb >= center + edge) this.take('mm', -1, bite, Math.ceil(center + edge)); else if (ba != null && ba <= center - edge) this.take('mm', 1, bite, Math.floor(center - edge));
+    const b0 = Math.floor(center) - half, a0 = Math.floor(center) + 1 + half;
+    const bf = inv > 320 ? 0.3 : inv > 160 ? 0.6 : 1, af = inv < -320 ? 0.3 : inv < -160 ? 0.6 : 1;
+    // when players supply liquidity near the price, the bots leave part of it to them (and fill in when nobody does)
+    const mine = 34 * liq, others = (this.lotsTo(-1, b0 - 4) + this.lotsTo(1, a0 + 4)) / 2, share = clamp(1.15 - others / (mine * 5), 0.55, 1);
+    for (let i = 0; i < 14; i++) {
+      const base = (5 + 2.6 * i) * liq * share;
+      this.limit('mm', 1, b0 - i, Math.max(1, Math.round(base * bf * (0.8 + this.rnd() * 0.4))), { post: true });
+      this.limit('mm', -1, a0 + i, Math.max(1, Math.round(base * af * (0.8 + this.rnd() * 0.4))), { post: true });
+    }
+  }
+  // ---------------------------------------------------------------- background traders: they keep the market trading; more of them when it is quiet
+  private nzStep() {
+    const d = this.d; this.cancelWhere(r => r.o === 'nz' && (r.exp as number) <= d.step);
+    const p = Math.min(0.75, 0.27 * d.act * clamp(this.size('nz'), 0.5, 1)), back = clamp(this.lots('nz') / 3000, -1, 1) * 0.12;     // they do not hold for ever: what they carry, they slowly close
+    for (let k = 0; k < 3; k++) if (this.rnd() < p) { const pb = 0.5 + clamp((d.fair - d.last) / 30, -1, 1) * 0.2 - back; this.market('nz', this.rnd() < pb ? 1 : -1, this.ri(1, 7)); }
+    if (this.rnd() < 0.5) { const s = this.sgn(); this.limit('nz', s, d.last - s * this.ri(1, 9), this.ri(2, 14), { exp: d.step + this.ri(5, 40) }); }
+    if (this.rnd() < 0.07) {                                                  // patient orders further away, many at round numbers: the depth behind the first prices
+      const s = this.sgn(); let p = d.last - s * this.ri(8, 70); if (this.rnd() < 0.5) p = Math.round(p / 50) * 50 + s * this.ri(0, 2);
+      if ((d.last - p) * s >= 6) this.limit('nz', s, p, this.ri(4, 22), { exp: d.step + this.ri(200, 1600) });
+    }
+  }
+  /** Patient buyers and sellers further from the price. There are always some within 20 and within 45 points: when a sweep has taken them, new
+   *  ones come within seconds. Without them a few dozen lots could run 50 points through an empty book, which NIFTY futures do not do. */
+  private patient(s: Side, from: number, to: number) { this.limit('nz', s, this.d.last - s * this.ri(from, to), this.ri(5, 20), { exp: this.d.step + this.ri(200, 1600), post: true }); }
+  private depthStep() {
+    const d = this.d, k = clamp(d.ctl.mm, 0.5, 1);
+    for (const s of [1, -1] as Side[]) { if (this.lotsTo(-s as Side, d.last - s * 20) < 70 * k) { this.patient(s, 5, 20); this.patient(s, 5, 20); } if (this.lotsTo(-s as Side, d.last - s * 45) < 170 * k) { this.patient(s, 15, 45); this.patient(s, 15, 45); } }
+  }
+  // ---------------------------------------------------------------- the retail crowd: breakouts, chasing, stops where everybody puts them
+  private rtMinute() {
+    const d = this.d; d.stops = d.stops.filter(x => x.pid);
+    if (d.cs.length < 6) return;
+    const sw = this.swing(this.rnd() < 0.5 ? 12 : 30);
+    for (const s of [1, -1] as Side[]) if (this.rnd() < 0.75) { const n = this.ri(2, 4); for (let i = 0; i < n; i++) this.addStop(s, (s > 0 ? sw.h : sw.l) + s * this.ri(1, 3), this.ri(4, 12), 0); }
+  }
+  private rtStep() {
+    const d = this.d, mom = this.momentum(), fomo = d.ctl.fomo * d.mood.rt * Math.min(1, this.size('rt'));
+    if (this.rnd() < (0.05 + 0.06 * Math.abs(mom)) * fomo) {
+      const s: Side = this.rnd() < 0.5 + clamp(0.32 * mom * Math.min(1.6, d.ctl.fomo), -0.45, 0.45) ? 1 : -1, q = this.ri(2, 8);
+      this.market('rt', s, q);
+      const sw = this.swing(this.ri(4, 14)); let trig = s > 0 ? sw.l - this.ri(1, 3) : sw.h + this.ri(1, 3);
+      if (this.rnd() < 0.5) { const r = s > 0 ? Math.floor(d.last / 50) * 50 : Math.ceil(d.last / 50) * 50; if (Math.abs(d.last - r) <= 30) trig = r - s * this.ri(1, 2); }
+      this.hold(s, q, s > 0 ? Math.min(trig, d.last - 3) : Math.max(trig, d.last + 3));
+    }
+    for (const h of d.held.slice()) if ((h.s > 0 ? d.last >= h.tp : d.last <= h.tp) || d.step >= h.exp) {
+      if (!d.held.includes(h)) continue;
+      d.held = d.held.filter(x => x !== h); d.stops = d.stops.filter(x => x.id !== h.sl); this.market('rt', -h.s as Side, h.q);
+    }
+  }
+  /** The largest group of crowd stops within `range` points. */
+  private clusters(range: number) {
+    const L = this.d.last, bands: Record<number, { side: Side; q: number; ext: number }> = {};
+    for (const st of this.d.stops) {
+      const a = Math.abs(st.trig - L); if (a > range || a < 4) continue;
+      const side: Side = st.trig < L ? -1 : 1; if (side !== st.s) continue;
+      const k = side * Math.floor(a / 6), b = bands[k] || (bands[k] = { side, q: 0, ext: st.trig }); b.q += st.q; b.ext = side < 0 ? Math.min(b.ext, st.trig) : Math.max(b.ext, st.trig);
+    }
+    let best: { side: Side; q: number; ext: number } | null = null; for (const b of Object.values(bands)) if (!best || b.q > best.q) best = b; return best;
+  }
+
+  // ---------------------------------------------------------------- hedge fund: it guesses stops from obvious levels, follows large flow, leans against excess
+  private levels() {
+    const L = this.d.last, out: { p: number; side: Side; why: string; score: number }[] = [], a = this.swing(12), b = this.swing(30), recent = [...this.d.cs.slice(-29), this.d.cur];
+    const add = (p: number, side: Side, why: string) => { p = Math.round(p); const g = Math.abs(p - L); if (g >= 4 && g <= 40 && (side < 0 ? p < L : p > L) && !out.some(o => o.p === p)) out.push({ p, side, why, score: 0 }); };
+    add(a.l - 2, -1, 'low of the last 12 minutes'); add(a.h + 2, 1, 'high of the last 12 minutes'); add(b.l - 2, -1, 'low of the last 30 minutes'); add(b.h + 2, 1, 'high of the last 30 minutes');
+    add(Math.floor(L / 50) * 50 - 2, -1, 'round number'); add(Math.ceil(L / 50) * 50 + 2, 1, 'round number');
+    for (const o of out) { const lvl = o.p + o.side * 2; o.score = recent.filter(c => Math.abs((o.side < 0 ? c[2] : c[1]) - lvl) <= 3).length + (o.why === 'round number' ? 2 : 0); }
+    return out.sort((x, y) => y.score - x.score);
+  }
+  private hunt(dir: Side, target: number, why: string) {
+    const d = this.d; d.hf = { ...IDLE, st: 'push', dir, target, budget: 260 * d.ctl.hfAgg * Math.min(1.2, this.size('hf')), pnl0: this.pnl('hf') };
+    this.say('push', `Hedge fund: expects stop-losses ${dir < 0 ? 'below' : 'above'} ${fmt(target)} (${why}) and pushes the price there`);
+  }
+  private hfStep() {
+    const d = this.d, H = d.hf, q = this.lots('hf'), agg = d.ctl.hfAgg * d.mood.hf;
+    const away = (s: Side) => this.cancelWhere(r => r.o === 'hf' && r.s === s);
+    if (H.st === 'idle') {
+      if (d.step < H.until || !d.ctl.hfOn) return;
+      const edge = d.fair - d.last, pn = d.pend;
+      if (pn && pn.at - d.step > 35) {                                       // it knows that news is coming: collects quietly
+        const dir: Side = pn.j > 0 ? -1 : 1, px = Math.round(d.last + dir * this.ri(1, 3));
+        d.hf = { ...IDLE, st: 'ice', dir, px, until: pn.at - 4, newsAt: pn.at, pnl0: this.pnl('hf') };
+        this.say('ice', `Hedge fund: a large hidden ${dir < 0 ? 'BUY' : 'SELL'} order at ${fmt(px)}; only 40 lots show and it refills`); return;
+      }
+      if (Math.abs(edge) >= 14 && this.rnd() < 0.3) { this.join(edge > 0 ? 1 : -1, 'the price is far from its value'); return; }
+      if (Math.abs(d.imb) >= 80 && Math.sign(d.imb) === Math.sign(this.momentum()) && this.rnd() < 0.25) { this.join(d.imb > 0 ? 1 : -1, 'one side has been trading heavily'); return; }
+      const lv = this.levels().find(l => l.score >= 4 && Math.abs(l.p - d.last) <= 22 && Math.sign(edge) === -l.side && Math.abs(edge) >= 3);
+      if (lv && this.rnd() < 0.3 * Math.min(2, agg)) { this.hunt(lv.side, lv.p, lv.why); return; }
+      H.until = d.step + Math.round(this.ri(50, 110) / Math.max(0.1, agg)); return;
+    }
+    if (H.st === 'join') {
+      if (Math.abs(q) < H.budget && d.step < H.until - 60) this.market('hf', H.dir, this.ri(4, 9));
+      const gain = (d.last - H.px) * H.dir;
+      if (d.step >= H.until || gain <= -14 || gain >= 26 || (H.newsAt === -1 ? Math.abs(d.fair - d.last) < 3 : Math.abs(d.imb) < 25 && d.step > H.exitBy)) { H.st = 'exit'; H.exitBy = d.step + 40; }
+      return;
+    }
+    if (H.st === 'push') {
+      const n = Math.round((this.ri(5, 10) + Math.floor(H.spent / 80)) * agg); this.market('hf', H.dir, n); H.spent += n;
+      if (!H.pre && Math.abs(d.last - H.target) <= 4) {
+        H.pre = true; const per = Math.ceil((H.spent + 60) / 3); for (let k = 1; k <= 3; k++) this.limit('hf', -H.dir as Side, H.target + H.dir * k, per);
+        this.say('trap', `Hedge fund: large ${H.dir < 0 ? 'BUY' : 'SELL'} orders wait just ${H.dir < 0 ? 'below' : 'above'} the stops (${fmt(H.target + H.dir)} to ${fmt(H.target + H.dir * 3)})`);
+      }
+      if (H.dir < 0 ? d.last <= H.target - 1 : d.last >= H.target + 1) { H.st = 'absorb'; H.px = d.last; H.q0 = q; H.until = d.step + this.ri(20, 34); this.say('absorb', `Stops triggered: the hedge fund's waiting orders take the panic ${H.dir < 0 ? 'selling' : 'buying'}`); }
+      else if (H.spent > H.budget) { away(1); away(-1); H.st = 'exit'; H.exitBy = d.step + 20; this.say('exit', 'Hedge fund: the push did not reach the stops, it cuts the position'); }
+      return;
+    }
+    if (H.st === 'absorb' || H.st === 'ice') {
+      const s = -H.dir as Side;
+      if (H.st === 'ice') { away(1); away(-1); this.limit('hf', s, H.px, 40); }
+      else if (q * s < 30) { this.cancelWhere(r => r.o === 'hf' && r.tag === 'abs'); this.limit('hf', s, d.last + H.dir, 30, { tag: 'abs' }); }
+      const net = (q - H.q0) * s;
+      if (d.step >= H.until || net >= 360) {
+        away(1); away(-1);
+        if (q * s < 15 && (H.newsAt || (d.fair - d.last) * s < 2)) { H.st = 'exit'; H.exitBy = d.step + 30; this.say('exit', 'Hedge fund: too little was filled, it closes the small position'); return; }
+        H.st = 'markup'; H.px = d.last; H.until = H.newsAt ? H.newsAt + this.ri(12, 30) : d.step + this.ri(50, 100);
+        this.say('markup', `Hedge fund: now holds ${Math.abs(q)} lots ${s > 0 ? 'long' : 'short'} and waits for the price to come back`);
+      }
+      return;
+    }
+    if (H.st === 'markup') {
+      const s = -H.dir as Side;
+      if (q * s < 40) this.market('hf', s, this.ri(6, 12)); else if (this.rnd() < 0.2) this.market('hf', s, this.ri(2, 5));
+      if (H.newsAt ? d.step >= H.until : (d.last - d.fair) * s >= -1 || (d.last - H.px) * s >= 30 || d.step >= H.until) { H.st = 'exit'; H.exitBy = d.step + this.ri(60, 100); this.say('exit', `Hedge fund: the price came back; it leaves quietly by ${s > 0 ? 'selling into the asks' : 'buying from the bids'}`); }
+      return;
+    }
+    away(1); away(-1);                                                       // leaving
+    if (Math.abs(q) <= 6) {
+      if (q) this.market('hf', -Math.sign(q) as Side, Math.abs(q));
+      const made = this.pnl('hf') - H.pnl0; d.mood.hf = clamp(d.mood.hf * (made >= 0 ? 1.08 : 0.86), 0.5, 1.4);     // it learns: bolder after a gain, careful after a loss
+      this.say('flat', `Hedge fund: flat, ${made >= 0 ? '+' : ''}${fmt(made)} points × lots in this round`);
+      d.hf = { ...IDLE, until: d.step + Math.round(this.ri(60, 160) / Math.max(0.1, agg)) }; return;
+    }
+    const s = -Math.sign(q) as Side;
+    if (d.step >= H.exitBy) { this.market('hf', s, Math.min(Math.abs(q), this.ri(6, 12))); return; }
+    this.limit('hf', s, s < 0 ? Math.max(this.bestAsk() ?? d.last + 1, Math.round(d.fair)) : Math.min(this.bestBid() ?? d.last - 1, Math.round(d.fair)), Math.min(Math.abs(q), 30));
+  }
+  private join(dir: Side, why: string) {
+    const d = this.d, fade = why.startsWith('the price');
+    d.hf = { ...IDLE, st: 'join', dir, px: d.last, budget: Math.round(this.ri(40, 90) * d.ctl.hfAgg * d.mood.hf), until: d.step + this.ri(140, 260), exitBy: d.step + 40, newsAt: fade ? -1 : 0, pnl0: this.pnl('hf') };
+    this.say('join', `Hedge fund: ${dir > 0 ? 'buys' : 'sells'} because ${why}`);
+  }
+
+  // ---------------------------------------------------------------- big institution: one large order over 30 to 120 minutes, in slices
+  private program(dir: Side, fast: boolean) {
+    const d = this.d, k = Math.max(0.2, d.ctl.bp) * Math.min(1.2, this.size('bp')), total = Math.round(this.ri(900, 2600) * k * (fast ? 0.6 : 1)), mins = fast ? this.ri(12, 30) : this.ri(40, 120), dur = mins * SPC;
+    d.bp = { st: 'work', until: 0, dir, total, start: d.step, end: d.step + dur, every: Math.max(1, Math.round(dur / (total / 7))), next: d.step, q0: this.lots('bp'), px0: d.last };
+    this.say('bp', `Big institution: starts to ${dir > 0 ? 'BUY' : 'SELL'} about ${total} lots over ${mins} minutes, in small pieces`);
+  }
+  private bpStep() {
+    const d = this.d, B = d.bp, k = d.ctl.bp;
+    if (B.st === 'idle') {
+      if (k <= 0 || d.step < B.until) return;
+      const cs = d.cs.slice(-120), trend = cs.length > 10 ? cs[cs.length - 1][3] - cs[0][0] : 0;
+      const carry = this.lots('bp');                                         // the more it already holds, the more likely it trades back
+      this.program(Math.abs(carry) > 4500 ? (carry > 0 ? -1 : 1) : (d.fair - d.last) * 0.8 + trend * 0.1 + this.randn() * 12 - carry * 0.012 >= 0 ? 1 : -1, false); return;
+    }
+    const done = (this.lots('bp') - B.q0) * B.dir;
+    if (done >= B.total || d.step > B.end + 600 || k <= 0) {
+      this.cancelWhere(r => r.o === 'bp'); this.say('bpdone', `Big institution: finished ${B.dir > 0 ? 'buying' : 'selling'} (${Math.max(0, done)} of ${B.total} lots)`);
+      d.bp = { ...B, st: 'idle', until: d.step + Math.round(this.ri(1500, 4500) / Math.max(0.2, k)) }; return;
+    }
+    if (d.step < B.next) return;
+    B.next = d.step + B.every + this.ri(-1, 2);
+    const plan = B.total * Math.min(1, (d.step - B.start) / (B.end - B.start)), child = Math.min(B.total - done, this.ri(4, 10)), ran = (d.last - B.px0) * B.dir;
+    this.cancelWhere(r => r.o === 'bp');
+    const near = B.dir > 0 ? (this.bestBid() ?? d.last - 1) : (this.bestAsk() ?? d.last + 1);
+    if (ran > 90 && done > plan * 0.6) this.limit('bp', B.dir, near - B.dir, child);                        // the price ran away: it does not chase
+    else if (done < plan * 0.85 || this.rnd() < 0.3) this.market('bp', B.dir, child);
+    else this.limit('bp', B.dir, near, child);
+  }
+
+  // ---------------------------------------------------------------- news and sudden moves
+  /** Minor news about 1.5 a day, big news once in about 12 days, a sudden move once in about 8 days (model estimates). */
+  private eventsStep() {
+    const d = this.d, c = d.ctl;
+    if (c.news > 0 && this.rnd() < c.news * 1.5 / DAY_STEPS) this.fire('news', 0);
+    if (c.news > 0 && !d.pend && this.rnd() < c.news / (12 * DAY_STEPS)) {
+      const dir = this.sgn();
+      if (c.hfOn && this.rnd() < 0.4) { d.pend = { at: d.step + this.ri(80, 130), j: dir * this.ri(90, 190) }; if (d.hf.st === 'idle') d.hf.until = 0; this.say('leak', `Only the hedge fund knows: big ${dir > 0 ? 'good' : 'bad'} news is on its way`); }
+      else this.fire('bigNews', dir);
+    }
+    if (c.events > 0 && this.rnd() < c.events / (8 * DAY_STEPS)) this.fire('flash', 0);
+    if (d.pend && d.step >= d.pend.at) { const j = d.pend.j; d.pend = null; d.fair += j; this.say('bignews', `Big news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? 'more' : 'less'} now`); }
+    for (const x of d.sched.slice()) if (d.step >= x.at) { d.sched = d.sched.filter(y => y !== x); this.fire(x.kind, 0); }
+  }
+  /** News or a sudden move now. dir 0: the market draws the direction itself. */
+  fire(kind: 'news' | 'bigNews' | 'flash', dir: Side | 0) {
+    const d = this.d, s: Side = dir || this.sgn();
+    if (kind === 'news') { const j = s * this.ri(8, 22); d.fair += j; this.say('news', `Minor news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? 'more' : 'less'} now`); return; }
+    if (kind === 'bigNews') { const j = s * this.ri(90, 190); d.fair += j; this.say('bignews', `Big news: NIFTY is worth about ${Math.abs(j)} points ${j > 0 ? 'more' : 'less'} now. Market makers pull back, everybody reprices`); return; }
+    const cl = this.clusters(45);
+    if (cl && d.hf.st === 'idle' && d.ctl.hfOn && (!dir || cl.side === dir)) { this.hunt(cl.side, cl.ext, 'a sudden move toward the largest group of stops'); d.hf.budget *= 2.5; this.say('flash', `Sudden move ${cl.side > 0 ? 'up' : 'down'}: someone large drives the price toward ${fmt(cl.ext)}`); return; }
+    const q = this.ri(60, 140); this.market('bp', s, q); this.say('flash', `Sudden move: one ${s > 0 ? 'buy' : 'sell'} order of ${q} lots sweeps the book; NIFTY ${fmt(d.last)}`);
+  }
+  /** Market Lab commands that need the hedge fund or the big institution. Returns why it cannot, or null. */
+  command(name: 'hunt' | 'program', dir: Side): string | null {
+    const d = this.d;
+    if (name === 'program') { if (d.bp.st === 'work') return 'The big institution is already working on an order.'; this.program(dir, false); return null; }
+    if (d.hf.st !== 'idle') return 'The hedge fund is busy with another move. Try again in a few minutes.';
+    const lv = this.levels().find(l => l.side === dir); this.hunt(dir, lv ? lv.p : Math.round(d.last + dir * 12), lv ? lv.why : 'the nearest side'); return null;
+  }
+
+  // ---------------------------------------------------------------- time
+  /** The night: a new day opens with a gap. Every resting order is cancelled (the host puts players' orders back). */
+  private newDay() {
+    const d = this.d; d.prevClose = d.last;
+    let g = this.randn() * 0.0045 * d.last; if (this.rnd() < 0.1) g += this.sgn() * this.ri(60, 150);
+    g = Math.round(g); d.fair += g; this.cancelWhere(() => true); d.stops = d.stops.filter(x => x.pid);
+    if (d.hf.st !== 'idle') d.hf = { ...d.hf, st: 'exit', exitBy: d.step + 10 };
+    d.last = d.open = d.hi = d.lo = Math.max(100, Math.round(d.fair)); d.vol = 0; d.cur = [d.last, d.last, d.last, d.last, 0]; d.flow = d.imb = 0;
+    this.say('open', `Market open: ${d.last >= d.prevClose ? 'up' : 'down'} ${Math.abs(d.last - d.prevClose)} points on yesterday's close (${fmt(d.prevClose)} → ${fmt(d.last)})`);
+    if (d.ctl.bp > 0 && d.bp.st !== 'work' && this.rnd() < 0.25 * Math.min(2, d.ctl.bp)) this.program(((this.rnd() < 0.6 ? 1 : -1) * (g >= 0 ? 1 : -1)) as Side, true);
+  }
+  /** One step (3 seconds of market). `players`: what the players' own tools do in it: `start` before everybody else, `quote` right after the
+   *  market makers have set their prices, so a player's quotes are as fresh as theirs. */
+  step(players?: { start(): void; quote(): void }): StepRec {
+    const d = this.d, first = d.step % DAY_STEPS === 0;
+    if (first) { this.newDay(); for (const s of [1, -1] as Side[]) for (let i = 0; i < 26; i++) this.patient(s, 6, 90); }      // the book collected before the open
+    const m = Math.floor((d.step % DAY_STEPS) / SPC), before = d.last;
+    if (d.step % SPC === 0) this.rtMinute();
+    d.fair += this.randn() * 2.4 * tod(m) * d.ctl.vol;
+    this.eventsStep();
+    players?.start();
+    this.mmStep(); players?.quote(); this.nzStep(); this.depthStep(); this.rtStep(); this.hfStep(); this.bpStep();
+    for (const s of [1, -1] as Side[]) if (!(s > 0 ? this.bidPx : this.askPx).length) for (let i = 1; i <= 5; i++) this.limit('mm', s, d.last - s * (2 * i + 1), 6);      // never a one-sided market
+    d.ew = 0.94 * d.ew + 0.06 * Math.abs(d.last - before); d.flow *= 0.9; d.imb *= 0.97;
+    // how much the background trades follows how much the market has traded: quiet → more, busy → less
+    d.vEw += (d.vol - d.vEw) / 200; d.tEw += (LOTS_A_STEP * tod(m) / TOD_AVG - d.tEw) / 200;
+    d.act = clamp(d.act * Math.exp(0.012 * clamp(Math.log(d.tEw / Math.max(0.3, d.vEw)), -1, 1)), 0.45, 2.6);
+    const rec: StepRec = { last: d.last, hi: d.hi, lo: d.lo, v: d.vol };
+    d.step++; d.hi = d.lo = d.last; d.vol = 0;
+    if (d.step % SPC === 0) {
+      d.cs.push(d.cur.slice()); if (d.cs.length > 130) d.cs.shift(); d.cur = [d.last, d.last, d.last, d.last, 0];
+      if (d.step % (60 * SPC) === 0) { const p = this.pnl('rt'); d.mood.rt = clamp(d.mood.rt * (p >= d.rtBase ? 1.1 : 0.94), 0.65, 1.35); d.rtBase = p; }     // an hour's gains make the crowd bolder, losses quieter
+    }
+    return rec;
+  }
+}
+/** Traders whose orders carry weight beyond the moment: players and institutions, not the crowds and market makers. */
+const moves = (o: string) => o[0] === '@' || o === 'bp' || o === 'om';

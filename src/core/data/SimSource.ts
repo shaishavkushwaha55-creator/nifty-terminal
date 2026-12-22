@@ -5,6 +5,7 @@ import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
+import { available, freeCash } from '../sim/paper';
 import type { TapeEngine } from '../mp/TapeEngine';
 import { MP_HISTORY } from '../mp/tape';
 import type { Balance, Bar, DataSource, MarketState, OptionChain, OrderRequest, OrderResult, Position, Tick, Timeframe } from './DataSource';
@@ -16,6 +17,8 @@ export interface ClosedTrade {
   /** NIFTY at entry and exit (from app 0.8.0; null for older trades). */
   spotIn?: number | null; spotOut?: number | null;
   inst?: { type: 'FUT' | 'CE' | 'PE'; K?: number; exp?: number };
+  /** The number of the position it belongs to (0.30.0): all parts of one trade share it. */
+  pn?: number;
 }
 export interface PaperSnapshot { v: 1; step: number; state: unknown }
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -26,7 +29,7 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 
 /** Multiplayer (0.21.0): the same history for everyone, ending where the competition starts; live days come from the gatekeeper. */
 export { MP_HISTORY };
-export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number }
+export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean }
 
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
 
@@ -48,7 +51,7 @@ export class SimSource implements DataSource {
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
   constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market) {
     this.mk = market ? market : multi
-      ? makeMarket(seed, { ...MP_HISTORY, engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
+      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
       : makeMarket(seed, SIM_HISTORY);
   }
 
@@ -268,7 +271,15 @@ export class SimSource implements DataSource {
   /** Called after anything in the paper account changed (an order, a fill, a cancel), so the terminal saves. */
   onPaper: (() => void) | null = null;
   private paperVer = 0;
-  protected paperChanged() { if (this.mk.A.ver !== this.paperVer) { this.paperVer = this.mk.A.ver; this.onPaper?.(); } }
+  /** What the server says is free to trade with (futures and sold options need margin; 0.30.0). null: worked out here. */
+  remoteFree: number | null = null;
+  /** Something the player must know about the account: a waiting order that could not be paid when its price came (0.30.0). */
+  onNote: ((text: string) => void) | null = null;
+  private noteN = 0;
+  protected paperChanged() {
+    if (this.mk.A.ver !== this.paperVer) { this.paperVer = this.mk.A.ver; this.onPaper?.(); }
+    const n = this.mk.A.note; if (n && n.n !== this.noteN) { this.noteN = n.n; this.onNote?.(n.text); }
+  }
   static inst(i: OrderRequest['instrument']) { return i.type === 'FUT' ? { type: 'FUT' as const } : { type: i.type, K: i.strike, exp: i.expiry }; }
 
   placeOrder(o: OrderRequest): OrderResult {
@@ -276,9 +287,9 @@ export class SimSource implements DataSource {
     if (this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
     const inst = SimSource.inst(o.instrument);
     const lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
-    if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash
-      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask;
-      const need = px * qty, have = this.getBalance().available;
+    if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash (buying back a sold one needs none)
+      const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask, had = this.mk.A.pos[this.mk.ikey(inst)]?.q || 0;
+      const need = px * Math.max(0, had < 0 ? qty + had : qty), have = this.getBalance().available;
       if (need > have) return { ok: false, message: `Not enough paper balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
     }
     const b = o.bracket || {};
@@ -306,17 +317,19 @@ export class SimSource implements DataSource {
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
       const p = A.pos[k], q = this.mk.quote(p.inst);
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
-      return { key: k, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
+      return { key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
         pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
         /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
-        spotIn: (p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits };
+        spotIn: (p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits,
+        /** targets and stops on the premium (0.30.0: the patch of the trade shows them as NIFTY levels) */
+        premExits: (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && (o.type === 'LMT' || o.type === 'SL')).map(o => (o.type === 'LMT' ? o.px : o.trig) as number) };
     });
   }
   closedTrades(): ClosedTrade[] { return this.mk.A.closed as ClosedTrade[]; }
   /** The paper account as data, saved with the market. */
   paperSnapshot(): PaperSnapshot { return { v: 1, step: this.steps, state: this.mk.paperState() }; }
-  restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.paperVer = this.mk.A.ver; } }
+  restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.mk.tidyPaper(); this.paperVer = this.mk.A.ver; } }
 
   /** The patch's view of the sim market (R5): the same option model as the chain, so patch and chain agree.
    *  IV = today's sim IV with its strike skew; time to expiry in trading minutes, like the chain. */
@@ -354,12 +367,11 @@ export class SimSource implements DataSource {
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => ({ key: k, name: this.mk.iname(A.pos[k].inst), qty: A.pos[k].q, avg: A.pos[k].avg, realised: A.pos[k].real }));
   }
 
-  // Paper account cash: starting capital + booked P&L − premium locked in open option buys.
-  // (Futures and option-selling margin are not counted yet; that comes with paper trading.)
+  // Paper account cash: starting capital + booked P&L − charges − premium locked in open option buys − what waiting buy orders
+  // will need. (Margin for futures and sold options is not counted here; in a competition the server counts it.)
   getBalance(): Balance {
     const A = this.mk.A;
-    let locked = 0;
-    for (const k in A.pos) { const p = A.pos[k]; if (p.q > 0 && p.inst.type !== 'FUT') locked += p.avg * p.q; }
-    return { available: Math.round(A.cash0 + A.real - locked), asOf: this.tick().time, source: 'paper' };
+    if (this.remoteFree != null) return { available: Math.round(this.remoteFree), asOf: this.tick().time, source: 'paper' };
+    return { available: Math.round(this.multi ? available(A) : freeCash(A)), asOf: this.tick().time, source: 'paper' };     // the older Multiplayer: as its gatekeeper counts it
   }
 }

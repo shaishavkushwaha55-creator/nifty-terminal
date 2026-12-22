@@ -130,6 +130,45 @@ describe('Trades and patches share the paper position (0.13.0)', () => {
     expect(syncTradePatches([{ ...made, patch: { ...made.patch, closed: true, inTrade: false } }], [], 2)).toEqual([]);
     expect(syncTradePatches([], [{ ...pos, type: 'FUT', K: undefined, exp: undefined }], 2)).toEqual([]);           // futures: entry line only
   });
+  it('a closed trade remembers when it ended and what it made; opened again in the same minute it is a new trade (0.30.0)', async () => {
+    const { syncTradePatches } = await import('../src/core/patch');
+    const pos = { key: '7|25050|PE', type: 'PE', K: 25050, exp: 7, qty: 130, g0: 60, spotIn: 25070, niftyExits: [] as number[] };
+    const made = { id: 'd1', kind: 'short', patch: (syncTradePatches([], [pos], 2)[0] as any).patch };
+    const [c] = syncTradePatches([made], [], 2, 375, undefined, () => ({ out: 72, res: [500, 61.5] })) as any[];
+    expect(c.patch).toEqual({ ...made.patch, inTrade: false, closed: true, pos: { key: '7|25050|PE', g0: 60, in: 25070, out: 72, res: [500, 61.5] } });
+    const done = { ...made, patch: c.patch };
+    const [again] = syncTradePatches([done], [{ ...pos, spotIn: 25074.5 }], 2) as any[];
+    expect(again.op).toBe('create'); expect(again.patch.pid).toBe('P2');
+    const [back] = syncTradePatches([done], [pos], 2) as any[];                                   // the very same position (another device was behind): open again, without a result
+    expect(back.patch).toEqual({ ...made.patch, inTrade: true, closed: false });
+  });
+  it('position numbers: the same contract at the same price in the same minute is a new trade, and the old patch keeps its result (0.30.0)', async () => {
+    const { syncTradePatches } = await import('../src/core/patch');
+    const pos = { key: '7|25050|PE', type: 'PE', K: 25050, exp: 7, qty: 130, g0: 60, spotIn: 25070, niftyExits: [] as number[], n: 4 };
+    const first = (syncTradePatches([], [pos], 2)[0] as any).patch; expect(first.pos).toEqual({ key: '7|25050|PE', g0: 60, in: 25070, n: 4 });
+    const asked: any[] = [], [c] = syncTradePatches([{ id: 'd1', kind: 'short', patch: first }], [], 2, 375, undefined, p => { asked.push(p.n); return { out: 60, res: [-26, 63], how: 'sl' }; }) as any[];
+    expect(asked).toEqual([4]); expect(c.patch.pos).toEqual({ ...first.pos, out: 60, res: [-26, 63], how: 'sl' });
+    const done = { id: 'd1', kind: 'short', patch: c.patch }, next = { ...pos, n: 5 };
+    const both = syncTradePatches([done], [next], 2) as any[];                                     // same key, minute and price, but position 5
+    expect(both.map(x => x.op)).toEqual(['create']); expect(both[0].patch).toMatchObject({ pid: 'P2', pos: { n: 5 } });
+    // closed and bought again between two looks: the open patch of position 4 is closed, position 5 gets its own
+    const jump = syncTradePatches([{ id: 'd1', kind: 'short', patch: first }], [next], 2, 375, undefined, () => ({ out: 60, res: [-26, 63] })) as any[];
+    expect(jump.map(x => x.op).sort()).toEqual(['create', 'update']); expect(jump.find(x => x.op === 'update').patch).toMatchObject({ closed: true, inTrade: false, pos: { n: 4, res: [-26, 63] } });
+    // a patch from before 0.30.0 has no number: it still belongs to the position of that minute
+    const { n: _n, ...oldPos } = first.pos; void _n; expect(syncTradePatches([{ id: 'd1', kind: 'short', patch: { ...first, pos: oldPos } }], [pos], 2)).toEqual([]);
+  });
+  it('the minute of the fill: a price from before the fill does not count as "SL hit" (0.30.0)', async () => {
+    const { patchProgress } = await import('../src/core/patch'); const geo = { side: 'long' as const, g0: 10, g1: 100, en: 24000, tp: 24040, sl: 23990 };
+    const bars = [{ g: 10, h: 24005, l: 23980, c: 24001 }, { g: 11, h: 24010, l: 23995, c: 24006 }];
+    expect(patchProgress(geo, bars, true, 24006)).toMatchObject({ decided: null, fav: 10, adv: 5 }); expect(patchProgress(geo, bars, false, 24006).decided).toBe('sl');       // a plan that nobody filled: the whole minute counts
+    expect(patchProgress(geo, [{ ...bars[0], c: 23988 }], true, null).decided).toBe('sl'); expect(patchProgress(geo, [bars[0], { g: 11, h: 24002, l: 23989, c: 24001 }], true, null)).toMatchObject({ decided: 'sl', gHit: 11 });
+  });
+  it('a target or stop on the premium is shown at the NIFTY level where the option is worth that (0.30.0)', async () => {
+    const { levelForPremium } = await import('../src/core/patch');
+    const m = design(), ce: PatchContract = { type: 'CE', K: 25000, exp: 7, side: 'buy' }, pe: PatchContract = { ...ce, type: 'PE' };
+    for (const c of [ce, pe]) { const now = m.prem(c, 25000, 60); for (const v of [now * 0.8, now * 1.3]) { const S = levelForPremium(m, c, v, 25000, 60)!; expect(m.prem(c, S, 60)).toBeCloseTo(v, 0); expect(Math.sign(S - 25000)).toBe((v > now ? 1 : -1) * (c.type === 'CE' ? 1 : -1)); } }
+    expect(levelForPremium(m, ce, 9999, 25000, 60)).toBeNull();
+  });
 });
 
 describe('RR in ₹ (0.13.0)', () => {

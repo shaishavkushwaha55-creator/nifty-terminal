@@ -6,8 +6,9 @@ import { MemoryStore } from '../src/core/storage/Store';
 import { SyncStore } from '../src/core/storage/SyncStore';
 import { LiveSync } from '../src/core/storage/LiveSync';
 
-// Darbaan 3 (app 0.20.0): several users on one gatekeeper. The owner is the admin; players sign up with an invite code.
-const OWNER = 'OWNER01', OPW = 'owner-pass-123';
+// Darbaan 3 (app 0.20.0): several users on one gatekeeper. The owner is the admin; players sign up with an invite code,
+// or since Darbaan 4 (0.30.0) without one while registration is open: a user ID of 4 letters and 4 numbers, and an email address.
+const OWNER = 'OWNR0001', OPW = 'owner-pass-123';
 const envOf = (data: unknown, at = '2026-12-21T10:00:00.000Z') => JSON.stringify({ schema: 'x', version: 1, savedAt: at, app: 'test', data });
 
 function world() {
@@ -17,8 +18,8 @@ function world() {
   expect(r.ok).toBe(true);
   const admin = r.token as string;
   const invite = (max = 1, note = '') => g.post({ op: 'adminInviteCreate', token: admin, max, days: 7, note }).invite.code as string;
-  const signup = (id: string, name: string, code: string, password = 'player-pass-1', label = 'Android · Chrome') =>
-    g.post({ op: 'signup', invite: code, id, name, password, label });
+  const signup = (id: string, name: string, code: string, password = 'player-pass-1', label = 'Android · Chrome', email = id.toLowerCase() + '@example.com') =>
+    g.post({ op: 'signup', invite: code, id, name, password, label, email });
   const join = (id: string, name: string) => { const r2 = signup(id, name, invite()); expect(r2.ok).toBe(true); return r2.token as string; };
   const put = (token: string, path: string, data: unknown, device = 'pc') => g.post({ op: 'put', token, device, docs: [{ path, savedAt: 'x', json: envOf(data) }] });
   const activity = () => g.post({ op: 'adminActivity', token: admin, limit: 500 }).items as { event: string; name: string; uid: string; detail: string }[];
@@ -26,17 +27,18 @@ function world() {
 }
 
 describe('sign-up with an invite code (0.20.0)', () => {
-  it('needs a live invite code; the code counts its uses', () => {
+  it('needs a live invite code when registration is by code only; the code counts its uses', () => {
     const w = world();
-    expect(w.post({ op: 'status' })).toMatchObject({ ok: true, version: 3, ready: true, signup: false });
+    expect(w.post({ op: 'adminReg', token: w.admin, open: false })).toMatchObject({ ok: true, open: false });
+    expect(w.post({ op: 'status' })).toMatchObject({ ok: true, version: 4, ready: true, signup: false });
     const code = w.invite(1, 'for Rahul');
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
     expect(w.post({ op: 'status' }).signup).toBe(true);
-    expect(w.signup('rahul', 'Rahul', 'AAAA-BBBB')).toMatchObject({ ok: false, code: 'bad_invite', left: 4 });
-    const r = w.signup('rahul', 'Rahul', code.toLowerCase().replace('-', ' '));          // any case, any separator
+    expect(w.signup('RAHU0001', 'Rahul', 'AAAA-BBBB')).toMatchObject({ ok: false, code: 'bad_invite', left: 4 });
+    const r = w.signup('RAHU0001', 'Rahul', code.toLowerCase().replace('-', ' '));          // any case, any separator
     expect(r.ok).toBe(true);
-    expect(w.post({ op: 'whoami', token: r.token })).toMatchObject({ ok: true, id: 'rahul', name: 'Rahul', role: 'player', version: 3 });
-    expect(w.signup('rahul2', 'Rahul Two', code)).toMatchObject({ ok: false, code: 'bad_invite' });   // used up
+    expect(w.post({ op: 'whoami', token: r.token })).toMatchObject({ ok: true, id: 'RAHU0001', name: 'Rahul', role: 'player', version: 4 });
+    expect(w.signup('RAHU0002', 'Rahul Two', code)).toMatchObject({ ok: false, code: 'bad_invite' });   // used up
     expect(w.post({ op: 'status' }).signup).toBe(false);
     const list = w.post({ op: 'adminInvites', token: w.admin }).invites;
     expect(list[0]).toMatchObject({ code, used: 1, max: 1, note: 'for Rahul', live: false });
@@ -44,27 +46,27 @@ describe('sign-up with an invite code (0.20.0)', () => {
   it('checks the user ID, the display name (required, unique) and the password', () => {
     const w = world();
     const code = w.invite(10);
-    expect(w.signup('x', 'Name', code).code).toBe('bad_id');
-    expect(w.signup('owner01', 'Someone', code).code).toBe('id_taken');                   // the owner's ID, any case
-    expect(w.signup('amit', '', code).code).toBe('bad_name');                              // a name is required
-    expect(w.signup('amit', 'A', code).code).toBe('bad_name');
-    expect(w.signup('amit', '=HYPERLINK("x")', code).code).toBe('bad_name');               // never a formula
-    expect(w.signup('amit', 'x'.repeat(25), code).code).toBe('bad_name');
-    expect(w.signup('amit', OWNER.toLowerCase(), code).code).toBe('name_taken');          // the owner's name, any case
-    expect(w.signup('amit', 'Amit', code, 'short').code).toBe('bad_password');
-    expect(w.signup('amit', '  Amit   Shah ', code).ok).toBe(true);
-    expect(w.signup('AMIT', 'Another', code).code).toBe('id_taken');
-    expect(w.signup('amit2', 'amit shah', code).code).toBe('name_taken');
+    expect(w.signup('x', 'Name', code).code).toBe('bad_new_id');
+    expect(w.signup('ownr0001', 'Someone', code).code).toBe('id_taken');                   // the owner's ID, any case
+    expect(w.signup('AMIT0001', '', code).code).toBe('bad_name');                              // a name is required
+    expect(w.signup('AMIT0001', 'A', code).code).toBe('bad_name');
+    expect(w.signup('AMIT0001', '=HYPERLINK("x")', code).code).toBe('bad_name');               // never a formula
+    expect(w.signup('AMIT0001', 'x'.repeat(25), code).code).toBe('bad_name');
+    expect(w.signup('AMIT0001', OWNER.toLowerCase(), code).code).toBe('name_taken');          // the owner's name, any case
+    expect(w.signup('AMIT0001', 'Amit', code, 'short').code).toBe('bad_password');
+    expect(w.signup('AMIT0001', '  Amit   Shah ', code).ok).toBe(true);
+    expect(w.signup('amit0001', 'Another', code).code).toBe('id_taken');
+    expect(w.signup('AMIT0002', 'amit shah', code).code).toBe('name_taken');
   });
   it('5 wrong invite codes lock sign-up for 15 minutes, and nobody else', () => {
     const w = world();
     const code = w.invite();
-    for (let i = 0; i < 4; i++) expect(w.signup('neha', 'Neha', 'ZZZZ-ZZZZ').code).toBe('bad_invite');
-    expect(w.signup('neha', 'Neha', 'ZZZZ-ZZZZ').code).toBe('locked');
-    expect(w.signup('neha', 'Neha', code).code).toBe('locked');                            // even a good code waits
+    for (let i = 0; i < 4; i++) expect(w.signup('NEHA0001', 'Neha', 'ZZZZ-ZZZZ').code).toBe('bad_invite');
+    expect(w.signup('NEHA0001', 'Neha', 'ZZZZ-ZZZZ').code).toBe('locked');
+    expect(w.signup('NEHA0001', 'Neha', code).code).toBe('locked');                            // even a good code waits
     expect(w.post({ op: 'login', id: OWNER, password: OPW }).ok).toBe(true);               // sign-in is not affected
     w.clock.t += 15 * 60_000 + 1;
-    expect(w.signup('neha', 'Neha', code).ok).toBe(true);
+    expect(w.signup('NEHA0001', 'Neha', code).ok).toBe(true);
   });
 });
 
@@ -72,7 +74,7 @@ describe('each user sees only their own data (0.20.0)', () => {
   it('a player gets an own tab; the owner\'s rows are untouched', () => {
     const w = world();
     expect(w.put(w.admin, 'settings/main', { theme: 'midnight' }).ok).toBe(true);
-    const p = w.join('rahul', 'Rahul');
+    const p = w.join('RAHU0001', 'Rahul');
     const uid = w.post({ op: 'whoami', token: p }).uid as string;
     expect(uid).toMatch(/^p[0-9a-f]{8}$/);
     expect(w.post({ op: 'load', token: p }).docs).toEqual([]);                             // a new player starts empty
@@ -88,7 +90,7 @@ describe('each user sees only their own data (0.20.0)', () => {
   });
   it('two players: separate markets, separate live sync, and no way to name another user\'s data', () => {
     const w = world();
-    const a = w.join('rahul', 'Rahul'), b = w.join('neha', 'Neha');
+    const a = w.join('RAHU0001', 'Rahul'), b = w.join('NEHA0001', 'Neha');
     const ta = w.post({ op: 'changes', token: a, since: -1 }).now, tb = w.post({ op: 'changes', token: b, since: -1 }).now;
     const t0 = w.post({ op: 'changes', token: w.admin, since: -1 }).now;
     w.clock.t += 1000;
@@ -108,7 +110,7 @@ describe('each user sees only their own data (0.20.0)', () => {
   });
   it('the 2-second market position stays in the cache, not in the sheet', () => {
     const w = world();
-    const p = w.join('rahul', 'Rahul');
+    const p = w.join('RAHU0001', 'Rahul');
     const uid = w.post({ op: 'whoami', token: p }).uid as string;
     const t0 = w.post({ op: 'changes', token: p, since: -1 }).now;
     w.clock.t += 1000;
@@ -138,7 +140,7 @@ describe('each user sees only their own data (0.20.0)', () => {
 describe('Master Control: only the owner, and nobody can sign the owner out (0.20.0)', () => {
   it('players cannot use Master Control or touch the owner\'s devices', () => {
     const w = world();
-    const p = w.join('rahul', 'Rahul');
+    const p = w.join('RAHU0001', 'Rahul');
     for (const op of ['adminUsers', 'adminActivity', 'adminSignOut', 'adminDisable', 'adminResetPassword', 'adminRename', 'adminInvites', 'adminInviteCreate', 'adminInviteRevoke'])
       expect(w.post({ op, token: p, uid: 'admin' }).code).toBe('forbidden');
     const adminSid = w.post({ op: 'devices', token: w.admin }).devices[0].session;
@@ -152,9 +154,9 @@ describe('Master Control: only the owner, and nobody can sign the owner out (0.2
   });
   it('wrong passwords lock only that account: a player cannot lock the owner out of sign-in for others', () => {
     const w = world();
-    w.join('rahul', 'Rahul');
-    for (let i = 0; i < 5; i++) w.post({ op: 'login', id: 'rahul', password: 'nope-nope' });
-    expect(w.post({ op: 'login', id: 'rahul', password: 'player-pass-1' }).code).toBe('locked');
+    w.join('RAHU0001', 'Rahul');
+    for (let i = 0; i < 5; i++) w.post({ op: 'login', id: 'RAHU0001', password: 'nope-nope' });
+    expect(w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1' }).code).toBe('locked');
     expect(w.post({ op: 'login', id: OWNER, password: OPW }).ok).toBe(true);               // the owner is not affected
     for (let i = 0; i < 5; i++) w.post({ op: 'login', id: OWNER, password: 'nope-nope' });
     expect(w.post({ op: 'login', id: OWNER, password: OPW }).code).toBe('locked');         // someone guessing at the owner's ID…
@@ -164,27 +166,27 @@ describe('Master Control: only the owner, and nobody can sign the owner out (0.2
   });
   it('lists users; signs a player out; disables, enables, renames; resets a password', () => {
     const w = world();
-    const p1 = w.join('rahul', 'Rahul');
-    const p2 = w.post({ op: 'login', id: 'rahul', password: 'player-pass-1', label: 'iPhone/iPad · Safari' }).token;
-    w.join('neha', 'Neha');
+    const p1 = w.join('RAHU0001', 'Rahul');
+    const p2 = w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1', label: 'iPhone/iPad · Safari' }).token;
+    w.join('NEHA0001', 'Neha');
     const users = w.post({ op: 'adminUsers', token: w.admin }).users as { uid: string; id: string; name: string; role: string; devices: number }[];
-    expect(users.map(u => [u.id, u.name, u.role, u.devices])).toEqual([[OWNER, OWNER, 'admin', 1], ['rahul', 'Rahul', 'player', 2], ['neha', 'Neha', 'player', 1]]);
+    expect(users.map(u => [u.id, u.name, u.role, u.devices])).toEqual([[OWNER, OWNER, 'admin', 1], ['RAHU0001', 'Rahul', 'player', 2], ['NEHA0001', 'Neha', 'player', 1]]);
     const rahul = users[1].uid;
     expect(w.post({ op: 'adminSignOut', token: w.admin, uid: rahul })).toMatchObject({ ok: true, devices: 2 });
     expect(w.post({ op: 'load', token: p1 }).code).toBe('signed_out');
     expect(w.post({ op: 'load', token: p2 }).code).toBe('signed_out');
     expect(w.post({ op: 'adminDisable', token: w.admin, uid: rahul, disabled: true }).ok).toBe(true);
-    expect(w.post({ op: 'login', id: 'rahul', password: 'player-pass-1' }).code).toBe('disabled');
+    expect(w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1' }).code).toBe('disabled');
     expect(w.post({ op: 'adminDisable', token: w.admin, uid: rahul, disabled: false }).ok).toBe(true);
-    const back = w.post({ op: 'login', id: 'rahul', password: 'player-pass-1' }).token;
+    const back = w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1' }).token;
     expect(w.post({ op: 'adminRename', token: w.admin, uid: rahul, name: 'neha' }).code).toBe('name_taken');
     expect(w.post({ op: 'adminRename', token: w.admin, uid: rahul, name: 'Rahul K' }).ok).toBe(true);
     expect(w.post({ op: 'whoami', token: back }).name).toBe('Rahul K');
     const reset = w.post({ op: 'adminResetPassword', token: w.admin, uid: rahul });
     expect(reset.password).toMatch(/^[a-z2-9]{10}$/);
     expect(w.post({ op: 'load', token: back }).code).toBe('signed_out');
-    expect(w.post({ op: 'login', id: 'rahul', password: 'player-pass-1' }).code).toBe('wrong');
-    const t = w.post({ op: 'login', id: 'rahul', password: reset.password }).token;
+    expect(w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1' }).code).toBe('wrong');
+    const t = w.post({ op: 'login', id: 'RAHU0001', password: reset.password }).token;
     expect(w.post({ op: 'whoami', token: t }).mustChange).toBe(true);
     expect(w.post({ op: 'password', token: t, old: reset.password, password: 'my-new-pass-2' }).ok).toBe(true);
     expect(w.post({ op: 'whoami', token: t }).mustChange).toBe(false);
@@ -192,9 +194,9 @@ describe('Master Control: only the owner, and nobody can sign the owner out (0.2
   });
   it('a player\'s password change signs out only that player\'s other devices', () => {
     const w = world();
-    const a = w.join('rahul', 'Rahul');
-    const a2 = w.post({ op: 'login', id: 'rahul', password: 'player-pass-1', label: 'Phone' }).token;
-    const b = w.join('neha', 'Neha');
+    const a = w.join('RAHU0001', 'Rahul');
+    const a2 = w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1', label: 'Phone' }).token;
+    const b = w.join('NEHA0001', 'Neha');
     expect(w.post({ op: 'password', token: a, old: 'player-pass-1', password: 'brand-new-99' }).ok).toBe(true);
     expect(w.post({ op: 'load', token: a2 }).code).toBe('signed_out');
     expect(w.post({ op: 'load', token: a }).ok).toBe(true);
@@ -203,16 +205,16 @@ describe('Master Control: only the owner, and nobody can sign the owner out (0.2
   });
   it('a player keeps at most 5 devices: the 6th sign-in signs out the oldest', () => {
     const w = world();
-    const first = w.join('rahul', 'Rahul');
+    const first = w.join('RAHU0001', 'Rahul');
     const more: string[] = [];
-    for (let i = 0; i < 5; i++) { w.clock.t += 1000; more.push(w.post({ op: 'login', id: 'rahul', password: 'player-pass-1', label: 'D' + i }).token); }
+    for (let i = 0; i < 5; i++) { w.clock.t += 1000; more.push(w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1', label: 'D' + i }).token); }
     expect(w.post({ op: 'load', token: first }).code).toBe('signed_out');
     expect(more.every(t => w.post({ op: 'load', token: t }).ok)).toBe(true);
   });
   it('display name: required, editable, unique', () => {
     const w = world();
-    const a = w.join('rahul', 'Rahul');
-    w.join('neha', 'Neha');
+    const a = w.join('RAHU0001', 'Rahul');
+    w.join('NEHA0001', 'Neha');
     expect(w.post({ op: 'profile', token: a, name: 'NEHA' }).code).toBe('name_taken');
     expect(w.post({ op: 'profile', token: a, name: ' ' }).code).toBe('bad_name');
     expect(w.post({ op: 'profile', token: a, name: 'Rahul the Bull' })).toMatchObject({ ok: true, name: 'Rahul the Bull' });
@@ -226,7 +228,7 @@ describe('the terminal and Darbaan 3 (0.20.0)', () => {
   const URL = 'https://script.google.com/macros/s/AKfycbTESTtestTESTtestTESTtest/exec';
   it('a player\'s device signed out by the organizer finds out within one live-sync round', async () => {
     const w = world();
-    const p = w.join('rahul', 'Rahul');
+    const p = w.join('RAHU0001', 'Rahul');
     const gate = new Gateway(URL, p, w.fetchLike), remote = new GatewayStore(gate, 'phone'); await remote.load();
     const live = new LiveSync(gate, remote, new SyncStore(new MemoryStore(), remote));
     let out = 0; live.onSignedOut = () => { out++; };
@@ -237,11 +239,11 @@ describe('the terminal and Darbaan 3 (0.20.0)', () => {
   });
   it('the profile: name and role from Darbaan 3; an older gatekeeper means one user, the owner', async () => {
     const w = world();
-    const p = w.join('rahul', 'Rahul');
-    expect(await whoAmI(new Gateway(URL, p, w.fetchLike), 'rahul')).toMatchObject({ id: 'rahul', name: 'Rahul', role: 'player', version: 3, mustChange: false });
-    expect(await whoAmI(new Gateway(URL, w.admin, w.fetchLike), OWNER)).toMatchObject({ id: OWNER, role: 'admin', version: 3 });
+    const p = w.join('RAHU0001', 'Rahul');
+    expect(await whoAmI(new Gateway(URL, p, w.fetchLike), 'RAHU0001')).toMatchObject({ id: 'RAHU0001', name: 'Rahul', role: 'player', version: 4, mustChange: false });
+    expect(await whoAmI(new Gateway(URL, w.admin, w.fetchLike), OWNER)).toMatchObject({ id: OWNER, role: 'admin', version: 4 });
     const v2 = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: 'trader01', session: 'abc' }) });
-    expect(await whoAmI(new Gateway(URL, 'x'.repeat(72), v2), 'trader01')).toEqual({ id: 'trader01', uid: 'admin', name: 'trader01', role: 'admin', version: 2, mustChange: false });
+    expect(await whoAmI(new Gateway(URL, 'x'.repeat(72), v2), 'trader01')).toEqual({ id: 'trader01', uid: 'admin', name: 'trader01', role: 'admin', version: 2, mustChange: false, email: '' });       // email: since 0.30.0
   });
 });
 
@@ -249,7 +251,7 @@ describe('activity log (0.20.0)', () => {
   it('records sign-ups, sign-ins, name changes and Master Control actions, newest first, and can filter by user', () => {
     const w = world();
     const code = w.invite(1, 'Rahul');
-    const t = w.signup('rahul', 'Rahul', code).token;
+    const t = w.signup('RAHU0001', 'Rahul', code).token;
     w.post({ op: 'profile', token: t, name: 'Rahul K' });
     const uid = w.post({ op: 'whoami', token: t }).uid;
     w.post({ op: 'adminSignOut', token: w.admin, uid });
@@ -272,8 +274,8 @@ describe('activity log (0.20.0)', () => {
   });
   it('text from a device can never become a formula in the activity tab', () => {
     const w = world();
-    w.join('rahul', 'Rahul');
-    w.post({ op: 'login', id: 'rahul', password: 'player-pass-1', label: '=IMPORTXML("http://x","//a")' });
+    w.join('RAHU0001', 'Rahul');
+    w.post({ op: 'login', id: 'RAHU0001', password: 'player-pass-1', label: '=IMPORTXML("http://x","//a")' });
     const cells = w.sheet('_activity')!.grid.flat().map(String);
     expect(cells.some(c => c.startsWith('#FORMULA'))).toBe(false);
     expect(w.activity()[0].detail).toBe('=IMPORTXML("http://x","//a")');
@@ -297,7 +299,7 @@ describe('upgrade from Darbaan 2 and Google\'s daily limits (0.20.0)', () => {
   });
   it('a device that polls and saves uses no Properties reads (Google allows 50,000 a day)', () => {
     const w = world();
-    const p = w.join('rahul', 'Rahul');
+    const p = w.join('RAHU0001', 'Rahul');
     w.put(p, 'sync/lock', { deviceId: 'pc', label: 'pc', at: new Date(w.clock.t).toISOString() });
     const t0 = w.post({ op: 'changes', token: p, since: -1 }).now;
     w.stats.propReads = 0; w.stats.propWrites = 0;

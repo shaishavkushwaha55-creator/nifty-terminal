@@ -14,7 +14,7 @@ function world(at = ist('2026-12-21', 23, 0)) {
   g.clock.t = at;
   const admin = g.post({ op: 'setup', code: g.gs.setup(), id: OWNER, password: OPW }).token as string;
   const code = g.post({ op: 'adminInviteCreate', token: admin, max: 5 }).invite.code;
-  const player = g.post({ op: 'signup', invite: code, id: 'rahul', name: 'Rahul', password: 'player-pass-1' }).token as string;
+  const player = g.post({ op: 'signup', invite: code, id: 'RAHU0001', name: 'Rahul', password: 'player-pass-1', email: 'rahul@example.com' }).token as string;
   return { ...g, admin, player };
 }
 
@@ -130,7 +130,7 @@ describe('Multiplayer trading on the gatekeeper (0.21.1)', () => {
     w.post({ op: 'adminMpStart', token: w.admin, start: '2026-12-22', price: 24000, name: 'Cup' });
     const conf = JSON.parse(w.props.get('mp')!); conf.seed = 777; w.props.set('mp', JSON.stringify(conf)); w.cache.delete('mp:conf');   // a known market
     const code = w.post({ op: 'adminInviteCreate', token: w.admin, max: 1 }).invite.code;
-    const neha = w.post({ op: 'signup', invite: code, id: 'neha', name: 'Neha', password: 'player-pass-2' }).token as string;
+    const neha = w.post({ op: 'signup', invite: code, id: 'NEHA0001', name: 'Neha', password: 'player-pass-2', email: 'neha@example.com' }).token as string;
     return { ...w, neha };
   };
   const serverMarket = async (w: ReturnType<typeof setup>) => {

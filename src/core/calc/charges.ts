@@ -28,6 +28,18 @@ export function roundTripCharges(buyPrem: number, sellPrem: number, qty: number,
   return { brokerage, stt, exchange, sebi, gst, stamp, total: brokerage + stt + exchange + sebi + gst + stamp };
 }
 
+// Futures (NSE index futures), Zerodha ki charges list se, 22 Dec 2026 ko check kiye (Fact): brokerage 0.03% ya ₹20 har order
+// (jo kam ho); STT 0.05% sell side (1 April 2026 se); NSE transaction 0.00183%; SEBI ₹10/crore; GST 18%; stamp 0.002% buy side.
+export const ZERODHA_FUTURES = { brokeragePct: 0.0003, brokerageMax: 20, sttSell: 0.0005, exchangeTxn: 0.0000183, sebiPerRupee: 10 / 1e7, gst: 0.18, stampBuy: 0.00002, asOf: '2026-12-22' };
+/** Futures ka ek round trip (buy phir sell, ya sell phir buy). qty = units. */
+export function futuresCharges(buyPx: number, sellPx: number, qty: number, r = ZERODHA_FUTURES): ChargeBreakup {
+  const bv = buyPx * qty, sv = sellPx * qty;
+  const brokerage = Math.min(r.brokerageMax, bv * r.brokeragePct) + Math.min(r.brokerageMax, sv * r.brokeragePct);
+  const stt = Math.round(sv * r.sttSell), exchange = (bv + sv) * r.exchangeTxn, sebi = (bv + sv) * r.sebiPerRupee;
+  const gst = r.gst * (brokerage + exchange + sebi), stamp = bv * r.stampBuy;
+  return { brokerage, stt, exchange, sebi, gst, stamp, total: brokerage + stt + exchange + sebi + gst + stamp };
+}
+
 /** Option buy ka P&L ₹ mein. withCharges = false to sirf premium ka farak. */
 export function buyPnl(entryPrem: number, exitPrem: number, qty: number, withCharges: boolean): number {
   const gross = (exitPrem - entryPrem) * qty;

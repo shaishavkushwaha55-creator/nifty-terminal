@@ -1,6 +1,7 @@
 // Alert pop-ups on the screen and the alert log behind the bell in the top bar (0.15.0).
 import { SaveNote } from './inputs';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { ALERT_KINDS, type AlertEvent, type AlertPrefs, type AlertTone } from '../core/alerts';
 import { askDesktopPermission, desktopPermission, playTone } from './sound';
 
@@ -16,14 +17,14 @@ const BELL = (off = false) => (
 export const BellIcon = BELL;
 
 /** live: a Bar Replay is open, so say that these belong to the live market (0.27.0). */
-export function AlertToasts({ items, onDismiss, onPick, live }: { items: AlertItem[]; onDismiss: (key: string) => void; onPick: (a: AlertItem) => void; live?: boolean }) {
+export function AlertToasts({ items, onDismiss, onPick, live, at }: { items: AlertItem[]; onDismiss: (key: string) => void; onPick: (a: AlertItem) => void; live?: boolean; /** where: over the older candles on the left of the chart (0.30.0), never over the order ticket; without it at the top right */ at?: CSSProperties }) {
   useEffect(() => {
     const t = items.filter(a => !sticky(a)).map(a => setTimeout(() => onDismiss(a.key), Math.max(0, 10_000 - (Date.now() - a.born))));
     return () => t.forEach(clearTimeout);
   }, [items, onDismiss]);
   if (!items.length) return null;
-  return (
-    <div className="alert-toasts" aria-live="polite" aria-label="Alerts">
+  return createPortal(
+    <div className="alert-toasts" aria-live="polite" aria-label="Alerts" style={at}>
       {items.map(a => (
         <div key={a.key} className={'alert-toast ' + a.tone} role="status">
           <button className="at-body" onClick={() => onPick(a)} title={live ? 'Leave the replay and open this patch' : 'Open this patch'}>
@@ -33,8 +34,7 @@ export function AlertToasts({ items, onDismiss, onPick, live }: { items: AlertIt
         </div>
       ))}
       {items.length > 1 && <button className="at-clear" onClick={() => items.forEach(a => onDismiss(a.key))}>Dismiss all</button>}
-    </div>
-  );
+    </div>, document.fullscreenElement ?? document.body);
 }
 
 export function AlertBell({ log, unread, onOpen, onClear, onPick, on }: {

@@ -1,0 +1,60 @@
+// The rules of a competition (0.30.0): roles with their capital and limits, margins, and how the market treats large orders.
+// One place for every number, used by the server that runs the market and by the screens that explain it.
+import type { Bot } from './engine';
+
+export type Role = 'retail' | 'big' | 'hedge' | 'maker' | 'vol' | 'event' | 'lab';
+export type Tool = 'program' | 'iceberg' | 'quotes' | 'vol' | 'event' | 'lab';
+/** Players are ranked inside their group: a ₹5 lakh account is not compared with a ₹25 crore one. */
+export type Group = 'retail' | 'inst' | 'control';
+export interface RoleRule {
+  name: string; capital: number; group: Group; tools: Tool[];
+  /** Most futures lots held at once (net). Options: twice as many lots. null: only the capital limits it. */
+  maxLots: number | null;
+  /** Most lots taken with market orders in 5 market minutes, as a share of what the whole market traded in them. null: no limit. */
+  share: number | null;
+  /** Pays Zerodha's charges. The market maker's quotes pay none (like an exchange's liquidity scheme): with 0.05% STT, 12 points a
+   *  round trip, nobody could quote a narrow spread. Its other orders pay like everybody's. */
+  charges: boolean;
+  what: string;
+}
+const L = 1e5, CR = 1e7;
+export const ROLES: Record<Role, RoleRule> = {
+  retail: { name: 'Retail trader', capital: 5 * L, group: 'retail', tools: [], maxLots: null, share: null, charges: true, what: 'Buy and sell options, or futures as far as the margin allows.' },
+  big: { name: 'Big Player', capital: 10 * CR, group: 'inst', tools: ['program'], maxLots: 500, share: 0.2, charges: true, what: 'Builds large positions. A program splits one large order into small ones over time.' },
+  hedge: { name: 'Hedge Fund', capital: 25 * CR, group: 'inst', tools: ['program', 'iceberg'], maxLots: 800, share: 0.15, charges: true, what: 'Programs and icebergs (only a part of the order shows), long, short and hedged.' },
+  maker: { name: 'Market Maker', capital: 10 * CR, group: 'inst', tools: ['quotes'], maxLots: 300, share: 0.1, charges: false, what: 'Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges.' },
+  vol: { name: 'Volatility Manager', capital: 2 * CR, group: 'control', tools: ['vol'], maxLots: 100, share: 0.1, charges: true, what: 'Sets how much the background moves: calm, normal or active.' },
+  event: { name: 'Event Manager', capital: 2 * CR, group: 'control', tools: ['event'], maxLots: 100, share: 0.1, charges: true, what: 'Decides when news and sudden moves come. The market decides their direction.' },
+  lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['lab'], maxLots: 100, share: 0.1, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
+};
+export const ROLE_LIST = Object.keys(ROLES) as Role[];
+export const GROUPS: Record<Group, string> = { retail: 'Retail', inst: 'Institutions', control: 'Market controls' };
+
+/** Capital of the market's own traders, ₹. Nothing is added later: what one of them wins, somebody else has lost. */
+export const BOT_CAPITAL: Record<Bot, number> = { mm: 50 * CR, hf: 25 * CR, bp: 100 * CR, rt: 50 * CR, nz: 50 * CR, om: 50 * CR };
+export const BOT_NAMES: Record<Bot, string> = { mm: 'Market makers', hf: 'Hedge fund', bp: 'Big institution', rt: 'Retail crowd', nz: 'Background traders', om: 'Option market maker' };
+
+/** Margin for futures and sold options: after NIFTY moves 10% either way, 2% of the position's value must still be left.
+ *  One futures lot at 24,000 needs 12% of its value, ₹1.87 lakh. A hedge lowers it by itself. */
+export const SCAN = [-0.1, -0.066, -0.033, 0, 0.033, 0.066, 0.1], EXPOSURE = 0.02;
+/** Below half of the margin the exchange closes the account's positions. */
+export const CLOSE_OUT = 0.5;
+/** Option lots a minute that a player gets at the price shown. For more, the option market maker first covers itself in
+ *  futures and passes on the price it got there. */
+export const FREE_LOTS = 20;
+export const MAX_ORDER_LOTS = 200;
+/** Retail: most option lots held at once. */
+export const RETAIL_OPTION_LOTS = 500;
+/** Market minutes: a control role must trade at least this often, or its controls lock. */
+export const TRADE_EVERY_MIN = 60;
+/** Changes made by control roles are announced to everybody this many steps (2 market minutes) before they happen. */
+export const NOTICE_STEPS = 40;
+/** Volatility: one change in 15 market minutes. Events: 3 a day, 10 market minutes apart. */
+export const VOL_EVERY_MIN = 15, EVENTS_A_DAY = 3, EVENT_GAP_MIN = 10;
+export const VOL_LEVELS = { calm: 0.6, normal: 1, active: 1.6 } as const;
+export type VolLevel = keyof typeof VOL_LEVELS;
+export const SPEEDS = [1, 2, 5, 10] as const;
+/** Nobody connected for this long: the market waits until somebody is back. */
+export const IDLE_MS = 15 * 60_000;
+export const EVENT_NAMES = { news: 'Minor news', bigNews: 'Big news', flash: 'Sudden move' } as const;
+export type EventKind = keyof typeof EVENT_NAMES;

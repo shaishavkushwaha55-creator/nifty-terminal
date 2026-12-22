@@ -1,5 +1,5 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { useDialog } from './inputs';
 import { useFloat, type Place } from './useFloat';
 import { type MagnetMode, COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, lineOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
@@ -40,10 +40,17 @@ const MAGNET_ICON = I('M6 4v7a6 6 0 0012 0V4M6 4h4v7a2 2 0 004 0V4h4M6 8h4M14 8h
 export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, selected, onDelete, templatesOpen, onTemplates, magnet, onMagnet, favorites, onFavorites, stay, onStay }: BarProps) {
   void version;
   const [magOpen, setMagOpen] = useState<{ x: number; y: number } | null>(null);   // the rail scrolls, so the menu is placed on the page
+  // the buttons share the height of the chart, so the last ones (undo, redo, hide, delete) are always in sight (0.30.0)
+  const bar = useRef<HTMLDivElement>(null), n = TOOLS.length + 8;
+  useLayoutEffect(() => {
+    const el = bar.current; if (!el) return;
+    const fit = () => el.style.setProperty('--h', Math.max(18, Math.min(34, Math.floor((el.clientHeight - 16) / n))) + 'px');
+    fit(); const ro = new ResizeObserver(fit); ro.observe(el); return () => ro.disconnect();
+  }, [n]);
   const fav = (k: ToolKind) => favorites.includes(favTool(k));
   const toggleFav = (k: ToolKind) => onFavorites(fav(k) ? favorites.filter(f => f !== favTool(k)) : [...favorites, favTool(k)]);
   return (
-    <div className="draw-bar" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+    <div className="draw-bar" ref={bar} role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
       <button className={'db' + (tool === null ? ' on' : '')} aria-pressed={tool === null} title="Cursor: select, move and resize drawings (Esc)" onClick={() => onTool(null)}>{TOOL_ICON.cursor}</button>
       {TOOLS.map(t => (
         <span key={t.kind} className="db-wrap">

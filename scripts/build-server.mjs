@@ -13,7 +13,7 @@ const { output } = await bundle.generate({ format: 'iife', name: 'MAARG_MP' });
 const chunk = output[0];
 // Google's script editor refuses recent syntax such as class fields ("ParseError: Unexpected token ;", found when the file was
 // first pasted there on 22 Dec 2026), so the bundle is written in the older ES2017 form. Same behaviour; tests/codefile.test.ts checks it.
-const code = ts.transpileModule(chunk.code, { compilerOptions: { target: ts.ScriptTarget.ES2017, module: ts.ModuleKind.None, useDefineForClassFields: false, newLine: ts.NewLineKind.LineFeed } }).outputText;
+const code = ts.transpileModule(chunk.code, { compilerOptions: { target: ts.ScriptTarget.ES2017, module: ts.ModuleKind.None, useDefineForClassFields: false, newLine: ts.NewLineKind.LineFeed, removeComments: true } }).outputText;
 const inputs = ['scripts/build-server.mjs', 'server/gatekeeper.gs', ...chunk.moduleIds.map(id => relative(root, id)).filter(p => !p.startsWith('\0'))].sort();
 const hash = createHash('sha256');
 for (const p of inputs) hash.update(p + '\n' + readFileSync(resolve(root, p), 'utf8') + '\n');

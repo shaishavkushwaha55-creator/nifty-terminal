@@ -31,7 +31,7 @@ interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
-  multi?: { state: 'live' | 'closed' | 'wait'; text: string } | null;
+  multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
   follow?: Following | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
@@ -79,7 +79,9 @@ export function ChartPanel(p: Props) {
   const act: 0 | 1 = two ? activeIdx : 0;
   const [away, setAway] = useState<[boolean, boolean]>([false, false]);
   const [solo, setSolo] = useState(false), alone = two && solo;          // Alt+Enter: the active one of two charts takes the whole space, and back (0.29.0)
-  const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
+  // Footprint and X-ray need the simulator's own bots; a shared market has neither (0.30.0: they were offered there and showed nothing)
+  const flow = !p.multi;
+  const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: flow ? c.type : 'candle' as const } : { tf: c.tf2 ?? 240, type: flow ? c.type2 ?? 'candle' as const : 'candle' as const });
   const viewOfRef = useRef(viewOf); viewOfRef.current = viewOf;
   // 0.26.0: a row of the chart toolbar that scrolls sideways (phones) fades at the right edge while more is hidden there
   const ctChartRef = useRef<HTMLDivElement>(null);
@@ -172,7 +174,7 @@ export function ChartPanel(p: Props) {
       }
     });
     const P = cbs.current;
-    c.set({ ...viewOf(i, P.chart), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
+    c.set({ ...viewOf(i, P.chart), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray && !P.multi, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
     c.style = P.drawStyle; c.toolDefaults = P.chart.toolDefaults ?? {}; c.stay = P.chart.stayDraw === true; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
@@ -190,6 +192,7 @@ export function ChartPanel(p: Props) {
       const avg = (late: boolean, t: number) => (late ? 'after the patch' : w(geo.g0 + t));
       return {
         pid: d.patch.pid, inTrade: d.patch.inTrade || r.mode === 'POSITION', warn: !r.rrOk, isDefault: r.isDefault, linked: r.mode === 'POSITION', closed: !!d.patch.closed,
+        result: (() => { const x = d.patch.closed ? d.patch.pos?.res : null; if (!x) return null; const v = x[0] - (cbs.current.risk.charges ? x[1] : 0); return { text: signedRupees(v), up: v >= 0 }; })(),
         tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedRupees(r.tpNet)} · ${at(r.tpLate, r.tpT)}`, tpPos: r.tpNet >= 0,
         slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedRupees(r.slNet)} · ${at(r.slLate, r.slT)}`, slPos: r.slNet >= 0,
         chip: `${d.patch.pid} · ${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
@@ -317,11 +320,14 @@ export function ChartPanel(p: Props) {
 
   useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    const common = { vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
+    const common = { vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray && flow, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });
     charts.current[1]?.set({ ...viewOf(1), ...common });
     for (const c of allCharts()) { c.toolDefaults = p.chart.toolDefaults ?? {}; c.stay = p.chart.stayDraw === true; }
   }, [p.chart, two]); // eslint-disable-line react-hooks/exhaustive-deps
+  // On a phone the favourites bar lies at the top of the chart: the candles and the entry label stay below it (0.30.0).
+  const topPad = narrow && favBar && p.replay.state !== 'pick' ? 38 : 0;
+  useEffect(() => { charts.current[0]?.set({ topPad }); }, [topPad, p.feed, p.ds]);
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const monRight = !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })());
@@ -336,10 +342,10 @@ export function ChartPanel(p: Props) {
         <div className="seg" role="group" aria-label="Timeframe">
           {TF_LIST.map(t => <button key={String(t.tf)} className={viewOf(act).tf === t.tf ? 'on' : ''} aria-pressed={viewOf(act).tf === t.tf} onClick={() => p.onChart(act === 1 ? { tf2: t.tf } : { tf: t.tf })}>{t.label}</button>)}
         </div>
-        <select className="ct-type" aria-label="Chart type" title="Chart type. Footprint: bought and sold volume at each price" value={viewOf(act).type} onChange={e => p.onChart(act === 1 ? { type2: e.target.value as typeof p.chart.type } : { type: e.target.value as typeof p.chart.type })}>
+        {flow && <select className="ct-type" aria-label="Chart type" title="Chart type. Footprint: bought and sold volume at each price" value={viewOf(act).type} onChange={e => p.onChart(act === 1 ? { type2: e.target.value as typeof p.chart.type } : { type: e.target.value as typeof p.chart.type })}>
           <option value="candle">Candles</option><option value="flow">Footprint</option>
-        </select>
-        <OverlaysMenu chart={p.chart} onChart={p.onChart} />
+        </select>}
+        <OverlaysMenu flow={flow} chart={p.chart} onChart={p.onChart} />
         <button className={'tb rp-btn' + (p.replay.state !== 'off' ? ' on' : '')} aria-pressed={p.replay.state !== 'off'} onClick={p.replay.toggle} aria-label="Bar Replay"
           title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5v14L2.5 12zM20.5 5v14L12 12z" /></svg><span className="rp-lbl">Replay</span>
@@ -349,7 +355,7 @@ export function ChartPanel(p: Props) {
         {p.replay.src ? null : p.multi ? (
           <div className="sim-ctl" role="group" aria-label="Multiplayer market">
             <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + ' multi'} role="status" aria-label={'Multiplayer ' + p.multi.text}>
-              <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} /></> : p.multi.text}
+              <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} />{p.multi.extra && <b className="x-speed">{p.multi.extra}</b>}</> : p.multi.text}
             </span>
           </div>
         ) : p.follow ? (
@@ -446,7 +452,7 @@ export function ChartPanel(p: Props) {
             <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : '1, 5, 15, 1h (60), 4h (240), D, W, M'}</span>
           </div>)}
         {p.session.market === 'closed' && p.multi && !p.replay.src && (
-          <div className="closed-chip" role="status"><b>Market closed</b><span className="muted">{p.multi.text.replace('CLOSED · ', '')}</span></div>
+          <div className="closed-chip" role="status"><b>{/^CLOSED|^Starts/.test(p.multi.text) ? 'Market closed' : /^RECONN/.test(p.multi.text) ? 'No connection' : 'No trading now'}</b><span className="muted">{/^RECONN/.test(p.multi.text) ? 'trying again…' : p.multi.text.replace('CLOSED · ', '')}</span></div>
         )}
         {p.session.market === 'closed' && !p.multi && (
           <div className="closed-chip" role="status">
@@ -468,7 +474,7 @@ const OVERLAYS: { k: 'volume' | 'vwap' | 'xray'; name: string; hint: string }[] 
   { k: 'vwap', name: 'VWAP', hint: 'Session VWAP' },
   { k: 'xray', name: 'X-ray', hint: 'Hidden stop orders and large-player activity (simulator only)' }
 ];
-function OverlaysMenu({ chart, onChart }: { chart: Props['chart']; onChart: Props['onChart'] }) {
+function OverlaysMenu({ chart, onChart, flow }: { chart: Props['chart']; onChart: Props['onChart']; flow: boolean }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -478,7 +484,7 @@ function OverlaysMenu({ chart, onChart }: { chart: Props['chart']; onChart: Prop
     window.addEventListener('pointerdown', h); window.addEventListener('keydown', k);
     return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k); };
   }, [at]);
-  const on = OVERLAYS.filter(o => chart[o.k]);
+  const all = flow ? OVERLAYS : OVERLAYS.filter(o => o.k !== 'xray'), on = all.filter(o => chart[o.k]);
   return (<>
     <button ref={btn} className={'tb' + (on.length ? ' on' : '')} aria-haspopup="menu" aria-expanded={!!at}
       title={on.length ? 'Overlays: ' + on.map(o => o.name).join(', ') : 'Overlays: none'}
@@ -487,7 +493,7 @@ function OverlaysMenu({ chart, onChart }: { chart: Props['chart']; onChart: Prop
     </button>
     {at && (
       <span ref={box} className="db-menu" role="menu" aria-label="Overlays" style={{ left: at.x, top: at.y }}>
-        {OVERLAYS.map(o => (
+        {all.map(o => (
           <button key={o.k} role="menuitemcheckbox" aria-checked={!!chart[o.k]} className={chart[o.k] ? 'on' : ''} title={o.hint} onClick={() => onChart({ [o.k]: !chart[o.k] })}>
             <span aria-hidden="true">{chart[o.k] ? '✓' : '\u00a0\u00a0'}</span> {o.name}
           </button>

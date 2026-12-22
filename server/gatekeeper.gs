@@ -1,5 +1,8 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 3 (21 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 4 (22 Dec 2026).
+ *   v4: registration with a user ID of 4 letters and 4 numbers, a password and an email address; competitions with a live
+ *       market that every player and every bot trades in (roles, requests, codes, pause, any hour of the day). The market
+ *       code is generated from src/core/arena and works at the end of this file. Emails are seen by you only.
  *   v3: several users. You (the owner) are the admin. Friends sign up with an invite code you create; each one gets
  *       a separate tab in your spreadsheet with only their own data (their own simulated market, settings, journal).
  *       Master Control (admin only): the list of users, an activity log, sign anyone out, disable an account, reset a
@@ -29,7 +32,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 3;
+var GATE_VERSION = 4;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -48,6 +51,7 @@ var LOG_TTL = 21600;              // seconds (6 hours, the cache maximum)
 var MAX_PLAYERS = 100;
 var MAX_DEVICES = 5;              // per player; the owner may have 30
 var MAX_INVITES = 50;
+var MAX_NEW_A_DAY = 30;           // registrations in 24 hours (the website is public)
 var MAX_PLAYER_ROWS = 3000;       // documents per player (drawings count one each): one player cannot fill the spreadsheet
 var ACT_TAB = '_activity';
 var ACT_MAX = 5000;               // activity rows kept
@@ -80,7 +84,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: signupOpen_() };
+    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || !!arCode_(), open: open }; }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -103,6 +107,8 @@ function handle_(req) {
     case 'revoke': return withLock_(function () { return revoke_(s, String(req.session || '')); });
     case 'password': return withLock_(function () { return changePassword_(req, s); });
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
+    case 'email': return withLock_(function () { return setEmail_(s, req.email); });
+    case 'ar': return arena_(s, req);
     case 'mpInfo': return mpInfo_(s);
     case 'mpBars': return mpBars_(s);
     case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
@@ -119,7 +125,9 @@ function handle_(req) {
       case 'adminDisable': return withLock_(function () { return adminDisable_(s, String(req.uid || ''), !!req.disabled); });
       case 'adminResetPassword': return withLock_(function () { return adminResetPassword_(s, String(req.uid || '')); });
       case 'adminRename': return withLock_(function () { return adminRename_(s, String(req.uid || ''), req.name); });
-      case 'adminInvites': return { ok: true, invites: listInvites_() };
+      case 'adminDelete': return withLock_(function () { return adminDelete_(s, String(req.uid || ''), String(req.id || '')); });
+      case 'adminReg': return withLock_(function () { props_().setProperty('reg', req.open ? 'open' : 'code'); CacheService.getScriptCache().put('reg', req.open ? 'open' : 'code', 300); activity_(s, 'Master Control: registration ' + (req.open ? 'open for everyone' : 'with a code only'), ''); return { ok: true, open: !!req.open }; });
+      case 'adminInvites': return { ok: true, invites: listInvites_(), open: regOpen_() };
       case 'adminInviteCreate': return withLock_(function () { return createInvite_(s, req); });
       case 'adminInviteRevoke': return withLock_(function () { return revokeInvite_(s, String(req.code || '')); });
       case 'adminMp': { var cf = mpConf_(); return { ok: true, mp: mpPublic_(cf), clock: mpClockNow_(cf), made: mpMade_(cf), standings: cf ? mpStandings_(cf, true) : [] }; }
@@ -151,6 +159,12 @@ function migrate_() {
 
 // ---------------------------------------------------------------- accounts
 function validId_(id) { return typeof id === 'string' && /^[A-Za-z0-9._-]{3,32}$/.test(id); }
+/** New user IDs (v4): exactly 4 letters and 4 numbers, like ABCD1234. Older IDs keep working. */
+function newId_(id) { return typeof id === 'string' && /^[A-Za-z]{4}[0-9]{4}$/.test(id); }
+/** An email address as text, in lower case; '' when it cannot be one. Whether it belongs to the player is not checked. */
+function cleanEmail_(e) { e = typeof e === 'string' ? e.trim().toLowerCase() : ''; return e.length <= 100 && /^[^\s@<>"'`(),;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(e) ? e : ''; }
+function emailTaken_(email, exceptUid) { var o = owner_(); if (o && o.uid !== exceptUid && o.email === email) return true; return players_().some(function (u) { return u.uid !== exceptUid && u.email === email; }); }
+function regOpen_() { var c = CacheService.getScriptCache(), v = c.get('reg'); if (v == null) { v = props_().getProperty('reg') || 'code'; c.put('reg', v, 300); } return v === 'open'; }
 function validPw_(pw) { return typeof pw === 'string' && pw.length >= 8 && pw.length <= 200; }
 /** A display name: 2 to 24 characters, no control characters or < > " `, not starting with = + - @ ' (never a formula). */
 function cleanName_(s) {
@@ -192,7 +206,7 @@ function nameTaken_(name, exceptUid) {
 function whoami_(s) {
   var a = accountOf_(s);
   if (!a) return { ok: false, code: 'signed_out' };
-  return { ok: true, id: a.id, uid: s.uid, name: a.name || a.id, role: s.uid === ADMIN_UID ? 'admin' : 'player', session: s.sid, version: GATE_VERSION, mustChange: !!a.mustChange };
+  return { ok: true, id: a.id, uid: s.uid, name: a.name || a.id, role: s.uid === ADMIN_UID ? 'admin' : 'player', session: s.sid, version: GATE_VERSION, mustChange: !!a.mustChange, email: a.email || '' };
 }
 
 // ---------------------------------------------------------------- sign-in, sign-up
@@ -261,26 +275,34 @@ function signup_(req) {
   if (!auth) return { ok: false, code: 'not_ready' };
   var until = lockedOut_('@signup');
   if (until) return { ok: false, code: 'locked', until: until };
-  var code = normCode_(req.invite), inv = invites_(), it = inv[code];
-  if (!inviteLive_(it)) return failed_('@signup', 'bad_invite');
-  if (!validId_(req.id)) return { ok: false, code: 'bad_id' };
-  var lid = req.id.toLowerCase();
+  // with a code from the organizer (an invite code, or the code of the competition that runs now), or without one while registration is open
+  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCode_() === code;
+  if (code ? !(it || cup) : !regOpen_()) return code ? failed_('@signup', 'bad_invite') : { ok: false, code: 'invite_needed' };
+  if (!newId_(req.id)) return { ok: false, code: 'bad_new_id' };
+  var id = req.id.toUpperCase(), lid = id.toLowerCase();
   if (lid === auth.id.toLowerCase() || getJson_('U:' + lid)) return { ok: false, code: 'id_taken' };
   var name = cleanName_(req.name);
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, null)) return { ok: false, code: 'name_taken' };
+  var email = cleanEmail_(req.email);
+  if (!email) return { ok: false, code: 'bad_email' };
+  if (emailTaken_(email, null)) return { ok: false, code: 'email_taken' };
   if (!validPw_(req.password)) return { ok: false, code: 'bad_password' };
-  if (players_().length >= MAX_PLAYERS) return { ok: false, code: 'full' };
+  var all = players_(), since = now_() - 86400000;
+  if (all.length >= MAX_PLAYERS) return { ok: false, code: 'full' };
+  if (!it && all.filter(function (u) { return (u.created || 0) > since; }).length >= MAX_NEW_A_DAY) return { ok: false, code: 'too_many_today' };
   var uid = newUid_();
   tab_(uid, true);                                       // the player's own, empty tab
   var salt = Utilities.getUuid();
-  var acc = { id: req.id, uid: uid, name: name, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), created: now_(), invite: code };
+  var acc = { id: id, uid: uid, name: name, email: email, salt: salt, rounds: HASH_ROUNDS, hash: hashPw_(req.password, salt, HASH_ROUNDS), at: now_(), created: now_() };
+  if (it) acc.invite = code;
   setJson_('U:' + lid, acc);
-  it.used = (it.used || 0) + 1; inv[code] = it; setJson_('invites', inv);
-  clearFails_('@signup');
+  if (it) { it.used = (it.used || 0) + 1; inv[code] = it; setJson_('invites', inv); }
+  if (code) clearFails_('@signup');
   acc.lid = lid;
   var r = newSession_(acc, req.label);
-  activity_({ uid: uid, id: acc.id, name: name, sid: r.session }, 'Signed up', 'invite ' + showCode_(code) + (it.note ? ' (' + it.note + ')' : '') + ' · ' + String(req.label || ''));
+  activity_({ uid: uid, id: acc.id, name: name, sid: r.session }, 'Signed up', email + ' · ' + (it ? 'invite ' + showCode_(code) + (it.note ? ' (' + it.note + ')' : '') + ' · ' : cup ? 'code of the competition · ' : '') + String(req.label || ''));
+  if (cup) r.cup = true;                                 // the website joins the competition with the same code
   return r;
 }
 function newUid_() {
@@ -307,9 +329,20 @@ function setName_(s, raw) {
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, s.uid)) return { ok: false, code: 'name_taken' };
   var old = acc.name || acc.id;
-  acc.name = name; saveAccount_(acc);
+  acc.name = name; saveAccount_(acc); CacheService.getScriptCache().remove('who:' + s.uid);
   activity_(s, 'Changed name', old + ' → ' + name);
   return { ok: true, name: name };
+}
+
+function setEmail_(s, raw) {
+  var acc = accountOf_(s), email = cleanEmail_(raw);
+  if (!acc) return { ok: false, code: 'signed_out' };
+  if (!email) return { ok: false, code: 'bad_email' };
+  if (emailTaken_(email, s.uid)) return { ok: false, code: 'email_taken' };
+  var old = acc.email || 'none';
+  acc.email = email; saveAccount_(acc);
+  activity_(s, 'Changed email', old + ' → ' + email);
+  return { ok: true, email: email };
 }
 
 function hashPw_(pw, salt, rounds) {
@@ -395,7 +428,7 @@ function adminUsers_() {
   accts.forEach(function (a) {
     var mine = sess.filter(function (x) { return x.uid === a.uid; });
     out.push({ uid: a.uid, id: a.id, name: a.name || a.id, role: a.uid === ADMIN_UID ? 'admin' : 'player', created: a.created || a.at || 0,
-      disabled: !!a.disabled, devices: mine.length, lastSeen: mine.reduce(function (m, x) { return Math.max(m, x.seen || 0); }, 0), mustChange: !!a.mustChange });
+      email: a.email || '', disabled: !!a.disabled, devices: mine.length, lastSeen: mine.reduce(function (m, x) { return Math.max(m, x.seen || 0); }, 0), mustChange: !!a.mustChange });
   });
   return out;
 }
@@ -441,8 +474,22 @@ function adminRename_(s, uid, raw) {
   if (!p) return { ok: false, code: 'not_found' };
   if (!name) return { ok: false, code: 'bad_name' };
   if (nameTaken_(name, uid)) return { ok: false, code: 'name_taken' };
-  var old = p.name; p.name = name; saveAccount_(p);
+  var old = p.name; p.name = name; saveAccount_(p); CacheService.getScriptCache().remove('who:' + uid);
   activity_(s, 'Master Control: renamed ' + old, old + ' → ' + name);
+  return { ok: true };
+}
+
+/** Removes a player's account, devices and tab for good. The user ID must be sent again, so a wrong click cannot do it. */
+function adminDelete_(s, uid, id) {
+  if (uid === ADMIN_UID) return { ok: false, code: 'not_owner_target' };
+  var p = playerByUid_(uid);
+  if (!p || p.id.toLowerCase() !== id.trim().toLowerCase()) return { ok: false, code: 'not_found' };
+  dropSessions_(function (x) { return x.uid === uid; });
+  props_().deleteProperty('U:' + p.lid);
+  CacheService.getScriptCache().removeAll(['who:' + uid, 'live:' + uid, 'lock:' + uid]);
+  var ss = ss_(), sh = ss.getSheetByName('u_' + uid);
+  if (sh) ss.deleteSheet(sh);
+  activity_(s, 'Master Control: deleted the account of ' + p.name, p.id + (p.email ? ' · ' + p.email : ''));
   return { ok: true };
 }
 
@@ -731,6 +778,58 @@ function mpStop_(s) {
   conf.on = false; mpSetConf_(conf);
   activity_(s, 'Master Control: stopped the Multiplayer market', conf.name || conf.id);
   return { ok: true, mp: mpPublic_(conf) };
+}
+
+// ---------------------------------------------------------------- competitions (v4)
+// The market, the accounts and the rules are in MAARG_MP.Keeper (generated from src/core/arena, at the end of this file).
+// Here are only the places where it keeps things: a quick copy in the cache, a safe copy in the tab "_arena" about once a
+// minute, and the requests since then in the Script Property "arlog". The secret seed is in the safe copy, never in an answer.
+var AR_TAB = '_arena';
+function arena_(s, req) {
+  if (req.m && JSON.stringify(req.m).length > 3000) return { ok: false, code: 'bad_request' };
+  var who = who_(s);
+  if (!who) return { ok: false, code: 'signed_out' };
+  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined });
+  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : r.r.msg || '').slice(0, 90));      // the answer names the player, the role and the capital
+  return r;
+}
+var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
+/** Name and ID of a signed-in person without reading the properties at every request (Google allows 50,000 reads a day). */
+function who_(s) {
+  var c = CacheService.getScriptCache(), v = cacheJson_('who:' + s.uid);
+  if (!v) { var a = accountOf_(s); if (!a) return null; v = { name: a.name || a.id, id: a.id }; c.put('who:' + s.uid, JSON.stringify(v), 21600); }
+  return v;
+}
+/** The code of the competition that runs now (null: none, or its code is switched off): it also opens the registration, so a friend needs one code only. */
+function arCode_() { try { var c = new MAARG_MP.Keeper(arDisk_()).code(); return c ? normCode_(c) : null; } catch (x) { return null; } }
+function arTab_() {
+  var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
+  if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
+  return sh;
+}
+function arDisk_() {
+  var c = CacheService.getScriptCache();
+  return {
+    now: now_,
+    random: function () { return parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 8), 16) >>> 0; },
+    id: function () { return Utilities.getUuid().replace(/-/g, '').slice(0, 7); },
+    cacheGet: function (k) { return c.get(k); },
+    cachePut: function (k, v) { c.put(k, v, 21600); },
+    cacheAll: function (keys) { return c.getAll(keys); },
+    cachePutAll: function (o) { c.putAll(o, 21600); },
+    rowGet: function (path) {
+      var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
+      return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
+    },
+    rowPut: function (path, json) {
+      var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+      var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
+      writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
+    },
+    logGet: function () { return props_().getProperty('arlog'); },
+    logPut: function (v) { if (v == null) props_().deleteProperty('arlog'); else props_().setProperty('arlog', v); },
+    turn: function (wait, f) { var l = LockService.getScriptLock(); if (!l.tryLock(wait)) return null; try { return f(); } finally { l.releaseLock(); } }
+  };
 }
 
 // ---------------------------------------------------------------- activity log (tab "_activity")

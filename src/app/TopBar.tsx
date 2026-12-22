@@ -1,10 +1,12 @@
 import { f2, inr, pct } from './format';
 
 interface Props {
-  spot: number; change: number; paperBalance: number; saveText: string; saveOk: boolean;
+  spot: number; change: number; /** null: this person has no account in this market (the Master who only manages) */ paperBalance: number | null; saveText: string; saveOk: boolean;
   onSettings: () => void;
   /** The alerts bell (0.15.0). */
   bell?: React.ReactNode;
+  /** The sign of a competition (0.30.0). */
+  comp?: React.ReactNode;
   /** Master Control (0.20.0): shown to the organizer only. */
   control?: React.ReactNode;
   /** Market mode (0.21.0): the private simulator or the shared Multiplayer market. */
@@ -19,7 +21,7 @@ interface Props {
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay }: Props) {
+export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay }: Props) {
   const multi = mode === 'multi';
   return (
     <header className="topbar">
@@ -32,6 +34,7 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
               title={w.soon ? 'Coming in ' + w.soon : undefined} onClick={() => w.id && onWorkspace(w.id)}>{w.name}</button>
           ))}
         </nav>
+        {comp}
         <button type="button" className="tick mono" aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
           <span className={'tick-mode' + (replay ? ' rp' : multi ? ' multi' : '')}>{replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'} ▾</span>
           <span className="tick-line"><span className="muted tick-name">{replay ? 'NIFTY REPLAY' : multi ? 'NIFTY MULTI' : 'NIFTY SIM'}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
@@ -39,10 +42,10 @@ export function TopBar({ spot, change, paperBalance, saveText, saveOk, onSetting
         <div className="mode" role="group" aria-label="Market mode">
           <button className="off" onClick={onModes} title="Not connected yet: opens with your Zerodha Kite Connect subscription. Click for details.">REAL</button>
           <button className={multi ? '' : 'on'} aria-pressed={!multi} onClick={() => onMode?.('sim')} title="Your own simulated market">SIM</button>
-          <button className={multi ? 'on multi' : multiOn ? '' : 'off'} aria-pressed={multi} onClick={() => (multiOn || multi ? onMode?.('multi') : onModes())}
-            title={multiOn || multi ? 'The shared Multiplayer market: the same simulated NIFTY for every player, on the real clock' : 'Multiplayer is not running yet. Click to see how to start it.'}>MULTI</button>
+          <button className={multi ? 'on multi' : multiOn ? '' : 'off'} aria-pressed={multi} onClick={() => (multiOn && !multi ? onMode?.('multi') : onModes())}
+            title={multi ? 'You are here. Click: all markets and competitions' : multiOn ? 'The shared Multiplayer market: the same simulated NIFTY for every player' : 'No Multiplayer market is open for you yet. Click for details.'}>MULTI</button>
         </div>
-        <span className="chip paper" title={replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono">{inr(paperBalance)}</b></span>
+        {paperBalance != null && <span className="chip paper" title={replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono">{inr(paperBalance)}</b></span>}
         <span className={'chip small save ' + (saveOk ? '' : 'warn')} title={saveText}>
           <span className={'dot ' + (saveOk ? 'ok' : 'bad')} aria-hidden="true" /><span className="save-text">{saveText}</span>
         </span>

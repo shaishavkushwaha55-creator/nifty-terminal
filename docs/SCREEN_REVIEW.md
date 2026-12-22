@@ -1,0 +1,88 @@
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.30.0)
+
+Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
+
+## Upar ki patti (har screen par)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Trade / Journal | Keep | Do hi kaam: trade karna, trade se seekhna. |
+| NIFTY ka daam aur % | Keep | Sabse pehle yahi dekha jaata hai. |
+| REAL · SIM · MULTI | Keep | Kis market mein hoon, hamesha saamne. REAL Kite ke saath khulega. |
+| Paper balance | Improve ✓ | Ab charges ke baad ka paisa. Jiske paas account nahi (Master bina role), use dikhta nahi. |
+| Drive ka status | Keep | Batata hai ki kaam save hua ya nahi. |
+| Competition ka nishaan | Improve ✓ | Naya: chhota sa, sirf tab jab competition ho ya koi request baaki ho. |
+| Ghanti (alerts) | Improve ✓ | Popup ab order ticket ke upar nahi aata, band trade ka popup 10 second mein khud hat-ta hai. |
+| Master Control (shield) | Keep | Sirf organizer ko dikhta hai. |
+| Settings | Keep | |
+
+## Chart
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Timeframe 1m se M | Keep | |
+| Candles / Footprint | Improve ✓ | Footprint sirf SIM mein kaam ka hai. MULTI mein "no flow data" dikhata tha; ab wahan hai hi nahi. |
+| Overlays: Volume, VWAP | Keep | |
+| Overlays: X-ray | Improve ✓ | SIM mein bots ke chhupe stops dikhata hai (seekhne ke liye). MULTI mein khaali tha; wahan se gaya. |
+| Bar Replay | Keep | Setup ki practice ka sabse seedha tareeka. Competition ke andar bhi chalta hai, uska paisa alag. |
+| Play / Pause, speed, +1 min | Keep | Sirf SIM. |
+| Ek ya do chart, side panel chhupana, full screen | Keep | HTF + execution TF saath dekhne ke liye. |
+| Time axis | Improve ✓ | Har naye din ki pehli candle par taareekh. Pehle zyada tar dinon mein nahi aati thi. |
+| Drawing ki patti (13 tools, magnet, templates, undo…) | Improve ✓ | 768 px laptop par Undo, Redo, Hide, Delete dikhte hi nahi the. Ab har height mein sab dikhte hain. |
+| Favourites bar | Improve ✓ | Phone par sabse nayi candle iske peechhe chhup jaati thi. |
+| Long / Short patch | Keep | Aapke system ka dil: entry, TP, SL, lots, ₹ RR ek jagah. |
+| Band trade ke patch | Improve ✓ | Pehle 15:15 tak chart dhakte the. Ab entry se exit tak chhota box aur uska ₹. |
+| Live monitor (chart ke neeche) | Improve ✓ | Part exit ke baad purane lots dikhata tha. |
+| Right-click menu, keyboard list | Keep | |
+
+## Side panel
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Trade: order ticket | Improve ✓ | Futures mein "Premium" ki jagah "price"; order kitna paisa lega aur kitna bacha hai, wahi likha hai. |
+| Trade: Positions, Open orders | Improve ✓ | Target/stop ab utne hi lots ke jitne haath mein hain. |
+| Trade: Closed trades | Keep | |
+| Option Chain | Keep | Δ, IV, Θ, Γ, Vega. OI Kite ke saath. |
+| Objects | Improve ✓ | Patch ke naam ka SL kat jaata tha. |
+| Market Lab (SIM) | Keep | Market ko thin, tez ya khabar wala banakar practice. |
+| **Status (SIM)** | **Remove?** | Date, time, open/closed sab neeche ki patti mein pehle se hai. Bacha hua (World seed, Engine steps) trader ke kaam ka nahi. |
+| Ranking (competition) | Improve ✓ | Pehle "Cup" likha tha. Apni jagah, news, paisa kahan gaya. |
+| Desk (special roles) | Keep | Program, Iceberg, Quotes, Market Lab: har role ko sirf uske apne auzaar. |
+
+## Journal
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Summary, breakdown (CL1/CL2/CL3, rules, mistakes), CSV | Keep | Win rate ke saath range bhi, taaki 5 trades se dhokha na ho. |
+| Har trade ka review (Bias, PDA, HTF Friction, Gann Box…) | Keep | Aapki terminology wahi hai. |
+| Khatam competition ke trades | Improve | Record mein trades hain, par unka review Journal mein ek din baad nahi khulta. Agla kaam. |
+
+## Settings
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Capital, risk ₹20,000–30,000, RR, daily limits | Improve ✓ | MULTI ke andar koi bhi setting badalne par SIM ka capital competition ke balance mein dikhta tha. |
+| **General › Language** | **Remove?** | Ek hi vaakya hai ("English"), badalne ko kuch nahi. |
+| Chart ke rang | Keep | |
+| Alerts | Keep | |
+| Simulation: naya market | Improve ✓ | MULTI ke andar dabane par aapka apna SIM market chala jaata. Ab wahan nahi hai, aur SIM mein batata hai ki kya-kya jaayega. |
+| Data & Backup | Keep | |
+| Account | Keep | |
+| **Diagnostics** | **Remove?** | 13 calculation ki jaanch. Aapko roz kaam nahi aati; par galti dhoondhne mein mujhe madad karti hai. Chaho to rehne do. |
+
+## Multiplayer
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Account banana, sign in | Improve ✓ | 4 akshar + 4 ank, email, naam, password; galat ID turant batata hai. |
+| Competition ki window | Keep | Join, request, record, sab ek jagah. |
+| Master Control: Competition | Keep | Start, pause, speed, end, requests, roles, capital. |
+| Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
+| **Purana Multiplayer (asli ghadi wala, 0.21)** | **Remove?** | Naya competition uska sab kaam karta hai. Abhi wala (22 Dec) khatam hone ke baad hataana behtar, warna do tarah ke competition uljhan denge. |
+
+## Aapke faisle
+
+1. Status tab hata doon?
+2. Settings ka Language heading hata doon?
+3. Diagnostics hata doon ya rehne doon?
+4. Purana Multiplayer, is competition ke khatam hone ke baad hata doon?

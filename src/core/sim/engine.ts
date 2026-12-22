@@ -66,6 +66,8 @@ export interface SimState {
   rtPos: RtPos[]; dayN: number; day0: Partial<OwnerMap>; ctl: Controls; ended: boolean; hfPnl0: number; flow: number;
   pending: { at: number; j: number } | null; you: { avg: number; real: number };
   bp?: BPState;
+  /** A competition's live market (0.30.0): the option market maker's shift of volatility, and the best bid and ask in the book. */
+  ivx?: number; touch?: [number, number] | null;
   fn: SimFns;
 }
 

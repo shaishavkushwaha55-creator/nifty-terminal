@@ -19,12 +19,16 @@ interface Props {
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
   following?: boolean;
+  /** Why the market of this device cannot be replaced now (0.30.0): in Multiplayer "Start new market" replaced the player's own SIM market behind his back. */
+  notSim?: 'multi' | 'replay' | null;
+  /** What goes with the market when a new one starts. */
+  trades?: number;
   /** Open the list of keys and mouse actions (0.29.0). */
   onKeys?: () => void;
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, following, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>('general');
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -136,7 +140,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
             </>)}
             {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} />}
             {tab === 'simulation' && (<>
-              <h3>Market hours</h3>
+              <h3>SIM market hours</h3>
               <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
               <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { breakSec: Number(breakSec) } }))}>
                 <label className="field">Pause between sessions (seconds)
@@ -146,6 +150,10 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
                 {saveRow('break', 'Save pause', breakOk, Number(breakSec) === settings.sim.breakSec, false)}
               </form>
               <p className="note">After 15:30 the market shows as closed for this long, then the next session opens at 09:15. Use 0 to open the next session straight away.</p>
+              {notSim ? <>
+                <h3>Your SIM market</h3>
+                <p className="note">{notSim === 'multi' ? 'You are in Multiplayer: this market belongs to the competition, and only the Master changes it. To start a new market of your own, switch to SIM first.' : 'A Bar Replay is open. Leave it to start a new market.'}</p>
+              </> : <>
               <h3>Current simulated market</h3>
               <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>
               <h3>Start a new simulated market</h3>
@@ -154,9 +162,10 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               {!sure
                 ? <button className="btn danger" disabled={!newSeed || following} onClick={() => setSure(true)}>Start new market</button>
                 : <div className="confirm" role="alert">
-                    <p>Start a new simulated market with seed {newSeed}? The current market and its 5-year chart are replaced. Settings are kept.</p>
-                    <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button><button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
+                    <p>Start a new simulated market with seed {newSeed}? Everything of the current market goes: its 5-year chart, drawings, open positions{trades ? `, and its ${trades === 1 ? '1 closed trade with its Journal review' : `${trades} closed trades with their Journal reviews`}` : ''}. The balance starts again at {inr(settings.paper.capital)}. Settings and templates stay.{trades ? ' To keep the trades, download a backup first.' : ''}</p>
+                    <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button>{!!trades && <button className="btn" onClick={onExport}>Download backup</button>}<button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
                   </div>}
+              </>}
             </>)}
             {tab === 'data' && (<>
               <h3>Where your data is saved</h3>

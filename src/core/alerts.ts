@@ -61,6 +61,8 @@ export interface AlertPatch {
   muted: boolean;
   /** Its paper position was closed: this check is the last look (the SL or TP that closed it still rings). */
   closed?: boolean;
+  /** The order that closed it (0.30.0): a target or stop filled inside one minute rings even when the minute's candle does not show it. */
+  closedBy?: 'tp' | 'sl';
   /** The fill minute of its paper position. A patch made for a fill can reach this device a little later (made after
    *  the drawings loaded, or sent from the device that runs the market); what happened since the fill still rings,
    *  as long as it happened after this device started watching. */
@@ -150,6 +152,9 @@ export class AlertEngine {
           else if (pr.decided === 'sl') ring('sl', g, geo.sl, 'SL hit', `NIFTY reached ${fmt(geo.sl)}`);
           else ring('tp', g, geo.tp, 'TP and SL in one minute', `Both ${fmt(geo.tp)} and ${fmt(geo.sl)} were touched in the same 1-minute bar; which came first is not known`, 'warn');
           s.decided = pr.decided;
+        } else if (!s.decided && p.closed && p.closedBy) {
+          stopG = now; s.decided = p.closedBy;
+          if (p.closedBy === 'tp') ring('tp', now, geo.tp, 'TP hit', 'the target order was filled'); else ring('sl', now, geo.sl, 'SL hit', 'the stop order was filled');
         }
         if (!s.decided && pr.started && !s.nearDone && pr.favPct * 100 >= prefs.nearTpPct) {
           s.nearDone = true; ring('near-tp', now, geo.en + (geo.tp - geo.en) * prefs.nearTpPct / 100, `${prefs.nearTpPct}% to TP`, `TP ${fmt(geo.tp)} is ${fmt(Math.abs(geo.tp - spot))} pts away`);

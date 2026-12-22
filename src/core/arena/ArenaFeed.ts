@@ -1,0 +1,131 @@
+// A competition on this screen (0.30.0): brings the shared market from the server into the terminal, sends this player's orders
+// and keeps what the screens show (ranking, news, account, role, and for the Master the players and requests).
+// The market is the server's: this screen only plays the steps that have already happened there.
+import { GatewayError, type Gateway } from '../storage/Gateway';
+import type { OrderResult } from '../data/DataSource';
+import { SimSource } from '../data/SimSource';
+import { TapeEngine } from '../mp/TapeEngine';
+import { accountToLocal, instToServer, type FeedStatus } from '../mp/MultiFeed';
+import { decodeSteps } from '../mp/tape';
+import { DAY_STEPS } from './engine';
+import { historyEnd } from './history';
+import type { Closed, Feed, Order, Reply, Row, Status, Tools } from './host';
+import type { Role } from './rules';
+import type { Controls } from './engine';
+
+export interface Hello { id: string; name: string; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; me: { role: Role; cap?: number; want?: Role | null } | null; asked: Role | null; out: string | null; /** the Master: requests waiting */ asks?: number }
+export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number }
+export interface Balance { cash: number; free: number; need: number; equity: number; /** futures lots a large role may still take at market (null: no limit) */ take: number | null; /** a control role that has not traded: why its controls are locked */ lock: string | null }
+export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
+export interface MasterView { code: string; codeOn: boolean; ask: boolean; days: number; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
+interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
+interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
+export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
+export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
+
+export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q);
+const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+/** One request that changes something. The connection may break on the way: it is sent again with the same mark, and the server
+ *  does it once. */
+export async function sendArena(gate: Gateway, m: Record<string, unknown>, more: Record<string, unknown> = {}): Promise<Answer> {
+  const q = { ...more, m: { ...m, rid: rid() } };
+  for (let go = 0; ; go++) { try { return await askArena(gate, q); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer')) throw e; await wait(go ? 4000 : 1200); } }
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export class ArenaFeed {
+  readonly kind = 'arena' as const;
+  status: FeedStatus = 'loading';
+  hello: Hello | null = null; view: View; rows: Row[] = []; flows: { k: string; name: string; v: number }[] = []; feed: Feed[] = [];
+  acct: AcctView | null = null; bal: Balance | null = null; master: MasterView | null = null;
+  onUpdate: () => void = () => undefined; onSignedOut: () => void = () => undefined;
+  /** The market on this screen can no longer be continued (it was away too long): load it again. */
+  onRebuild: () => void = () => undefined;
+  /** News for the player: something that happened to the account, or an announcement to everybody. */
+  onNews: (text: string, kind: 'mine' | 'bad' | 'all') => void = () => undefined;
+  /** The competition has just ended while this screen was open. */
+  onEnd: () => void = () => undefined;
+  private cur = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
+  private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private busy = false; private per = 0; private due = 0;
+
+  constructor(private gate: Gateway, readonly eng: TapeEngine, readonly src: SimSource, readonly mp: ArenaPublic, readonly device: string, /** this person's own id in the ranking */ readonly uid: string, first: Answer) {
+    this.view = first.view!;
+    src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: key => this.order({ a: 'exit', key: this.serverKey(key) }) };
+    this.take(first, true);
+  }
+  /** Loads the whole market of the competition this person is in. */
+  static async open(gate: Gateway, device: string, uid: string): Promise<ArenaFeed | null> {
+    const r = await askArena(gate, { cur: null }); if (!r.view?.mp) return null; const mp = r.view.mp, eng = new TapeEngine(mp.price0);
+    return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start), endPrice: mp.price0, long: true }), mp, device, uid, r);
+  }
+  get name() { return this.view.name; }
+  get dev() { return this.acct?.dev ?? null; }
+  /** Orders are possible now. */
+  get open() { return this.view.st === 'live' && this.view.until == null && this.view.G % DAY_STEPS !== 0 && this.status !== 'error'; }
+  private serverKey(key: string) { const [e, K, t] = key.split('|'); return t ? `${Number(e) - this.src.mk.LIVE0}|${K}|${t}` : key; }
+
+  // ---------------------------------------------------------------- requests
+  async send(m: Record<string, unknown>): Promise<Reply> {
+    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); return r.r ?? { ok: false, msg: 'No answer.' }; }
+    catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); } return { ok: false, msg: (e as Error).message }; }
+  }
+  private async order(m: Record<string, unknown>): Promise<OrderResult> { const r = await this.send(m); return { ok: r.ok, message: r.msg ?? null }; }
+
+  // ---------------------------------------------------------------- what the server says
+  private take(r: Answer, first = false) {
+    if (r.hello !== undefined) this.hello = r.hello; const v = r.view; if (!v) return;
+    if (v.again) { this.onRebuild(); return; }
+    const { feed, board, flows, acct, bal, master, days, today, ...pub } = v, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, ...pub } as View; this.skew = v.now - Date.now();
+    if (days) for (const d of days) { const s = decodeSteps(d.open, d.bars); this.eng.addBars(d.k, s.last.map((c, i) => [i ? s.last[i - 1] : d.open, s.hi[i], s.lo[i], c, s.v[i]])); }
+    if (today) { this.eng.addBars(today.k, today.bars); if (today.steps) this.eng.addSteps(today.k, today.from, today.open, today.steps); }
+    const n = this.eng.next; if (v.steps && v.k != null && v.k * DAY_STEPS + (v.from ?? 0) === n.day * DAY_STEPS + n.step) this.eng.addSteps(v.k, v.from ?? 0, v.open ?? 0, v.steps);
+    this.eng.ivx = v.ivx; this.eng.touch = v.touch[0] != null && v.touch[1] != null ? [v.touch[0], v.touch[1]] : null;
+    if (first) this.src.advance(this.eng.waiting);
+    const at = this.eng.next; this.cur.G = at.day * DAY_STEPS + at.step;
+    if (feed?.length) { this.cur.fn = feed[feed.length - 1].n; this.feed = [...this.feed, ...feed].slice(-200); if (!first) for (const f of feed.slice(-3)) if (f.k === 'ctl' || f.k === 'comp' || f.k === 'margin') this.onNews(f.text, 'all'); }
+    if (board) { this.cur.bn = v.bn!; this.rows = board; } if (flows) this.flows = flows; if (master) this.master = master;
+    if (bal) { this.bal = bal; this.src.remoteFree = bal.free; }
+    if (acct) {
+      for (const c of acct.state.closed) this.closed.set(c.id, c); this.cur.ver = acct.ver; this.cur.cid = Math.max(0, acct.state.cid - 1); this.acct = acct;
+      const state = { ...acct.state, closed: [...this.closed.values()].sort((a, b) => b.id - a.id) }; this.src.applyRemote(accountToLocal(state, this.src.mk.LIVE0), this.mp.lot, acct.cap);
+      if (acct.note && acct.note.n !== this.noteN) { if (this.noteN >= 0 || !first) this.onNews(acct.note.text, acct.note.bad ? 'bad' : 'mine'); this.noteN = acct.note.n; } else if (this.noteN < 0) this.noteN = 0;
+    }
+    if (over) this.onEnd();
+  }
+  private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; }
+  async poll() {
+    if (this.busy) return; this.busy = true;
+    try {
+      const r = await askArena(this.gate, { cur: this.cur }); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
+      const n = this.eng.waiting; if (n <= 1 || document.visibilityState === 'hidden') this.playAll(); else { this.per = Math.min(3000 / this.view.speed, 2300 / n); this.due = performance.now(); }       // several steps came at once: they are played one after the other until the next answer
+      this.onUpdate();
+    } catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); return; } this.status = 'error'; this.onUpdate(); }
+    finally { this.busy = false; }
+  }
+  private pace() { if (!this.per || !this.eng.waiting) return; const now = performance.now(); let n = 0; while (this.due <= now && n < this.eng.waiting) { this.due += this.per; n++; } if (n) { this.src.advance(n); if (!this.eng.waiting) this.per = 0; } }
+
+  start(visibleMs = 2500, hiddenMs = 15_000) {
+    if (!this.stopped) return; this.stopped = false; this.pacer = setInterval(() => this.pace(), 60);
+    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'live' ? visibleMs : st === 'ended' ? 30_000 : 4000); };
+    document.addEventListener('visibilitychange', this.wake); this.timer = setTimeout(loop, 600);
+  }
+  /** Back on this screen: look at once. */
+  private wake = () => { if (document.visibilityState === 'visible' && !this.stopped) void this.poll(); };
+  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
+
+  /** Milliseconds until the next market day opens (between two days). */
+  toOpen() { return this.view.until == null ? null : Math.max(0, this.view.until - (Date.now() + this.skew)); }
+  label(): { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } {
+    const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Waiting for the start' }; if (v.st === 'paused') return { state: 'closed', text: 'PAUSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
+    if (v.until != null) { const s = Math.ceil((this.toOpen() ?? 0) / 1000); return { state: 'closed', text: `CLOSED · next day in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; }
+    return { state: 'live', text: 'LIVE', extra: v.speed > 1 ? v.speed + 'x' : '' };
+  }
+  /** Why no order can be sent now. */
+  get closedText(): string {
+    if (this.status === 'error') return 'Reconnecting… Orders wait until the server answers.'; const v = this.view;
+    if (!this.hello?.me) return this.hello?.out === 'removed' ? 'The Master removed you from this competition. You can still watch it.' : 'You manage this competition but do not play in it. Give yourself a role in Master Control to trade.';
+    return v.st === 'lobby' ? 'The competition has not started yet. The Master starts it.' : v.st === 'paused' ? 'The Master paused the competition. Orders are possible again when it goes on.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? 'The market is closed. The next market day opens in a moment.' : 'The market opens in a moment.';
+  }
+}
+export type { Closed, Feed, Row, Tools };

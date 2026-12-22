@@ -14,7 +14,10 @@ export interface PatchData {
   /** 0.13.0: the paper position this patch belongs to (made automatically on a fill, or linked by "Trade this patch").
    *  0.28.0: in = NIFTY at the fill; sl = the NIFTY stop planned at that moment (the traded patch's SL, or the order's own
    *  NIFTY-level stop; absent when none was planned). Both stay as they were when the patch is moved later: they give the R. */
-  pos?: { key: string; g0: number; in?: number; sl?: number };
+  pos?: { key: string; g0: number; in?: number; sl?: number; /** the position's number in the account (0.30.0) */ n?: number;
+    /** 0.30.0: when the trade was closed (global minute), and its result: ₹ before charges, charges. The chart shows a closed trade
+     *  as a small box from its entry to its exit with this result. */
+    out?: number; res?: [number, number]; /** closed by its target or its stop (absent: by hand or otherwise) */ how?: 'tp' | 'sl' };
   /** "Trade this patch" was pressed: the next fill in this contract links to this patch instead of making a new one. */
   pending?: boolean;
   /** The linked position was closed. */
@@ -157,6 +160,15 @@ export function autoPatchPoints(side: 'long' | 'short', g0: number, entry: numbe
   return pts;
 }
 
+/** The NIFTY level at which the contract is worth this premium at minute g (option model): a target or stop set on the premium,
+ *  as a level on the chart (0.30.0). null when no level within 10% of `spot` gives it. */
+export function levelForPremium(m: Pick<PatchMarket, 'prem'>, c: PatchContract, prem: number, spot: number, g: number): number | null {
+  const up = c.type === 'CE' ? 1 : -1, at = (S: number) => m.prem(c, S, g); let lo = spot * 0.9, hi = spot * 1.1;
+  if ((prem - at(lo)) * up < 0 || (prem - at(hi)) * up > 0) return null;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if ((at(mid) - prem) * up >= 0) hi = mid; else lo = mid; }
+  return Math.round((lo + hi) / 2 * 20) / 20;
+}
+
 /** Handles: 0 entry at the end (also moves the end), 1 TP at the start, 2 TP at the end, 3 SL at the start, 4 SL at the end,
  *  5 entry at the start (also moves the start). Free in time (a patch may run over several sessions) and in size;
  *  only TP stays on the profit side and SL on the loss side of the entry, and the end stays after the start. */
@@ -235,7 +247,7 @@ export const minutesText = (m: number) => { m = Math.round(m); return m < 60 ? `
 export const pts = (v: number) => Math.round(v * 100) / 100 === Math.round(v) ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 // ----- trades and patches share one truth: the paper position (0.13.0) -----
-export interface OpenOption { key: string; type: string; K?: number; exp?: number; qty: number; g0: number | null; spotIn: number | null; niftyExits: number[] }
+export interface OpenOption { key: string; /** the position's number, when the account has one */ n?: number | null; type: string; K?: number; exp?: number; qty: number; g0: number | null; spotIn: number | null; niftyExits: number[] }
 export interface PatchItem { id: string; kind: string; patch?: PatchData; pts?: { g: number; p: number }[] }
 export type PatchAction =
   | { op: 'create'; side: 'long' | 'short'; pts: { g: number; p: number }[]; patch: PatchData }
@@ -247,16 +259,19 @@ export type PatchAction =
  *  Hidden patches are treated the same (hiding only hides the drawing). Idempotent: running it again changes nothing. */
 export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], rr: number, day = 375,
   /** optional: TP for the chosen ₹ RR (see tpForRupeeRR); without it the TP is SL distance × RR in points */
-  solveTP?: (side: 'long' | 'short', pts: { g: number; p: number }[], c: PatchContract) => number | null): PatchAction[] {
+  solveTP?: (side: 'long' | 'short', pts: { g: number; p: number }[], c: PatchContract) => number | null,
+  /** optional: when the trade of this position ended and what it made */
+  ended?: (pos: { key: string; g0: number; in?: number; n?: number }) => { out: number; res: [number, number]; how?: 'tp' | 'sl' } | null): PatchAction[] {
   const out: PatchAction[] = [], used = new Set<string>();
   const pids = patches.map(p => p.patch?.pid);
-  const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}) });
+  const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}), ...(o.n ? { n: o.n } : {}) });
   const same = (c: PatchContract | null, o: OpenOption, buy: boolean) => !!c && c.type === o.type && c.K === o.K && c.exp === o.exp && (c.side === 'buy') === buy;
   for (const o of positions) {
     if ((o.type !== 'CE' && o.type !== 'PE') || !o.qty || o.g0 == null || o.spotIn == null || o.K == null || o.exp == null) continue;
     const buy = o.qty > 0, c: PatchContract = { type: o.type, K: o.K, exp: o.exp, side: buy ? 'buy' : 'sell' };
-    const mine = patches.find(p => p.patch?.pos?.key === o.key && p.patch.pos.g0 === o.g0);
-    if (mine) { used.add(mine.id); if (!mine.patch!.inTrade || mine.patch!.closed) out.push({ op: 'update', id: mine.id, patch: { ...mine.patch!, inTrade: true, closed: false } }); continue; }
+    // the same contract closed and bought again inside one minute is a new trade with a new patch (0.30.0)
+    const mine = patches.find(p => p.patch?.pos?.key === o.key && (o.n && p.patch.pos.n ? p.patch.pos.n === o.n : p.patch.pos.g0 === o.g0 && (!p.patch.closed || p.patch.pos.in == null || Math.abs(p.patch.pos.in - o.spotIn!) < 0.005)));
+    if (mine) { used.add(mine.id); if (!mine.patch!.inTrade || mine.patch!.closed) { const { out: _o, res: _r, how: _h, ...pos } = mine.patch!.pos!; void _o; void _r; void _h; out.push({ op: 'update', id: mine.id, patch: { ...mine.patch!, inTrade: true, closed: false, pos } }); } continue; }
     const marked = patches.find(p => p.patch?.pending && !used.has(p.id) && same(p.patch.contract, o, buy));
     if (marked) {                                                         // the patch becomes the trade: its entry moves to the fill
       used.add(marked.id);
@@ -274,7 +289,7 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
   }
   for (const p of patches) {
     const pos = p.patch?.pos; if (!pos || used.has(p.id) || p.patch!.closed) continue;
-    if (!positions.some(o => o.key === pos.key && o.g0 === pos.g0 && o.qty)) out.push({ op: 'update', id: p.id, patch: { ...p.patch!, inTrade: false, closed: true } });
+    if (!positions.some(o => o.key === pos.key && (o.n && pos.n ? o.n === pos.n : o.g0 === pos.g0) && o.qty)) { const e = ended?.(pos) ?? null; out.push({ op: 'update', id: p.id, patch: { ...p.patch!, inTrade: false, closed: true, ...(e ? { pos: { ...pos, ...e } } : {}) } }); }
   }
   return out;
 }
@@ -292,15 +307,17 @@ export interface PatchProgress {
 }
 /** From 1-minute bars (g = start minute, h, l) between the patch start and now. TP/SL are decided by the first touch:
  *  what happens after that no longer counts for this patch. */
-export function patchProgress(geo: PatchGeo, bars: { g: number; h: number; l: number }[], linked: boolean, spot: number | null): PatchProgress {
+export function patchProgress(geo: PatchGeo, bars: { g: number; h: number; l: number; c?: number }[], linked: boolean, spot: number | null): PatchProgress {
   const up = geo.side === 'long', a = Math.abs(geo.tp - geo.en), b = Math.abs(geo.sl - geo.en);
   let started = linked, gEntry: number | null = linked ? geo.g0 : null, fav = 0, adv = 0;
   let decided: PatchProgress['decided'] = null, gHit: number | null = null;
   for (const x of bars) {
     if (x.g < geo.g0 || x.g >= geo.g1) continue;
     if (!started) { if (x.l <= geo.en && x.h >= geo.en) { started = true; gEntry = x.g; } else continue; }
-    fav = Math.max(fav, up ? x.h - geo.en : geo.en - x.l);
-    adv = Math.max(adv, up ? geo.en - x.l : x.h - geo.en);
+    // the minute of a trade's fill also holds prices from before the fill: only its last price is known to be after it (0.30.0)
+    const own = linked && x.g === geo.g0 && x.c != null, h = own ? x.c! : x.h, l = own ? x.c! : x.l;
+    fav = Math.max(fav, up ? h - geo.en : geo.en - l);
+    adv = Math.max(adv, up ? geo.en - l : h - geo.en);
     const t = fav >= a, s = adv >= b;
     if (t || s) { decided = t && s ? 'both' : t ? 'tp' : 'sl'; gHit = x.g; break; }
   }
