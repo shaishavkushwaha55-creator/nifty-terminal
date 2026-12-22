@@ -418,7 +418,7 @@ export class Chart {
       const tags = d.kind === 'hline' || d.kind === 'hray' || d.kind === 'cross' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] && !isFree(d.kind) && !isTimeOnly(d.kind) && d.pts.length < 9 ? d.pts.map(q => q.p) : [];
       for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.axisText(p), false, this.sel.includes(d.id) ? this.asideY(p) : undefined);
     }
-    for (const t of this.trades) for (const [p, col] of [[t.level, t.kind === 'order' ? '#2962ff' : C.you], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'tp' ? this.tradeDrag.level : t.tp?.level, TP_COL], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'sl' ? this.tradeDrag.level : t.sl?.level, SL_COL]] as [number | undefined, string][]) if (p != null && p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.axisText(p));
+    for (const t of this.trades) if (!t.small || this.tradeSel === t.key || this.tradeHover?.key === t.key) for (const [p, col] of [[t.level, t.kind === 'order' ? '#2962ff' : C.you], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'tp' ? this.tradeDrag.level : t.tp?.level, TP_COL], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'sl' ? this.tradeDrag.level : t.sl?.level, SL_COL]] as [number | undefined, string][]) if (p != null && p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.axisText(p));
     if (K.lastTag && lastP >= G.ymin && lastP <= G.ymax) {
       this.axisTag(lastP, lastCol, this.axisText(lastP));
       const cd = K.countdown ? this.countdown() : null;                                   // time left in the forming candle, like TradingView
@@ -601,7 +601,7 @@ export class Chart {
       ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(x0 + 3.5, this.yOfP(b.h)); ctx.lineTo(x0 + 3.5, this.yOfP(b.l)); ctx.stroke();
       ctx.fillRect(x0 + 1, Math.min(this.yOfP(b.o), this.yOfP(b.c)), 5, Math.max(1, Math.abs(this.yOfP(b.c) - this.yOfP(b.o))));
-      if (!b.fp) { if (view.bw > 40) { ctx.fillStyle = C.text; ctx.globalAlpha = 0.6; ctx.textAlign = 'center'; ctx.fillText('no flow data', xc + 3, this.yOfP(b.h) - 8); ctx.textAlign = 'left'; ctx.globalAlpha = 1; } continue; }
+      if (!b.fp) { if (view.bw > 40 && i < this.NB - 1) { ctx.fillStyle = C.text; ctx.globalAlpha = 0.6; ctx.textAlign = 'center'; ctx.fillText('no flow data', xc + 3, this.yOfP(b.h) - 8); ctx.textAlign = 'left'; ctx.globalAlpha = 1; } continue; }
       const rows: Record<number, [number, number]> = {}; let mx = 1, poc: number | null = null, pv = 0;
       for (const k in b.fp) { const p = +k, key = Math.floor(p / row) * row, r = rows[key] || (rows[key] = [0, 0]); r[0] += b.fp[k as any][0]; r[1] += b.fp[k as any][1]; }
       for (const k in rows) { const t = rows[k][0] + rows[k][1]; if (t > mx) mx = t; if (t > pv) { pv = t; poc = +k; } }

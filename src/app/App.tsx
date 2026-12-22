@@ -813,7 +813,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
               onChange={setChartH} onCommit={v => setLayout({ chartHeight: v })} onReset={() => { setChartH(DEFAULT_LAYOUT.chartHeight); setLayout({ chartHeight: DEFAULT_LAYOUT.chartHeight }); }} />
           : dockOpen && <Splitter orientation="vertical" value={dockWidth} min={260} max={maxDock} dir={dockLeft ? 1 : -1} label="Side panel width"
               onChange={setDockW} onCommit={v => setLayout({ dockWidth: v })} onReset={() => { setDockW(DEFAULT_LAYOUT.dockWidth); setLayout({ dockWidth: DEFAULT_LAYOUT.dockWidth }); }} />}
-        {dockOpen && <Dock key={rp.src ? rp.id : 'live'} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
+        {dockOpen && <Dock key={rp.src ? rp.id : 'live'} wide={narrow || maxDock < 620 ? null : { on: dockWidth >= 600, toggle: () => { const w = dockWidth >= 600 ? DEFAULT_LAYOUT.dockWidth : Math.min(700, maxDock); setDockW(w); setLayout({ dockWidth: w }); } }} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length } : null}
           following={following} marks={marks}

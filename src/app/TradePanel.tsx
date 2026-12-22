@@ -11,9 +11,8 @@ import { f2, inr, sgn } from './format';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
-import { openPnl } from '../core/calc/pnl';
-import { ExitBoxes } from './ExitBoxes';
-import { ExitAll, ExitControl, Filling, OrderHistory, WorkingOrder } from './Exits';
+import { OrderHistory, WorkingOrder } from './Exits';
+import { PositionsCard } from './Positions';
 import type { Trades } from './tradeLines';
 import type { DrawingSet } from '../chart/drawings';
 
@@ -169,10 +168,6 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   const orders = src.openOrders();
   const closed = src.closedTrades();
   const net = (c: { gross: number; charges: number | null }) => c.gross - (chargesInPnl && c.charges != null ? c.charges : 0);
-  const pnlOf = (p: (typeof positions)[number]) => openPnl(p, chargesInPnl);   // 0.26.0: the same ₹ as the chart line and the monitor
-  const sayPos = (text: string, bad: boolean) => setMsg(m => (text ? { ok: !bad, text, at: 'pos' } : m?.at === 'pos' ? null : m));
-  const rowPnl = (p: (typeof positions)[number]) => (p.type === 'FUT' ? p.pnl : pnlOf(p));      // futures: (price − entry) × quantity, as it can be worked out by hand (0.35.0)
-  const openTotal = positions.reduce((a, p) => a + pnlOf(p), 0);
   const closedPnl = closed.reduce((a, c) => a + net(c), 0);
   const wins = closed.filter(c => net(c) > 0).length;
   const anyFut = closed.some(c => c.charges == null);
@@ -252,20 +247,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
         {msg && !msg.at && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
-      <section className="card" aria-label="Open positions">
-        <div className="head"><h2>Positions</h2>{positions.length > 0 && <span className="pos-total"><small className="muted">{chargesInPnl ? 'after charges' : 'before charges'}</small> <span className={'mono ' + pnlClass(openTotal)}>{inr(openTotal)}</span></span>}</div>
-        {!positions.length ? <p className="note">No open positions.</p> : positions.map(p => (
-          <div className="t-row" key={p.key}>
-            <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
-            <div className="t-right" title={p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${chargesInPnl ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + pnlClass(rowPnl(p))}>{inr(rowPnl(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
-            <ExitControl key={'e' + p.key + (p.n ?? '')} t={trades} x={p} disabled={sending} onSay={sayPos} onChanged={() => onTraded?.()} />
-            <Filling t={trades} x={p} onSay={sayPos} onChanged={() => onTraded?.()} />
-            <ExitBoxes key={p.key + (p.n ?? '')} t={trades} x={p} onSay={sayPos} onChanged={() => onTraded?.()} />
-          </div>
-        ))}
-        <ExitAll t={trades} positions={positions.length} waiting={orders.filter(o => !o.exit).length} onSay={sayPos} onChanged={() => onTraded?.()} />
-        {msg?.at === 'pos' && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
-      </section>
+      <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
 
       <section className="card" aria-label="Open orders">
         <div className="head"><h2>Open orders</h2><span className="muted">{orders.length || ''}</span></div>

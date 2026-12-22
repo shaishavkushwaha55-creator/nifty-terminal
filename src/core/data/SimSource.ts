@@ -1,4 +1,5 @@
 // SimSource: the v2 market (now TypeScript) exposed as a DataSource.
+import type { Adv } from '../arena/advanced';
 import { HEAT_REACH, type Heat } from '../arena/flow';
 import { makeMarket, NIGHT_MIN, type Market } from '../sim/market';
 import type { ChartFeed, TF } from '../../chart/Chart';
@@ -270,7 +271,10 @@ export class SimSource implements DataSource {
 
   // ----- Multiplayer (0.21.1): the gatekeeper keeps the account and fills the orders -----
   /** Set by MultiFeed: sends orders, cancels and exits to the gatekeeper and puts its answer into this account. */
-  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string, lots?: number): Promise<OrderResult>; /** 0.36.0: a part of a position, everything at once, and orders that fill until they are done */ exitAll?(cancel: boolean): Promise<OrderResult>; /** 0.35.0; absent on a server that cannot do it yet */ exits?(key: string, e: ExitChange): Promise<OrderResult>; move?(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> } | null = null;
+  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string, lots?: number): Promise<OrderResult>; /** 0.36.0: a part of a position, everything at once, and orders that fill until they are done */ exitAll?(cancel: boolean): Promise<OrderResult>; /** 0.35.0; absent on a server that cannot do it yet */ exits?(key: string, e: ExitChange): Promise<OrderResult>; move?(id: number, e: ExitChange & { price?: number }): Promise<OrderResult>;
+    /** 0.37.0, only for a player with a role: the advanced orders, and a request about one of them */ adv?: { list(): Adv[]; send(m: Record<string, unknown>): Promise<OrderResult> } } | null = null;
+  /** The advanced orders at work (0.37.0). */
+  advanced(): Adv[] { return (this.remote?.adv?.list() ?? []).filter(x => x.st === 'on' || x.st === 'paused'); }
   /** The account as the gatekeeper has it (day numbers already in this market's numbering). */
   applyRemote(state: unknown, lot: number, cash0: number) {
     this.mk.A.lot = lot; this.mk.A.cash0 = cash0;
@@ -369,6 +373,8 @@ export class SimSource implements DataSource {
       /** for the chart (0.35.0): what it is an order for, and the target and stop it brings along */
       /** An order that is filling now (0.36.0): sent for `all` lots, `done` are filled at `avg`; qty is what is missing. key: its contract. */
       working: o.type === 'MKT' || !!o.hot, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number, avg: (o.done ? o.val / o.done : null) as number | null, key: this.mk.ikey(o.inst) as string,
+      /** 0.37.0: the ladder it belongs to, paused, the worst price a market order pays */
+      adv: (o.adv ?? null) as number | null, off: !!o.off, worst: (o.worst ?? null) as number | null,
       inst: o.inst.type as string, tgt: (o.tgt ?? o.ulTP ?? null) as number | null, stop: (o.sl ?? o.ulSL ?? null) as number | null }));
   }
   /** The orders that got something, newest first, each with its single fills [time, quantity, price] (0.36.0). */
@@ -376,7 +382,7 @@ export class SimSource implements DataSource {
   positionsDetailed() {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
-      const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k));
+      const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && !o.adv && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
       const at = (A.orders as any[]).filter(o => (o.type === 'MKT' || o.hot) && this.mk.ikey(o.inst) === k), part = (o: any) => (o ? { id: o.id as number, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number } : null);
       return { /** what is still being bought or sold for it, and what is being closed (0.36.0) */ coming: part(at.find(o => !o.exit && o.side === Math.sign(p.q))), leaving: part(at.find(o => o.exit)), key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
@@ -385,7 +391,7 @@ export class SimSource implements DataSource {
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
         spotIn: (fut ? p.avg : p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits,
         /** the target and the stop now (0.35.0), and whether the trade gains when the chart rises */
-        tp: own.tp, sl: own.sl, up: gainsUp(p.inst.type, p.q),
+        tp: own.tp, sl: own.sl, up: gainsUp(p.inst.type, p.q), /** the stop follows the price this many points behind (0.37.0) */ trail: ((A.orders as any[]).find(o => o.exit && o.trail && this.mk.ikey(o.inst) === k)?.trail.d ?? null) as number | null,
         /** targets and stops on the premium (0.30.0: the patch of the trade shows them as NIFTY levels) */
         premExits: (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && (o.type === 'LMT' || o.type === 'SL')).map(o => (o.type === 'LMT' ? o.px : o.trig) as number) };
     });

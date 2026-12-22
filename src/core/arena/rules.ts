@@ -3,7 +3,8 @@
 import type { Bot } from './engine';
 
 export type Role = 'retail' | 'big' | 'hedge' | 'maker' | 'vol' | 'event' | 'lab';
-export type Tool = 'program' | 'iceberg' | 'quotes' | 'vol' | 'event' | 'lab';
+/** adv: the panel of advanced orders, for everybody who has a role (0.37.0; before: 'program' and 'iceberg' for two of them). */
+export type Tool = 'adv' | 'quotes' | 'vol' | 'event' | 'lab';
 /** Players are ranked inside their group: a ₹5 lakh account is not compared with a ₹25 crore one. */
 export type Group = 'retail' | 'inst' | 'control';
 export interface RoleRule {
@@ -21,12 +22,12 @@ export interface RoleRule {
 const L = 1e5, CR = 1e7;
 export const ROLES: Record<Role, RoleRule> = {
   retail: { name: 'Retail trader', capital: 5 * L, group: 'retail', tools: [], maxLots: null, burst: null, pace: 0, charges: true, what: 'Buy and sell options, or futures as far as the margin allows.' },
-  big: { name: 'Big Player', capital: 10 * CR, group: 'inst', tools: ['program'], maxLots: 500, burst: 150, pace: 5, charges: true, what: 'Builds large positions. A program splits one large order into small ones over time.' },
-  hedge: { name: 'Hedge Fund', capital: 25 * CR, group: 'inst', tools: ['program', 'iceberg'], maxLots: 800, burst: 150, pace: 5, charges: true, what: 'Programs and icebergs (only a part of the order shows), long, short and hedged.' },
-  maker: { name: 'Market Maker', capital: 10 * CR, group: 'inst', tools: ['quotes'], maxLots: 300, burst: 100, pace: 4, charges: false, what: 'Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges.' },
-  vol: { name: 'Volatility Manager', capital: 2 * CR, group: 'control', tools: ['vol'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Sets how much the background moves: calm, normal or active.' },
-  event: { name: 'Event Manager', capital: 2 * CR, group: 'control', tools: ['event'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Decides when news and sudden moves come. The market decides their direction.' },
-  lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['lab'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
+  big: { name: 'Big Player', capital: 10 * CR, group: 'inst', tools: ['adv'], maxLots: 500, burst: 150, pace: 5, charges: true, what: 'Builds large positions: icebergs, ladders, and orders spread over time.' },
+  hedge: { name: 'Hedge Fund', capital: 25 * CR, group: 'inst', tools: ['adv'], maxLots: 800, burst: 150, pace: 5, charges: true, what: 'The largest orders, of which only a part shows; long, short and hedged.' },
+  maker: { name: 'Market Maker', capital: 10 * CR, group: 'inst', tools: ['adv', 'quotes'], maxLots: 300, burst: 100, pace: 4, charges: false, what: 'Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges.' },
+  vol: { name: 'Volatility Manager', capital: 2 * CR, group: 'control', tools: ['adv', 'vol'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Sets how much the background moves: calm, normal or active.' },
+  event: { name: 'Event Manager', capital: 2 * CR, group: 'control', tools: ['adv', 'event'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Decides when news and sudden moves come. The market decides their direction.' },
+  lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['adv', 'lab'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
 };
 export const ROLE_LIST = Object.keys(ROLES) as Role[];
 export const GROUPS: Record<Group, string> = { retail: 'Retail', inst: 'Institutions', control: 'Market controls' };

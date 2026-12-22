@@ -14,6 +14,8 @@ export interface TradeMark {
   tp: ExitMark | null; sl: ExitMark | null;
   /** Its target and stop (and an order's price) can be changed here. */
   can: boolean; /** The server has not answered yet. */ busy?: boolean;
+  /** An order without a target or stop of its own (0.37.0): an iceberg, or one order of a ladder (small: only its lots stand at the line until the pointer is there). */
+  plain?: boolean; small?: boolean;
   /** The market's price step. */
   step: number;
   /** What a target or stop at this level would be: its text, and why it cannot stand there (null: it can). */
@@ -56,13 +58,18 @@ export function drawTrades(ctx: CanvasRenderingContext2D, marks: TradeMark[], G:
     line(y, x0, col, [5, 4], on ? 2 : 1.2); if (!drag) lines.push({ y, x0: 0, key: m.key, act: m.can ? kind : 'none' });
     label(y, col, bad ? [{ t: bad, c: C.text, f: '600 11px Manrope, Inter, sans-serif' }] : [{ t: tight ? x.short : x.text, c: x.up ? TP : SL }, ...(m.can && !drag ? [{ t: '×', btn: (kind + 'x') as TradeAct }] : [])], m.key, m.can ? kind : 'none', on);
   };
+  const tags: number[] = [];
   ctx.save();
   // first the entry labels: they stand at the edge, targets and stops make room
   for (const m of marks) {
     const d = o.drag?.key === m.key ? o.drag : null, level = d?.what === 'price' ? d.level : m.level, seen = inView(level), y = seen ? Math.round(o.yOf(level)) + 0.5 : level > G.ymax ? G.top + H / 2 + 1 : G.bot - H / 2 - 1, x0 = m.g0 == null ? 0 : Math.max(0, o.xOfG(m.g0)), on = o.sel === m.key || (o.hover?.key === m.key && (o.hover.act === 'entry' || o.hover.act === 'price'));
     const order = m.kind === 'order', col = order ? '#2962ff' : C.you;
+    if (m.small && !on && !d) {                                        // one of many: a thin line and its lots, no buttons
+      if (!seen) continue; line(y, x0, col, [2, 5], 0.8); lines.push({ y, x0: 0, key: m.key, act: m.can ? 'price' : 'none' }); if (tags.some(t => Math.abs(t - y) < 11)) continue; tags.push(y);
+      later.unshift(() => { ctx.font = BTN; const w = ctx.measureText(m.short).width + 8; ctx.globalAlpha = 0.9; ctx.fillStyle = C.bg; ctx.fillRect(G.pw - w - o.right, y - 6, w, 12); ctx.fillStyle = col; ctx.textBaseline = 'middle'; ctx.fillText(m.short, G.pw - w - o.right + 4, y + 0.5); ctx.globalAlpha = 1; }); continue;
+    }
     if (seen) { line(y, x0, col, order ? [2, 3] : [], on ? 2 : 1); lines.push({ y, x0: 0, key: m.key, act: !m.can ? 'none' : order ? 'price' : 'entry' }); if (!order && m.g0 != null && x0 > 0 && x0 < G.pw) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x0, y, 2.5, 0, Math.PI * 2); ctx.fill(); } }
-    label(y, col, [{ t: (seen ? '' : level > G.ymax ? '▲ ' : '▼ ') + (tight ? m.short : m.title) }, ...(m.pnl ? [{ t: (tight ? m.pnlShort : m.pnl) + (m.busy ? ' …' : ''), c: m.up == null ? C.text : m.up ? TP : SL }] : m.busy ? [{ t: '…' }] : []), ...(m.can && !m.tp ? [{ t: 'TP', btn: 'tp' as TradeAct, c: TP }] : []), ...(m.can && !m.sl ? [{ t: 'SL', btn: 'sl' as TradeAct, c: SL }] : []), { t: '×', btn: 'close' as TradeAct }], m.key, !m.can ? 'none' : order ? 'price' : 'entry', on);
+    label(y, col, [{ t: (seen ? '' : level > G.ymax ? '▲ ' : '▼ ') + (tight ? m.short : m.title) }, ...(m.pnl ? [{ t: (tight ? m.pnlShort : m.pnl) + (m.busy ? ' …' : ''), c: m.up == null ? C.text : m.up ? TP : SL }] : m.busy ? [{ t: '…' }] : []), ...(m.can && !m.plain && !m.tp ? [{ t: 'TP', btn: 'tp' as TradeAct, c: TP }] : []), ...(m.can && !m.plain && !m.sl ? [{ t: 'SL', btn: 'sl' as TradeAct, c: SL }] : []), { t: '×', btn: 'close' as TradeAct }], m.key, !m.can ? 'none' : order ? 'price' : 'entry', on);
   }
   for (const m of marks) {
     const d = o.drag?.key === m.key ? o.drag : null, by = d?.what === 'price' && d.all ? d.level - m.level : 0;

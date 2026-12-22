@@ -39,7 +39,7 @@ export function tradeMarks(t: Trades): TradeMark[] {
   const { src } = t, step = src.priceStep, out: TradeMark[] = [], can = t.can && src.canSetExits;
   for (const x of src.positionsDetailed()) {
     if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, of = more ? ` of ${n + more}` : '', out2 = x.leaving ? ` · exiting ${x.leaving.done} of ${x.leaving.all}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
-    const show = (kind: ExitKind) => { const mine = x[kind], level = q && q[kind] !== undefined ? q[kind]! : levelOf(t, x, mine); return level == null ? null : exitMark(t, x, kind, level, mine?.prem && q?.[kind] === undefined ? `₹${mine.v.toFixed(2)}` : undefined); };
+    const show = (kind: ExitKind) => { const mine = x[kind], level = q && q[kind] !== undefined ? q[kind]! : levelOf(t, x, mine); return level == null ? null : exitMark(t, x, kind, level, mine?.prem && q?.[kind] === undefined ? `₹${mine.v.toFixed(2)}` : kind === 'sl' && x.trail != null ? `${f(level)} (follows ${x.trail})` : undefined); };
     out.push({
       key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
       title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${n}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${n}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${n}${of}` : `${name} ×${n}${of}`,
@@ -48,16 +48,24 @@ export function tradeMarks(t: Trades): TradeMark[] {
     });
   }
   for (const o of src.openOrders()) {
-    if (o.exit || o.working || o.inst !== 'FUT') continue;  /* an order that is filling shows on the position it makes */ const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(kind, level, (level - price) * dir, (level - price) * dir * o.qty);
+    if ((o.exit && !o.adv) || o.working || o.inst !== 'FUT') continue;  /* an order that is filling shows on the position it makes */ const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(kind, level, (level - price) * dir, (level - price) * dir * o.qty);
     const show = (kind: ExitKind) => { const v = q && q[kind] !== undefined ? q[kind]! : kind === 'tp' ? o.tgt : o.stop; return v == null ? null : at(kind, v); };
-    out.push({ key, kind: 'order', dir, level: price, g0: null, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: null, pnl: '', pnlShort: '', title: `${o.side > 0 ? 'BUY' : 'SELL'} ${o.type === 'SL' ? 'STOP' : 'LIMIT'} ${lotsWord(o.qty / src.lotSize)} @ ${f(price)}`, short: `${o.side > 0 ? 'BUY' : 'SELL'} ${o.qty / src.lotSize} @ ${f(price)}`, at: (kind, level) => ({ ...at(kind, level), bad: wrongSide(kind, level, price, dir > 0, f) }) });
+    out.push({ key, kind: 'order', dir, level: price, g0: null, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: null, pnl: '', pnlShort: '', ...(o.adv ? { plain: true, small: true } : {}), title: `${o.adv ? 'LADDER ' : ''}${o.side > 0 ? 'BUY' : 'SELL'} ${o.type === 'SL' ? 'STOP' : o.adv ? '' : 'LIMIT '}${o.type === 'SL' ? ' ' : ''}${lotsWord(o.qty / src.lotSize)} @ ${f(price)}${o.off ? ' · paused' : ''}`, short: o.adv ? String(o.qty / src.lotSize) : `${o.side > 0 ? 'BUY' : 'SELL'} ${o.qty / src.lotSize} @ ${f(price)}`, at: (kind, level) => ({ ...at(kind, level), bad: wrongSide(kind, level, price, dir > 0, f) }) });
+  }
+  for (const x of src.advanced()) if (x.k === 'ice') {                        // an iceberg is one line, whatever shows of it (0.37.0)
+    const key = 'a' + x.id, q = asked.get(key), level = q?.price ?? x.px!, dir = x.side, left = x.lots - x.done, none = () => ({ level, text: '', short: '', up: true, bad: 'An iceberg has no target or stop. Set them on the position.' });
+    out.push({ key, kind: 'order', dir, level, g0: null, step, can, plain: true, ...(q ? { busy: true } : {}), tp: null, sl: null, up: null, pnl: '', pnlShort: '', title: `ICEBERG ${x.side > 0 ? 'BUY' : 'SELL'} ${left} of ${x.lots} lots @ ${f(level)}${x.st === 'paused' ? ' · paused' : ''}`, short: `ICE ${left}`, at: none });
   }
   return out;
 }
 
 /** Does what the player did with a line, a button or a box. say: a refusal or a confirmation for the player; redraw: the picture has changed. */
 export async function tradeAct(t: Trades, a: TradeAction, say: (text: string, bad: boolean) => void, redraw: () => void): Promise<void> {
-  const { src } = t, order = /^o\d+$/.test(a.key); if (!t.can) { say('Another device runs this market. Trade there, or take the market over here.', true); return; }
+  const { src } = t, order = /^o\d+$/.test(a.key), adv = /^a\d+$/.test(a.key) ? Number(a.key.slice(1)) : 0; if (!t.can) { say('Another device runs this market. Trade there, or take the market over here.', true); return; }
+  if (adv) {
+    if (a.op !== 'close' && a.op !== 'price') return; const n = ++count; if (a.op === 'price') { asked.set(a.key, { n, price: a.level! }); redraw(); }
+    const r = await src.remote!.adv!.send(a.op === 'close' ? { a: 'adv', op: 'cancel', id: adv } : { a: 'adv', op: 'edit', id: adv, px: Math.round(a.level!) }); if (asked.get(a.key)?.n === n) asked.delete(a.key); if (!r.ok || a.op === 'close') say(r.message || 'That did not work.', !r.ok); redraw(); return;
+  }
   if (a.op === 'close') {
     if (order) { const o = src.openOrders().find(x => 'o' + x.id === a.key); if (!o) return; if (src.multi) { const r = await src.cancelRemote(o.id); if (!r.ok) say(r.message || 'Not cancelled.', true); } else src.cancelOrder(o.id); redraw(); return; }
     if (src.multi) { const r = await src.exitRemote(a.key); say(r.message || (r.ok ? 'Closed at market.' : 'Not closed.'), !r.ok); } else { const bad = src.exitPosition(a.key); say(bad ?? 'Closed at market.', !!bad); } redraw(); return;

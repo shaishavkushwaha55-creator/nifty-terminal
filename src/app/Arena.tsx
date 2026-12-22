@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
 import type { PastItem } from '../core/arena/keeper';
-import type { Closed, Reply, Row } from '../core/arena/host';
+import type { Closed, Reply, Row, Tools } from '../core/arena/host';
 import { EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
 import type { Gateway } from '../core/storage/Gateway';
 import { dayYear, f2, inr, inrWords, sgn } from './format';
@@ -163,7 +163,11 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
 
 // ================================================================ side panel: Desk (tools of the roles)
 /** The prices at which this player's own futures orders wait: marked in the order book (0.30.1). */
-export const myPrices = (feed: ArenaFeed): number[] => { const a = feed.acct, ice = a?.tool?.ice; if (!a) return []; const o = (a.state.orders as { inst: { type: string }; type: string; px?: number }[]).filter(x => x.inst.type === 'FUT' && x.type === 'LMT' && x.px).map(x => Math.round(x.px!)); return ice?.on ? [...o, Math.round(ice.px)] : o; };
+export const myPrices = (feed: ArenaFeed): number[] => { const a = feed.acct, ice = (a?.tool as OldTools | undefined)?.ice; if (!a) return []; const o = [...(a.state.orders as { inst: { type: string }; type: string; px?: number }[]).filter(x => x.inst.type === 'FUT' && x.type === 'LMT' && x.px).map(x => Math.round(x.px!)), ...(a.adv ?? []).filter(x => x.k === 'ice' && x.st === 'on').map(x => x.px!)]; return ice?.on ? [...o, Math.round(ice.px)] : o; };
+/** The tools of servers before 0.37.0 (version 5 and older): one program, one iceberg. Newer ones have the panel in Advanced.tsx. */
+interface OldOrder { on: boolean; side: 1 | -1; lots: number; done: number; val: number; why: string; px: number; show: number; to: number }
+type OldTools = Tools & { prog?: OldOrder; ice?: OldOrder };
+const OLD: Record<string, Role[]> = { program: ['big', 'hedge'], iceberg: ['hedge'] };
 export function Depth({ dep, mine = [] }: { dep: { b: number[][]; a: number[][] }; mine?: number[] }) {
   const max = Math.max(1, ...dep.b.map(x => x[1]), ...dep.a.map(x => x[1]));
   return (
@@ -175,26 +179,27 @@ const Num = ({ label, value, set, min, max, hint }: { label: string; value: stri
 const Side = ({ value, set }: { value: 1 | -1; set: (v: 1 | -1) => void }) => <div className="seg buy-sell" role="group" aria-label="Side"><button type="button" className={value > 0 ? 'on buy' : ''} aria-pressed={value > 0} onClick={() => set(1)}>Buy</button><button type="button" className={value < 0 ? 'on sell' : ''} aria-pressed={value < 0} onClick={() => set(-1)}>Sell</button></div>;
 const Progress = ({ done, all, children }: { done: number; all: number; children: ReactNode }) => <div className="prog"><div className="prog-bar" role="progressbar" aria-valuemin={0} aria-valuemax={all} aria-valuenow={done}><i style={{ width: `${Math.min(100, done / all * 100)}%` }} /></div><p className="note tight">{children}</p></div>;
 
-export function DeskTab({ feed }: { feed: ArenaFeed }) {
+/** only: just what belongs to this role (quotes, volatility, events, Market Lab), below the panel of advanced orders. */
+export function DeskTab({ feed, only }: { feed: ArenaFeed; only?: 'role' }) {
   const role = feed.hello?.me?.role, a = feed.acct, [busy, setBusy] = useState(''), [msg, setMsg] = useState<(Reply & { k: string }) | null>(null), said = useRef<HTMLParagraphElement>(null);
   const [side, setSide] = useState<1 | -1>(1), [lots, setLots] = useState('100'), [mins, setMins] = useState('30'), [show, setShow] = useState('10'), [px, setPx] = useState('');
-  const t = a?.tool ?? {}, mm = t.mm, [gap, setGap] = useState(String(mm?.gap ?? 4)), [size, setSize] = useState(String(mm?.size ?? 10)), [levels, setLevels] = useState(String(mm?.levels ?? 2)), [max, setMax] = useState(String(mm?.max ?? 100)), [lean, setLean] = useState(mm?.lean ?? true);
+  const t = (a?.tool ?? {}) as OldTools, mm = t.mm, [gap, setGap] = useState(String(mm?.gap ?? 4)), [size, setSize] = useState(String(mm?.size ?? 10)), [levels, setLevels] = useState(String(mm?.levels ?? 2)), [max, setMax] = useState(String(mm?.max ?? 100)), [lean, setLean] = useState(mm?.lean ?? true);
   useEffect(() => { if (!msg) return; said.current?.scrollIntoView({ block: 'nearest' }); if (!msg.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
   /** The answer stands right below the button that was pressed (before, at the top of the panel: out of sight on a phone). */
   const say = (k: string) => msg?.k === k && <p ref={said} className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>;
-  if (!role || !ROLES[role].tools.length) return <section className="card"><p className="note">Your role has no tools of its own.</p></section>;
+  if (!role || !ROLES[role].tools.length) return only ? null : <section className="card"><p className="note">Your role has no tools of its own.</p></section>;
   const R = ROLES[role], v = feed.view, last = feed.src.tick().spot, fut = (a?.state.pos.FUT as { q: number; avg: number } | undefined), held = fut ? fut.q / feed.mp.lot : 0;
   const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg({ ...r, k: key }); setBusy(''); };
   const off = !feed.open, wait = (k: string, text: string) => (busy === k ? 'Sending…' : text), least = R.pace ? Math.ceil(Number(lots || 0) / (R.pace * 60)) : 0;
-  const p = t.prog, ice = t.ice, has = (x: string) => (R.tools as string[]).includes(x), endAt = (s: number) => stepTime(s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
+  const p = t.prog, ice = t.ice, has = (x: string) => (OLD[x] ? !only && OLD[x].includes(role) : (R.tools as string[]).includes(x)), endAt = (s: number) => stepTime(s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
   return (<>
-    <section className="card" aria-label="My desk">
+    {!only && <section className="card" aria-label="My desk">
       <div className="head"><h2>{R.name}</h2><span className="pill sim multi">MULTI</span></div>
       <p className="note tight">{R.what}</p>
       <dl className="kv"><dt>Futures held</dt><dd className="mono">{held ? `${held > 0 ? 'long' : 'short'} ${Math.abs(held)} lots at ${f2(fut!.avg)}` : 'none'}</dd>{R.maxLots && <><dt>Limit</dt><dd className="mono">{R.maxLots} lots, options {R.maxLots * 2}</dd></>}{feed.bal?.take != null && <><dt title="A larger order is not refused: it only fills more slowly">Fast lots now</dt><dd className="mono">{feed.bal.take} of {R.burst}, +{R.pace} a second</dd></>}</dl>
       <Depth dep={v.dep} mine={myPrices(feed)} />
       {off && <p className="note warn-note">{feed.closedText}</p>}{feed.bal?.lock && <p className="note warn-note">{feed.bal.lock}</p>}
-    </section>
+    </section>}
 
     {has('program') && <section className="card" aria-label="Program"><div className="head"><h2>Program</h2>{p?.on && <span className="pill open">Running</span>}</div>
       {p?.on ? <><Progress done={p.done} all={p.lots}><b>{p.side > 0 ? 'Buying' : 'Selling'} {p.done} of {p.lots} lots</b>{p.done ? ` · average ${f2(p.val / p.done)}` : ''} · until {endAt(p.to)}</Progress><button className="btn danger" disabled={!!busy} onClick={() => void go({ t: 'program', stop: true }, 'prog')}>{wait('prog', 'Stop the program')}</button></>

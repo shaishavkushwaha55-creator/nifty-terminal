@@ -1,7 +1,9 @@
 import type { MarkBook } from './TradeMarks';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { ROLES } from '../core/arena/rules';
+import { AdvancedTab } from './Advanced';
 import { CupTab, DeskTab } from './Arena';
+import { pro } from './Positions';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
 import { f2, speedLabel } from './format';
@@ -43,6 +45,8 @@ interface Props {
   multi?: { name: string; players: number; closedText: string } | null;
   /** A competition with a live market (0.30.0): Ranking (with news) and Desk (the tools of a role) instead of Lab and Status. */
   arena?: ArenaFeed | null; onAskRole?: () => void;
+  /** The panel of a role in two columns: makes the side panel wide, or as it was (0.37.0); absent where there is no room. */
+  wide?: { on: boolean; toggle: () => void } | null;
   /** Daily guardrails (0.22.0). */
   dayLimits?: DayLimits;
   /** This device only follows the market (0.27.1): the Market Lab is read only. */
@@ -55,7 +59,7 @@ interface Props {
   openTab?: { tab: 'objects' | 'trade'; n: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null }: Props) {
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
@@ -118,7 +122,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
       {tab === 'trade' && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} />}
       {tab === 'cup' && arena && <CupTab feed={arena} onAsk={() => onAskRole?.()} />}
-      {tab === 'desk' && arena && desk && <DeskTab key={arena.hello!.me!.role} feed={arena} />}
+      {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
       {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
         {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}
       {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}

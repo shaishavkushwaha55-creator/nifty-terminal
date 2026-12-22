@@ -66,9 +66,9 @@ const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 export const fmt = (p: number) => Math.round(p).toLocaleString('en-IN');
 /** Activity through the day: busiest at the open, calm at noon, busier again before the close. */
 export const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(DAY - m) / 40);
-const TOD_AVG = 0.877;
+export const TOD_AVG = 0.877;
 /** Lots a step the market should trade in an average minute (90 lots a minute, the private simulator's median). */
-const LOTS_A_STEP = 4.5;
+export const LOTS_A_STEP = 4.5;
 /** The market makers' ladder: lots at the best price and at the 15 behind it. Most stand a few points away, far out it thins. */
 const LADDER = [10, 13, 16, 19, 21, 22, 22, 21, 19, 17, 15, 13, 11, 9, 7, 6], DEEP = LADDER.length;
 /** Sizes that differ from price to price and from minute to minute (0.8 to 1.2), the same for whoever looks: nothing is drawn by chance for it. */

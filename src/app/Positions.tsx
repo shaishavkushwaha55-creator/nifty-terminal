@@ -1,0 +1,49 @@
+// The Positions card (Trade tab, and the panel of players with a role): what is held, its result, target and stop, and every way out of it.
+// For players with a role also: turn a futures position round, and a stop that follows the price (0.37.0).
+import { useState } from 'react';
+import type { ArenaFeed } from '../core/arena/ArenaFeed';
+import { openPnl } from '../core/calc/pnl';
+import { ExitBoxes } from './ExitBoxes';
+import { ExitAll, ExitControl, Filling } from './Exits';
+import { f2, inr, sgn } from './format';
+import type { Pos, Trades } from './tradeLines';
+
+const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+/** This player may use advanced orders, and the server knows them. */
+export const pro = (feed: ArenaFeed | null | undefined) => !!feed && (feed.view.can ?? 0) >= 7 && !!feed.acct?.adv;
+
+export function PositionsCard({ t, arena, charges, sending = false, onChanged }: { t: Trades; arena: ArenaFeed | null; charges: boolean; sending?: boolean; onChanged: () => void }) {
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null), say = (text: string, bad: boolean) => setMsg(text ? { ok: !bad, text } : null);
+  const { src } = t, list = src.positionsDetailed(), row = (p: Pos) => (p.type === 'FUT' ? p.pnl : openPnl(p, charges)), total = list.reduce((a, p) => a + openPnl(p, charges), 0), waiting = src.openOrders().filter(o => !o.exit).length + (arena?.acct?.adv ?? []).filter(x => (x.st === 'on' || x.st === 'paused') && x.k !== 'lad').length;
+  return (
+    <section className="card" aria-label="Open positions">
+      <div className="head"><h2>Positions</h2>{list.length > 0 && <span className="pos-total"><small className="muted">{charges ? 'after charges' : 'before charges'}</small> <span className={'mono ' + tone(total)}>{inr(total)}</span></span>}</div>
+      {!list.length ? <p className="note">No open positions.</p> : list.map(p => (
+        <div className="t-row" key={p.key}>
+          <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
+          <div className="t-right" title={p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span><br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
+          <ExitControl key={'e' + p.key + (p.n ?? '')} t={t} x={p} disabled={sending} onSay={say} onChanged={onChanged} />
+          <Filling t={t} x={p} onSay={say} onChanged={onChanged} />
+          <ExitBoxes key={p.key + (p.n ?? '')} t={t} x={p} onSay={say} onChanged={onChanged} />
+          {pro(arena) && <Pro key={'p' + p.key + (p.n ?? '')} t={t} x={p} feed={arena!} onSay={say} onChanged={onChanged} />}
+        </div>
+      ))}
+      <ExitAll t={t} positions={list.length} waiting={waiting} onSay={say} onChanged={onChanged} />
+      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
+/** Reverse, and a stop that follows. */
+function Pro({ t, x, feed, onSay, onChanged }: { t: Trades; x: Pos; feed: ArenaFeed; onSay: (text: string, bad: boolean) => void; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false), [sure, setSure] = useState(false), [dist, setDist] = useState(''), off = !t.can || busy, n = Number(dist || 30), lots = Math.abs(x.lots);
+  const go = async (m: Record<string, unknown>) => { setBusy(true); const r = await feed.send(m); setBusy(false); setSure(false); onSay(r.msg ?? (r.ok ? 'Done.' : 'That did not work.'), !r.ok); onChanged(); }, key = feed.serverKey(x.key);
+  return (
+    <div className="pos-pro">
+      {x.trail != null ? <span className="trail on">Stop follows {x.trail} points behind <button className="link-btn" disabled={off} onClick={() => void go({ a: 'trail', key, dist: null })}>Stop following</button></span>
+        : <form className="trail" onSubmit={e => { e.preventDefault(); if (n >= 1) void go({ a: 'trail', key, dist: n }); }}><label>Trailing stop <input className="mono" inputMode="numeric" value={dist} placeholder="30" aria-label="Points the stop follows behind the price" onChange={e => setDist(e.target.value.replace(/\D/g, '').slice(0, 4))} /> points</label> <button className="btn small" disabled={off || !(n >= 1 && n <= 2000)} title="The stop moves with every new best price and never goes back">Follow</button></form>}
+      {x.type === 'FUT' && (!sure ? <button className="btn small" disabled={off} onClick={() => setSure(true)}>Reverse…</button>
+        : <span className="confirm inline" role="alertdialog" aria-label="Reverse the position"><span>{x.qty > 0 ? 'Sell' : 'Buy'} {lotsWord(2 * lots)}: {x.qty > 0 ? 'long' : 'short'} {lots} becomes {x.qty > 0 ? 'short' : 'long'} {lots}. Target and stop go.</span><button className="btn small danger" disabled={off} onClick={() => void go({ a: 'reverse' })} autoFocus>Yes, reverse</button><button className="btn small" onClick={() => setSure(false)}>No</button></span>)}
+    </div>
+  );
+}

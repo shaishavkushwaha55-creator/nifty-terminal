@@ -10,16 +10,17 @@ import { decodeSteps } from '../mp/tape';
 import { DAY, DAY_STEPS } from './engine';
 import { openHeat } from './flow';
 import { historyEnd } from './history';
+import type { Adv } from './advanced';
 import type { Closed, Feed, Order, Reply, Row, Status, Tools } from './host';
 import type { Role } from './rules';
 import type { Controls } from './engine';
 
-export interface Hello { id: string; name: string; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; me: { role: Role; cap?: number; want?: Role | null } | null; asked: Role | null; out: string | null; /** the Master: requests waiting */ asks?: number }
+export interface Hello { id: string; name: string; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; me: { role: Role; cap?: number; want?: Role | null; wind?: boolean } | null; asked: Role | null; out: string | null; /** the Master: requests waiting */ asks?: number }
 export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number }
 export interface Balance { cash: number; free: number; need: number; equity: number; /** futures lots a large role may still take at market (null: no limit) */ take: number | null; /** a control role that has not traded: why its controls are locked */ lock: string | null }
-export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
+export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; /** the role was taken back, positions are still open (0.37.0) */ wind?: boolean; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
 export interface MasterView { code: string; codeOn: boolean; ask: boolean; days: number; /** 0.36.0: prices a market order takes at once; a minute's break between two market days */ range?: number; timer?: boolean; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
-interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
+interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; /** advanced orders of a player with a role (0.37.0) */ adv?: Adv[]; /** the role was taken back: the Retail capital that starts when the open positions are closed */ wind?: number; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
 interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
 export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; /** points around the price within which a market order takes lots (0.36.0) */ range?: number; /** the step in progress: last price, high, low, lots */ part?: number[]; /** order flow and the book of the minutes from `from` on, of the one in progress, and the book now (0.36.0) */ flow?: { k: number; from: number; f: string[]; h: string[]; now: string; book: string }; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
@@ -31,7 +32,8 @@ export const WORDS: Record<string, string> = {
   'The Master paused the competition. Orders are possible again when it goes on.': 'The Master closed the market. Orders are possible again when it opens.', 'The competition has not started yet.': 'The market is not open yet.',
   'It has already started.': 'The market is open already.', 'It is not running.': 'The market is closed already.', 'It is not paused.': 'The market is open already.',
 };
-const say = (t: string) => WORDS[t] ?? t;
+/** Prices in the server's sentences get their comma: 24,085.97. */
+const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
 export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q).then(r => {
   if (r.r?.msg) r.r.msg = say(r.r.msg); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
 });
@@ -65,6 +67,7 @@ export class ArenaFeed {
     src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: (key, lots) => this.order({ a: 'exit', key: this.serverKey(key), ...(lots ? { lots } : {}) }) };
     if ((this.view.can ?? 0) >= 6) src.remote.exitAll = cancel => this.order({ a: 'exitAll', cancel });
     if ((this.view.can ?? 0) >= 5) { src.remote.exits = (key, e) => this.order({ a: 'exits', key: this.serverKey(key), ...e }); src.remote.move = (id, e) => this.order({ a: 'move', id, ...e }); }
+    if ((this.view.can ?? 0) >= 7) src.remote.adv = { list: () => this.acct?.adv ?? [], send: m => this.order(m) };
     this.take(first, true); this.latest();
   }
   /** Loads the whole market of the competition this person is in. */
@@ -76,7 +79,7 @@ export class ArenaFeed {
   get dev() { return this.acct?.dev ?? null; }
   /** Orders are possible now. */
   get open() { return this.view.st === 'live' && this.view.until == null && this.view.G % DAY_STEPS !== 0 && this.status !== 'error'; }
-  private serverKey(key: string) { const [e, K, t] = key.split('|'); return t ? `${Number(e) - this.src.mk.LIVE0}|${K}|${t}` : key; }
+  serverKey(key: string) { const [e, K, t] = key.split('|'); return t ? `${Number(e) - this.src.mk.LIVE0}|${K}|${t}` : key; }
 
   // ---------------------------------------------------------------- requests
   async send(m: Record<string, unknown>): Promise<Reply> {
@@ -123,9 +126,11 @@ export class ArenaFeed {
 
   start(visibleMs = 2500, hiddenMs = 15_000) {
     if (!this.stopped) return; this.stopped = false; this.pacer = setInterval(() => this.pace(), 60);
-    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : this.filling ? 400 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
+    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : this.filling || this.eager > 0 ? 400 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
     document.addEventListener('visibilitychange', this.wake); this.timer = setTimeout(loop, 600);
   }
+  /** So many parts of the screen need fresh prices now (the price ladder). */
+  eager = 0;
   /** An order is filling now: the screen looks again soon, so its progress moves. */
   private get filling() { return this.view.st === 'live' && !!this.acct?.state.orders.some(o => o.type === 'MKT' || o.hot); }
   /** Back on this screen: look at once. */
