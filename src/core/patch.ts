@@ -179,13 +179,23 @@ export function movePatchHandle(kind: 'long' | 'short', pts: { g: number; p: num
   }
   return [E, T, S];
 }
+/** Drag one side of a patch (0.29.0): the TP, SL or entry line changes only that price, the left or right side only the start
+ *  or the end. The levels keep their order and the end stays after the start, as with the handles. */
+export function movePatchSide(kind: 'long' | 'short', pts: { g: number; p: number }[], side: 'tp' | 'sl' | 'en' | 'l' | 'r', to: { g: number; p: number }): { g: number; p: number }[] {
+  const [E, T, S] = pts, at = { g: Math.round(to.g), p: to.p };
+  if (side === 'tp') return movePatchHandle(kind, pts, 2, { g: T.g, p: at.p });
+  if (side === 'sl') return movePatchHandle(kind, pts, 4, { g: S.g, p: at.p });
+  if (side === 'en') return movePatchHandle(kind, pts, 5, { g: E.g, p: at.p });
+  if (side === 'l') return movePatchHandle(kind, pts, 5, { g: at.g, p: E.p });
+  return movePatchHandle(kind, pts, 0, { g: at.g, p: E.p });
+}
 
 /** The TP level that gives the chosen ₹ RR (TP ₹ ÷ SL ₹ after theta, and charges if on) for this SL: in MAARG, RR is in ₹,
  *  not in NIFTY points (an option buyer's 1:2 in points is less than 1:2 in ₹ because of theta, charges and delta < 1).
  *  null when even 10× the SL distance cannot reach it. */
 export function tpForRupeeRR(geo: PatchGeo, data: PatchData | undefined, m: PatchMarket, risk: RiskPrefs, target = risk.rr): number | null {
   const dir = geo.side === 'long' ? 1 : -1, b = Math.abs(geo.sl - geo.en);
-  const r2 = (x: number) => (dir > 0 ? Math.ceil(x * 100 - 1e-9) : Math.floor(x * 100 + 1e-9)) / 100;   // round away from the entry: never below the target
+  const r2 = (x: number) => Math.round((dir > 0 ? Math.ceil(x * 20 - 1e-7) : Math.floor(x * 20 + 1e-7)) * 5) / 100;   // a 0.05 step (0.29.0), away from the entry: never below the target
   if (!(b > 0)) return null;
   const rrAt = (dist: number) => planPatch({ ...geo, tp: geo.en + dir * dist }, data, m, risk).rr;
   let lo = b * 0.25, hi = b * 10;

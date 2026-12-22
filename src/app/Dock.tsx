@@ -12,6 +12,8 @@ import { ObjectTree } from './ObjectTree';
 import type { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 
+/** The last "open this tab" that was done: showing the panel again later does not repeat it. */
+let lastOpen = 0;
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
 type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number };
 /** The Greek shown next to each price (0.19.0); theta in ₹ per day (a session and the night after it, 0.19.1) for one unit, vega in ₹ per 1% IV. */
@@ -41,9 +43,11 @@ interface Props {
   replay?: { when: string; started: string; drawings: number } | null;
   /** Quick marks for the journal next to each closed trade (0.28.0). */
   marks?: MarkBook;
+  /** Open this tab now (Object tree… in a drawing's menu, 0.29.0). */
+  openTab?: { tab: 'objects'; n: number } | null;
 }
 
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab }: Props) {
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
   type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim';
@@ -51,6 +55,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   const setTab = (t: DockTab) => { setTabState(t); try { sessionStorage.setItem('maarg-dock-tab', t); } catch { /* storage off: the tab is not remembered */ } };
   useEffect(() => { if ((multi || replay) && tab === 'lab') setTabState('chain'); }, [multi, replay, tab]);   // Multiplayer and a replay have no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
+  useEffect(() => { if (openTab && openTab.n > lastOpen) { lastOpen = openTab.n; setTab(openTab.tab); } }, [openTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const [expIdx, setExpIdx] = useState(0);
   const [greek, setGreek] = useState<(typeof GREEKS)[number]['k']>('delta');
   const expiries = src.expiryList();

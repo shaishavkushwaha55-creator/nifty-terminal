@@ -12,8 +12,9 @@ import { cloneDrawings, parseInterval, pasteShift } from '../chart/clipboard';
 
 /** Copied drawings (Ctrl+C), for Ctrl+V on either chart; kept while the terminal is open. */
 let clip: Drawing[] | null = null;
-/** Clone the given drawings now (Clone in the right-click menu). */
-export const cloneRef: { current: ((items: Drawing[]) => void) | null } = { current: null };
+/** What the right-click menu can do on the chart (0.29.0). */
+export const chartActions: { current: DrawingActions | null } = { current: null };
+import type { DrawingActions } from './chartMenu';
 import { Splitter } from './Splitter';
 import { DrawingSettings, type SettingsTab } from './DrawingSettings';
 import { favPreset, favTool, isLocked, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
@@ -22,6 +23,7 @@ import { MiniMonitor } from './MiniMonitor';
 import { barsBetween, contractText, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
 import { openPnl } from '../core/calc/pnl';
 import type { Drawing } from '../chart/drawings';
+import type { TF } from '../chart/Chart';
 import type { PatchView } from '../chart/Chart';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
@@ -34,7 +36,9 @@ interface Props {
   follow?: Following | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
   onPlay: () => void; onSpeed: (s: number) => void; onStep: () => void;
-  onContext: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
+  onContext: (info: { x: number; y: number; price: number | null; g: number | null; drawing?: string }) => void;
+  /** The shortcuts window, go to date, save the chart as an image (0.29.0). */
+  onHelp: () => void; onGoTo: () => void; onSnapshot: () => void;
   /** Bar Replay (0.27.0): its controls, and the live market behind it. feed, src and ds are the replay's while it is on. */
   replay: ReplayCtl; behind: { spot: number; open: number; pnl: number };
   /** Quick marks when the replay stops at a target or a stop (0.28.0). */
@@ -73,6 +77,8 @@ export function ChartPanel(p: Props) {
   const split = Math.max(0.2, Math.min(0.8, liveSplit ?? p.chart.split ?? 0.5));
   const [activeIdx, setActive] = useState<0 | 1>(0);
   const act: 0 | 1 = two ? activeIdx : 0;
+  const [away, setAway] = useState<[boolean, boolean]>([false, false]);
+  const [solo, setSolo] = useState(false), alone = two && solo;          // Alt+Enter: the active one of two charts takes the whole space, and back (0.29.0)
   const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: c.type } : { tf: c.tf2 ?? 240, type: c.type2 ?? 'candle' as const });
   const viewOfRef = useRef(viewOf); viewOfRef.current = viewOf;
   // 0.26.0: a row of the chart toolbar that scrolls sideways (phones) fades at the right edge while more is hidden there
@@ -131,6 +137,7 @@ export function ChartPanel(p: Props) {
   // starring a tool or template shows the floating favourites bar again (even after it was closed with ×)
   const setFavs = (f: string[]) => p.onChart({ favorites: f, ...(f.length > favorites.length ? { favBar: true } : {}) });
   const pickTool = (k: ToolKind) => { for (const c of allCharts()) c.oneShot = null; setActivePreset(null); p.onTool(k); };
+  const pickToolRef = useRef(pickTool); pickToolRef.current = pickTool;
   const pickPreset = (pr: Preset) => {
     const cs = allCharts(); if (!cs.length) return;
     const { style, ...rest } = presetPatch(pr);
@@ -145,6 +152,8 @@ export function ChartPanel(p: Props) {
       onDrawingSettings: (id, tab) => { cbs.current.onSelect([id]); setSettingsFor({ id, tab }); },
       onDrawingSelect: ids => cbs.current.onSelect(ids),
       onToolDone: () => cbs.current.onTool(null),
+      onAway: on => setAway(a => (a[i] === on ? a : i === 0 ? [on, a[1]] : [a[0], on])),
+      onClone: ids => putCopies(ids.map(id => cbs.current.ds.items[id]).filter(Boolean), 0, viewOfRef.current(i).tf),
       onTextRequest: r => { textChart.current = i; setTextReq(r); },
       sessionSeconds: () => cbs.current.src.sessionSeconds(),
       snapLevels: () => cbs.current.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
@@ -225,15 +234,21 @@ export function ChartPanel(p: Props) {
   const ivTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ivRef = useRef<string | null>(null); ivRef.current = ivText;
   const actRef = useRef(act); actRef.current = act;
-  const pasteRef = useRef((items: Drawing[]) => {
-    const P = cbs.current, a = actRef.current, tf = viewOfRef.current(a).tf;
-    const copies = cloneDrawings(items, pasteShift(tf), P.ds.list().map(d => d.patch?.pid), undefined, { folders: P.ds.folders, tf });
-    copies.forEach((c, i) => P.ds.add(c, i === 0));                  // one undo step for the whole paste
-    P.onSelect(copies.map(c => c.id));
-  });
-  cloneRef.current = items => pasteRef.current(items);
-  const cloneSelected = () => pasteRef.current(p.selected.map(id => p.ds.items[id]).filter(Boolean));
-  // keyboard: Delete removes, Esc cancels or deselects, Ctrl+Z / Ctrl+Y undo and redo, Alt+T/H/V pick a tool
+  /** Copies of drawings, `shift` minutes to the right, selected; one undo step for all of them. */
+  const putCopies = (items: Drawing[], shift: number, tf: TF): string[] => {
+    const P = cbs.current, copies = cloneDrawings(items, shift, P.ds.list().map(d => d.patch?.pid), undefined, { folders: P.ds.folders, tf });
+    copies.forEach((c, i) => P.ds.add(c, i === 0)); const ids = copies.map(c => c.id); P.onSelect(ids); return ids;
+  };
+  const paste = (items: Drawing[]) => { const tf = viewOfRef.current(actRef.current).tf; putCopies(items, pasteShift(tf), tf); };
+  const pasteRef = useRef(paste); pasteRef.current = paste;
+  const copyIds = (ids: string[]) => { clip = ids.map(id => cbs.current.ds.items[id]).filter(Boolean).map(d => JSON.parse(JSON.stringify(d))); };
+  const cloneSelected = () => paste(p.selected.map(id => p.ds.items[id]).filter(Boolean));
+  const editText = (id: string) => setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id });
+  chartActions.current = { clone: ids => paste(ids.map(id => p.ds.items[id]).filter(Boolean)), copy: copyIds, paste: () => { if (clip?.length) paste(clip); }, canPaste: () => !!clip?.length, settings: (id, tab) => setSettingsFor({ id, tab }), editText };
+  // the arrow keys belong to the chart only after a click on it, not while the side panel or a window is in use
+  const onChart = useRef(true);
+  useEffect(() => { const h = (e: PointerEvent) => { onChart.current = !!(e.target as HTMLElement | null)?.closest?.('.chart-card'); }; window.addEventListener('pointerdown', h, true); return () => window.removeEventListener('pointerdown', h, true); }, []);
+  // keyboard: the same keys as TradingView (the full list is in Shortcuts.tsx)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -257,16 +272,29 @@ export function ChartPanel(p: Props) {
       if (R.state === 'on' && e.shiftKey && plain && /^Arrow(Right|Left|Down)$/.test(e.key)) { e.preventDefault(); if (e.key === 'ArrowRight') R.step(); else if (e.key === 'ArrowLeft') R.back(); else R.playPause(); return; }
       if (plain && !e.shiftKey && (/^[0-9]$/.test(e.key) || (/^[dwm]$/i.test(e.key) && !P.tool))) { e.preventDefault(); setIvText(e.key.toUpperCase()); resetIv(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'c' || e.key === 'C') && P.selected.length && !window.getSelection()?.toString()) {
-        e.preventDefault(); clip = P.selected.map(id => P.ds.items[id]).filter(Boolean).map(d => JSON.parse(JSON.stringify(d))); return;
+        e.preventDefault(); copyIds(P.selected); return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'v' || e.key === 'V') && clip && clip.length) { e.preventDefault(); pasteRef.current(clip); return; }
       if (e.key === 'Escape') { let cancelled = false; for (const x of allCharts()) if (x.cancelDrawing() || x.cancelQuick()) cancelled = true; if (cancelled) return; if (P.tool) P.onTool(null); else if (P.selected.length) { for (const x of allCharts()) x.select(null); P.onSelect([]); } return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && P.selected.length) { e.preventDefault(); deleteSelectedRef.current(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) P.ds.redo(); else P.ds.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); P.ds.redo(); return; }
+      const letter = /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();      // on a Mac, Option + letter types another sign
+      if (e.altKey && (e.ctrlKey || e.metaKey) && letter === 'h') { e.preventDefault(); P.onChart({ drawings: P.chart.drawings === false }); return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        const m: Record<string, ToolKind> = { t: 'trend', h: 'hline', v: 'vline', f: 'fib' }, tool = m[e.key.toLowerCase()];
-        if (tool) { e.preventDefault(); P.onTool(tool); }
+        const m: Record<string, ToolKind> = { t: 'trend', h: 'hline', v: 'vline', f: 'fib', j: 'hray' }, tool = e.shiftKey ? (letter === 'r' ? 'rect' as const : undefined) : m[letter];
+        if (tool) { e.preventDefault(); pickToolRef.current(tool); return; }
+        if (letter === 'g' && !e.shiftKey) { e.preventDefault(); P.onGoTo(); return; }
+        if (letter === 's' && !e.shiftKey) { e.preventDefault(); P.onSnapshot(); return; }
+        if (e.key === 'Enter' && (P.chart.layout ?? 'one') !== 'one') { e.preventDefault(); setSolo(s => !s); return; }
+      }
+      if (e.key === '?' && plain) { e.preventDefault(); P.onHelp(); return; }
+      if (/^Arrow/.test(e.key) && !e.altKey && !e.shiftKey && onChart.current && !t?.closest?.('[role="separator"],[role="slider"],[role="menu"],[role="listbox"],[role="tablist"]')) {
+        const c = charts.current[actRef.current] ?? charts.current[0]; if (!c) return;
+        const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0, dy = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0;
+        if (e.ctrlKey || e.metaKey) { e.preventDefault(); if (dx) c.scrollScreens(dx * 0.5); else c.zoomBy(dy > 0 ? 1.25 : 0.8); return; }
+        if (P.selected.length && c.nudge(dx, dy)) { e.preventDefault(); return; }        // selected drawings move; otherwise the chart scrolls
+        if (dx) { e.preventDefault(); c.scrollBars(dx); }
       }
     };
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
@@ -296,6 +324,11 @@ export function ChartPanel(p: Props) {
   }, [p.chart, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.tickKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const monRight = !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })());
+  /** Back to the latest candle, on a chart that was scrolled away from it (0.29.0, TradingView's » button). */
+  const toLast = (i: 0 | 1) => away[i] && <button className={'to-last' + (monRight && monitorRows.length ? ' mid' : '')} onClick={() => charts.current[i]?.goLive()} aria-label="Scroll to the latest candle" title={p.replay.src ? 'Scroll to the latest candle' : 'Scroll to the latest candle (Alt+R also resets the zoom)'}>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5l7 7-7 7M13 5l7 7-7 7" /></svg></button>;
+
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
       <div className={'chart-tools' + (p.replay.src ? ' in-rp' : '')} ref={toolsRef}>
@@ -318,12 +351,10 @@ export function ChartPanel(p: Props) {
             <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + ' multi'} role="status" aria-label={'Multiplayer ' + p.multi.text}>
               <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} /></> : p.multi.text}
             </span>
-            {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
           </div>
         ) : p.follow ? (
           <div className="sim-ctl" role="group" aria-label="Market on another device">
             <FollowState src={p.src} follow={p.follow} closed={p.session.market === 'closed'} />
-            {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
           </div>
         ) : (
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
@@ -335,10 +366,9 @@ export function ChartPanel(p: Props) {
             {SPEEDS.map(s => <option key={s} value={s}>{s === 1 ? '1x' : speedLabel(s)}</option>)}
           </select>
           {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
-          {!p.live && <button className="btn" onClick={() => p.chartRef.current?.goLive()} title="Scroll to the latest candle (Alt+R)">Go live</button>}
         </div>)}
         <div className="view-ctl" role="group" aria-label="Layout">
-          <LayoutMenu layout={layout} onLayout={l => { p.onChart({ layout: l }); if (l === 'one') setActive(0); }} />
+          <LayoutMenu layout={layout} solo={alone} onSolo={() => setSolo(s => !s)} onLayout={l => { p.onChart({ layout: l }); setSolo(false); if (l === 'one') setActive(0); }} />
           {p.dockOpen !== null && !p.fullscreen && (
             <button className={'icon-btn' + (p.dockOpen ? '' : ' on')} onClick={p.onDock} aria-pressed={!p.dockOpen}
               aria-label={p.dockOpen ? 'Hide side panel' : 'Show side panel'} title={p.dockOpen ? 'Hide side panel (wider chart)' : 'Show side panel'}>
@@ -363,22 +393,23 @@ export function ChartPanel(p: Props) {
           favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onClose={() => setTplOpen(false)} />}
         {favBar && p.replay.state !== 'pick' && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} pinned={narrow} />}
-        <div className={'chart-hosts ' + shape} ref={hostsRef}
-          style={!two ? undefined : narrow ? { gridTemplateRows: 'minmax(0, 1fr) 6px minmax(0, 1fr)' }
+        <div className={'chart-hosts ' + (alone ? 'one solo' + act : shape)} ref={hostsRef}
+          style={!two || alone ? undefined : narrow ? { gridTemplateRows: 'minmax(0, 1fr) 6px minmax(0, 1fr)' }
             : shape === 'side' ? { gridTemplateColumns: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` } : { gridTemplateRows: `minmax(0, ${split}fr) 8px minmax(0, ${1 - split}fr)` }}>
-          <div className={'chart-host' + (two && act === 0 ? ' active' : '')} ref={host} onPointerDownCapture={() => { if (two) setActive(0); }} />
-          {two && narrow && <div aria-hidden="true" />}
-          {two && !narrow && (() => {
+          <div className={'chart-host' + (two && act === 0 ? ' active' : '')} onPointerDownCapture={() => { if (two) setActive(0); }}><div className="chart-canvas" ref={host} />{toLast(0)}</div>
+          {two && narrow && !alone && <div aria-hidden="true" />}
+          {two && !narrow && !alone && (() => {
             const total = (shape === 'side' ? hostsRef.current?.clientWidth : hostsRef.current?.clientHeight) || 1000, px = Math.round(split * (total - 8));
             const toRatio = (v: number) => Math.round(Math.max(0.2, Math.min(0.8, v / Math.max(1, total - 8))) * 1000) / 1000;
             return <Splitter orientation={shape === 'side' ? 'vertical' : 'horizontal'} value={px} min={Math.round(0.2 * (total - 8))} max={Math.round(0.8 * (total - 8))} dir={1}
               label="Size of the two charts" onChange={v => setLiveSplit(toRatio(v))} onCommit={v => { setLiveSplit(null); p.onChart({ split: toRatio(v) }); }}
               onReset={() => { setLiveSplit(null); p.onChart({ split: 0.5 }); }} />;
           })()}
-          {two && <div className={'chart-host' + (act === 1 ? ' active' : '')} ref={host2} onPointerDownCapture={() => setActive(1)} />}
+          {two && <div className={'chart-host' + (act === 1 ? ' active' : '')} onPointerDownCapture={() => setActive(1)}><div className="chart-canvas" ref={host2} />{toLast(1)}</div>}
         </div>
+        {alone && <button className="solo-chip" onClick={() => setSolo(false)} title="Alt+Enter">Show both charts</button>}
         <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
-          side={p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return !(sp && (sp.x0 + sp.x1) / 2 > 0.5); })() ? 'left' : 'right'} />
+          side={monRight ? 'right' : 'left'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
           <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected} onClone={cloneSelected}
@@ -391,8 +422,8 @@ export function ChartPanel(p: Props) {
             onTrade={() => { const d = p.ds.items[p.selected[0]]; if (!d?.patch) return; const r = planPatch({ ...geoOf(d.kind as 'long' | 'short', d.pts), g0: mkt.now, en: mkt.spot }, d.patch, mkt, p.risk); p.onTradePatch(d, r); }} />
         )}
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
-          <SelectionBar ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClone={cloneSelected} onClose={() => p.onSelect([])}
-            onEditText={() => { const id = p.selected[p.selected.length - 1]; setTextReq(p.ds.items[id]?.kind === 'text' ? { id } : { label: id }); }}
+          <SelectionBar pos={p.chart.selPos ?? { x: 0.5, y: 1 }} onPos={pos => p.onChart({ selPos: pos })} pinned={narrow} ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClone={cloneSelected} onClose={() => p.onSelect([])}
+            onEditText={() => editText(p.selected[p.selected.length - 1])}
             presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })}
             onSettings={() => setSettingsFor({ id: p.selected[p.selected.length - 1], tab: 'style' })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
         )}
@@ -472,7 +503,7 @@ const LAYOUTS: { v: 'one' | 'side' | 'stack'; name: string; icon: React.ReactNod
   { v: 'side', name: '2 charts side by side', icon: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M12 5v14" /></> },
   { v: 'stack', name: '2 charts stacked', icon: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 12h18" /></> }
 ];
-function LayoutMenu({ layout, onLayout }: { layout: 'one' | 'side' | 'stack'; onLayout: (l: 'one' | 'side' | 'stack') => void }) {
+function LayoutMenu({ layout, onLayout, solo, onSolo }: { layout: 'one' | 'side' | 'stack'; onLayout: (l: 'one' | 'side' | 'stack') => void; solo: boolean; onSolo: () => void }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -494,6 +525,7 @@ function LayoutMenu({ layout, onLayout }: { layout: 'one' | 'side' | 'stack'; on
             {svg(l.icon)} {l.name}
           </button>
         ))}
+        {layout !== 'one' && <button role="menuitemcheckbox" aria-checked={solo} className={'lay-item' + (solo ? ' on' : '')} onClick={() => { onSolo(); setAt(null); }}>{svg(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />)} Active chart alone (Alt+Enter)</button>}
         <small>Two charts share the market, drawings and tools. Click a chart to make it active: the timeframe, chart type, Go live and Alt+R act on it.</small>
       </span>
     )}

@@ -18,6 +18,8 @@ export interface SettingsV2 {
     tf: Timeframe; type: 'candle' | 'flow'; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean;
     /** Drawing tools (0.9.0+): show drawings; magnet off/weak/strong (0.10.0; old magnet:true = strong); favourites bar. */
     drawings?: boolean; magnetMode?: MagnetMode; favorites?: string[]; favBar?: boolean; favPos?: { x: number; y: number };
+    /** Where the bar of the selected drawing floats (0.29.0). */
+    selPos?: { x: number; y: number };
     /** Patch details panel (0.13.0): width in px and minimized. */
     patchPanel?: { w?: number; min?: boolean };
     /** Mini live monitor open (0.14.0). */

@@ -48,6 +48,7 @@ export interface Drawing {
   name?: string;               // user's name in the Object tree
   folder: string | null;       // folder id
   hidden: boolean; locked: boolean;
+  z?: number;                  // visual order (0.29.0): higher is in front; missing = 0, then by age
   tfs: TF[] | null;            // timeframes it shows on; null = all
   tf0: TF;                     // timeframe it was drawn on
   created: string; updated: string;
@@ -217,10 +218,20 @@ export class DrawingSet {
   dropRemote(id: string) { if (this.items[id]) { delete this.items[id]; this.version++; } }
   foldersRemote(list: Folder[]) { this.folders = {}; for (const f of list) this.folders[f.id] = f; this.version++; }
   list(): Drawing[] { return Object.values(this.items).sort((a, b) => a.created.localeCompare(b.created)); }
+  private ord: { v: number; l: Drawing[] } | null = null;
+  /** From the back to the front: the order they are drawn in (0.29.0). */
+  order(): Drawing[] { if (this.ord?.v !== this.version) this.ord = { v: this.version, l: this.list().sort((a, b) => (a.z ?? 0) - (b.z ?? 0)) }; return this.ord.l; }
+  /** Bring drawings to the front or send them to the back (one undo step). */
+  stack(ids: string[], to: 'front' | 'back') {
+    const zs = Object.values(this.items).filter(d => !ids.includes(d.id)).map(d => d.z ?? 0), z = to === 'front' ? Math.max(0, ...zs) + 1 : Math.min(0, ...zs) - 1;
+    this.updateMany(ids, () => ({ z }));
+  }
   folderList(): Folder[] { return Object.values(this.folders).sort((a, b) => a.name.localeCompare(b.name)); }
   private snap() { return JSON.stringify({ i: this.items, f: this.folders }); }
   /** Call before every user change (one undo step). */
   checkpoint() { this.past.push(this.snap()); if (this.past.length > 100) this.past.shift(); this.future = []; }
+  /** Esc during a drag (0.29.0): back to the last checkpoint, without a redo step. */
+  cancelStep() { const s = this.past.pop(); if (s) this.restore(s); }
   get canUndo() { return this.past.length > 0; }
   get canRedo() { return this.future.length > 0; }
   private restore(s: string) {
@@ -303,12 +314,31 @@ export function extendRay(a: Pt, b: Pt, w: number, h: number): Pt {
 }
 
 // ---------- time anchors ----------
+/** A session has 375 minutes. On 1h and 4h its last candle is shorter (15 and 135 minutes), so candles that are still to
+ *  come are counted session by session: a point in the empty space on the right sits exactly on a coming candle (0.29.0). */
+const DAYM = 375;
+function slotOf(g: number, span: number) {
+  const day = Math.floor(g / DAYM), m = g - day * DAYM, s = Math.floor(m / span), start = s * span;
+  return { day, s, f: (m - start) / Math.min(span, DAYM - start) };
+}
+/** The time `k` candles after the candle that starts at g0 (k may have a fraction). */
+export function gAfter(g0: number, k: number, span: number): number {
+  const per = Math.ceil(DAYM / span), a = slotOf(g0, span), k0 = Math.floor(k), n = a.s + k0, day = a.day + Math.floor(n / per), start = (((n % per) + per) % per) * span;
+  return day * DAYM + start + (k - k0) * Math.min(span, DAYM - start);
+}
+/** How many candles after g0 (a candle's start) a time is. */
+export function candlesAfter(g0: number, g: number, span: number): number {
+  const per = Math.ceil(DAYM / span), a = slotOf(g0, span), b = slotOf(g, span);
+  return (b.day - a.day) * per + (b.s - a.s) + b.f;
+}
+/** NIFTY moves in steps of 0.05: every point of a drawing sits on such a price (0.29.0). */
+export const tickP = (p: number) => Math.round(Math.round(p * 20) * 5) / 100;
 export interface BarLike { g: number }
 /** Fractional bar index for a time (g). Past the last bar: continues at the last bar spacing. */
 export function indexOfG(B: BarLike[], n: number, g: number, span: number): number {
   if (n <= 0) return 0;
   if (g <= B[0].g) return (g - B[0].g) / spanAt(B, n, 0, span);
-  if (g >= B[n - 1].g) return n - 1 + (g - B[n - 1].g) / spanAt(B, n, n - 1, span);
+  if (g >= B[n - 1].g) return n - 1 + (span < DAYM ? candlesAfter(B[n - 1].g, g, span) : (g - B[n - 1].g) / spanAt(B, n, n - 1, span));
   let lo = 0, hi = n - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (B[mid].g <= g) lo = mid; else hi = mid; }
   return lo + (g - B[lo].g) / (B[hi].g - B[lo].g);
@@ -317,7 +347,7 @@ export function indexOfG(B: BarLike[], n: number, g: number, span: number): numb
 export function gOfIndex(B: BarLike[], n: number, idx: number, span: number): number {
   if (n <= 0) return 0;
   if (idx <= 0) return B[0].g + idx * spanAt(B, n, 0, span);
-  if (idx >= n - 1) return B[n - 1].g + (idx - (n - 1)) * spanAt(B, n, n - 1, span);
+  if (idx >= n - 1) return span < DAYM ? gAfter(B[n - 1].g, idx - (n - 1), span) : B[n - 1].g + (idx - (n - 1)) * spanAt(B, n, n - 1, span);
   const i = Math.floor(idx);
   return B[i].g + (idx - i) * (B[i + 1].g - B[i].g);
 }

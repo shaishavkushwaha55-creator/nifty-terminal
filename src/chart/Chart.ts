@@ -2,8 +2,10 @@
 // volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import type { ChartPalette } from './themes';
-import { geoOf, movePatchHandle, patchProgress, pts as ptsText } from '../core/patch';
-import { boxesOverlap, dashOf, hasTextPos, isPatch, spanText, textPosOf, constrain45, distToSegment, extendRay, fibPrice, gannPrice, gannTime, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
+import { geoOf, movePatchHandle, movePatchSide, patchProgress, pts as ptsText } from '../core/patch';
+import { boxesOverlap, dashOf, hasTextPos, isPatch, spanText, textPosOf, constrain45, extendRay, fibPrice, gannPrice, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tickP, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
+
+import { boxOf, cornerCursor, emptyShape, MOUSE, moveEdge, nudgeStep, pickZone, smallestFill, squareFrom, TOUCH, type Box, type Candidate, type Edge, type Pick as Hit, type Shape } from './hit';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Narrowest candle in pixels when zoomed out (about 2,500 candles across a 1,000 px chart). */
@@ -32,6 +34,10 @@ export interface PatchView {
 /** An open paper position on the NIFTY chart (0.13.0): a thin line at the NIFTY level where it was entered, with live P&L. */
 export interface PositionLine { g0: number | null; p: number; text: string; pnl: number; pnlText: string }
 export const TP_COL = '#089981', SL_COL = '#f23645';
+/** Black or white text, whichever can be read on this colour (a white line has a white tag). */
+const inkOn = (col: string) => { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(col); if (!m) return '#fff'; const [r, g, b] = m.slice(1).map(x => parseInt(x, 16)); return r * 0.299 + g * 0.587 + b * 0.114 > 170 ? '#10131a' : '#fff'; };
+const GRIP = '#2962ff';
+const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 /** First bar index whose start minute is at or after g (binary search on sorted g). */
 function lowerG(bars: { g: number }[], n: number, g: number) { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].g < g) lo = m + 1; else hi = m; } return lo; }
 export interface ChartCallbacks {
@@ -40,13 +46,17 @@ export interface ChartCallbacks {
   onCross?: (at: { g: number; p: number } | null) => void;
   /** Double-click on a drawing: open its settings (0.18.0). */
   onDrawingSettings?: (id: string, tab: 'style' | 'text') => void;
-  onContext?: (info: { x: number; y: number; price: number | null; g: number | null }) => void;
-  onBarSelect?: (bar: FeedBar | null) => void;
+  /** Right-click (or a long press): `drawing` is the drawing under the pointer, already selected (0.29.0). */
+  onContext?: (info: { x: number; y: number; price: number | null; g: number | null; drawing?: string }) => void;
+  /** Ctrl + drag on a drawing: make copies at the same place and give their ids (0.29.0). */
+  onClone?: (ids: string[]) => string[];
   onViewChange?: () => void;
   /** Drawing tools: selection changed, a tool finished, or a text drawing needs its words. */
   onDrawingSelect?: (ids: string[]) => void;
   onToolDone?: () => void;
   onTextRequest?: (req: { anchor: Anchor } | { id: string }) => void;
+  /** The latest candle went out of view, or came back (0.29.0): for the button that scrolls to it. */
+  onAway?: (away: boolean) => void;
   /** Open positions to mark on the chart, and seconds since 09:15 for the candle countdown (null = closed or history). */
   positionLines?: () => PositionLine[];
   sessionSeconds?: () => number | null;
@@ -60,8 +70,8 @@ interface View { bw: number; end: number | null; follow: boolean; off: number; a
 export interface ChartState { tf: TF; type: 'candle' | 'flow'; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode }
 
 export class Chart {
-  readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; selBar: number | null; ext: { g: number; p: number } | null } = {
-    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, magnetMode: 'off', views: {}, cross: null, selBar: null, ext: null
+  readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; ext: { g: number; p: number } | null } = {
+    tf: 5, type: 'candle', vol: true, vwap: true, xray: false, magnet: false, magnetMode: 'off', views: {}, cross: null, ext: null
   };
   private cv: HTMLCanvasElement; private ctx: CanvasRenderingContext2D;
   private G: any = null; private B: FeedBar[] = []; private NB = 0; private W = 0; private H = 0;
@@ -76,8 +86,15 @@ export class Chart {
   /** Selected drawings (several with Ctrl+click or Ctrl+drag over an area). */
   sel: string[] = [];
   get selected(): string | null { return this.sel.length ? this.sel[this.sel.length - 1] : null; }
+  /** The drawing part under the mouse (0.29.0): its points show and work without selecting it first. */
+  private hover: Hit | null = null;
+  private lastP: Pt | null = null;
+  private glide = 0;
+  private press: { timer: ReturnType<typeof setTimeout>; e: { clientX: number; clientY: number } } | null = null;
+  private offKeys: () => void = () => undefined;
   private area: { x0: number; y0: number; x1: number; y1: number; add: boolean; right: boolean } | null = null;
   private suppressMenu = false;
+  private away = false;
   private creating: { kind: ToolKind; a: Anchor; b: Anchor; moved: boolean; x0: number; y0: number } | null = null;
   /** A template picked for the next drawing only. */
   /** Long/Short patch: where a new patch goes (points and data) and what to write on it. Set by the app. */
@@ -88,7 +105,7 @@ export class Chart {
   stay = false;
   /** Bar Replay (0.27.0): while set, a click chooses the candle to start from (its first minute); dragging still scrolls. */
   private pick: ((g: number) => void) | null = null;
-  setPick(f: ((g: number) => void) | null) { if (!f === !this.pick) { this.pick = f; return; } this.pick = f; if (f) this.quick = null; this.cv.style.cursor = f ? 'crosshair' : ''; this.requestDraw(); }
+  setPick(f: ((g: number) => void) | null) { if (!f === !this.pick) { this.pick = f; return; } this.pick = f; if (f) { this.quick = null; this.hover = null; } this.setCursor(this.st.cross); this.requestDraw(); }
   /** Quick measure (0.24.0): Shift + click, then click; the next click or Esc clears it. Never saved. */
   private quick: { a: Anchor; b: Anchor; done: boolean; x0: number; y0: number; dragged: boolean } | null = null;
   /** Each tool's saved default (0.18.0): used for a new drawing when no template was picked. */
@@ -111,10 +128,10 @@ export class Chart {
     this.bind();
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(host);
   }
-  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.cv.remove(); }
+  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.stopGlide(); this.endPress(); this.offKeys(); this.cv.remove(); }
   setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
   setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
-  set(s: Partial<ChartState>) { Object.assign(this.st, s); this.st.selBar = null; this.draw(); }
+  set(s: Partial<ChartState>) { Object.assign(this.st, s); this.draw(); }
   setDrawings(ds: DrawingSet | null) { this.ds = ds; this.draw(); }
   /** Show the crosshair of another chart (same time and price), or remove it (0.17.1). */
   setExternalCross(at: { g: number; p: number } | null) { const a = this.st.ext, b = at; if (a === b || (a && b && a.g === b.g && a.p === b.p)) return; this.st.ext = at; this.requestDraw(); }
@@ -124,7 +141,7 @@ export class Chart {
     const x = this.xOfI(Math.round(indexOfG(this.B, this.NB, e.g, this.span()))), y = this.yOfP(e.p);
     return x >= 0 && x < G.pw && y >= G.top && y <= G.bot ? { x, y } : null;
   }
-  setTool(t: ToolKind | null) { this.tool = t; this.creating = null; if (!t) this.oneShot = null; if (t) this.select(null); this.cv.style.cursor = t ? 'crosshair' : ''; this.draw(); }
+  setTool(t: ToolKind | null) { this.tool = t; this.creating = null; this.hover = null; if (!t) this.oneShot = null; if (t) this.select(null); this.setCursor(this.st.cross); this.draw(); }
   select(ids: string[] | string | null) {
     const next = ids == null ? [] : typeof ids === 'string' ? [ids] : ids;
     if (next.length === this.sel.length && next.every((x, i) => x === this.sel[i])) return;
@@ -135,7 +152,12 @@ export class Chart {
     const d = this.ds?.items[id]; if (!d || !this.G) return null;
     const e = this.extent(d); return { x0: e.x0 / this.G.pw, x1: e.x1 / this.G.pw };
   }
-  cancelDrawing() { if (this.creating) { this.creating = null; this.draw(); return true; } return false; }
+  /** Esc: a drawing that is being made is dropped; one that is being dragged goes back to where it was (0.29.0). */
+  cancelDrawing() {
+    if (this.creating) { this.creating = null; this.draw(); return true; }
+    const g = this.drag; if (g && (g.k === 'part' || g.k === 'move')) { this.drag = null; if (g.on) this.ds?.cancelStep(); this.draw(); return !!g.on; }
+    return false;
+  }
   cancelQuick() { if (this.quick) { this.quick = null; this.draw(); return true; } return false; }
   /** Coalesce redraws to one per animation frame. */
   requestDraw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
@@ -178,7 +200,6 @@ export class Chart {
   /** Magnet now: the chosen mode, flipped while Ctrl (⌘ on Mac) is held (off ↔ strong), as in TradingView. */
   private magnetNow(): MagnetMode { const m = this.st.magnetMode; return this.mods.ctrl ? (m === 'off' ? 'strong' : 'off') : m; }
   private ppp() { return (this.G.bot - this.G.top) / (this.G.ymax - this.G.ymin); }
-  /** Pixel → time/price anchor, snapped to the nearest open/high/low/close by the magnet. */
   /** With Ctrl held: the nearest trade-entry level within 12 px, if any (free movement otherwise). */
   private snapToEntry(p: number): number | null {
     if (!this.mods.ctrl || !this.cb.snapLevels) return null;
@@ -186,23 +207,37 @@ export class Chart {
     for (const l of this.cb.snapLevels()) { const d = Math.abs(this.yOfP(l) - y); if (d <= dy) { dy = d; best = l; } }
     return best;
   }
+  /** Pixel → time and price of a point. The time is always a candle, where the crosshair is (0.29.0, as in TradingView; also in
+   *  the empty space on the right); the price is a trade's entry (Ctrl), the candle's open/high/low/close (magnet) or a 0.05 step. */
   private anchorAt(x: number, y: number, magnet = true): Anchor {
-    if (magnet) { const e = this.snapToEntry(this.pOfY(y)); if (e != null) return { g: gOfIndex(this.B, this.NB, this.iOfX(x), this.span()), p: e }; }
-    let idx = this.iOfX(x), p = this.pOfY(y);
-    const bi = Math.round(idx);
-    if (magnet && bi >= 0 && bi < this.NB) { const s = magnetPrice(this.B[bi], p, this.magnetNow(), this.ppp()); if (s != null) { p = s; idx = bi; } }
-    return { g: gOfIndex(this.B, this.NB, idx, this.span()), p: Math.round(p * 100) / 100 };
+    const idx = Math.max(0, Math.round(this.iOfX(x))), g = gOfIndex(this.B, this.NB, idx, this.span()), p = this.pOfY(y);
+    if (magnet) {
+      const e = this.snapToEntry(p); if (e != null) return { g, p: e };
+      if (idx < this.NB) { const s = magnetPrice(this.B[idx], p, this.magnetNow(), this.ppp()); if (s != null) return { g, p: s }; }
+    }
+    return { g, p: tickP(p) };
   }
-  /** The moving point of a line: with Shift it stays horizontal, vertical or at 45° from the fixed point. */
+  /** The moving point while Shift is held: a line stays level, upright or at 45° from the fixed point; a box becomes a square. */
   private linePoint(kind: ToolKind, fixed: Anchor, x: number, y: number): Anchor {
-    if (!this.mods.shift || !(kind === 'trend' || kind === 'ray' || kind === 'arrow')) return this.anchorAt(x, y);
-    const q = constrain45(this.px(fixed), { x, y });
-    const a = this.anchorAt(q.x, q.y, false);
-    if (Math.abs(q.y - this.px(fixed).y) < 0.01) a.p = fixed.p;          // exactly level
-    if (Math.abs(q.x - this.px(fixed).x) < 0.01) a.g = fixed.g;          // exactly vertical
+    if (!this.mods.shift) return this.anchorAt(x, y);
+    const f = this.px(fixed);
+    if (kind === 'rect' || kind === 'gann') { const q = squareFrom(f, { x, y }); return this.anchorAt(q.x, q.y, false); }
+    if (!(kind === 'trend' || kind === 'ray' || kind === 'arrow')) return this.anchorAt(x, y);
+    const q = constrain45(f, { x, y }), a = this.anchorAt(q.x, q.y, false);
+    if (Math.abs(q.y - f.y) < 0.01) a.p = fixed.p;                       // exactly level
+    else if (Math.abs(q.x - f.x) < 0.01) a.g = fixed.g;                  // exactly upright
+    else a.p = tickP(this.pOfY(f.y + Math.sign(q.y - f.y) * Math.abs(this.px(a).x - f.x)));   // 45° at the candle it is on
     return a;
   }
   private px(a: Anchor): Pt { return { x: this.xOfI(indexOfG(this.B, this.NB, a.g, this.span())), y: this.yOfP(a.p) }; }
+  /** A drawing's points in pixels. On a bigger timeframe than it was drawn on, a point sits on the candle that contains its time
+   *  (0.29.0, as in TradingView). A box whose two ends fall into one candle keeps its real width; a patch keeps its minutes. */
+  private pxs(d: Pick<Drawing, 'kind' | 'pts'>): Pt[] {
+    const sp = this.span(), idx = d.pts.map(a => indexOfG(this.B, this.NB, a.g, sp)), on = idx.map(i => Math.floor(i + 1e-6));
+    const box = d.kind === 'rect' || d.kind === 'gann' || d.kind === 'range' || d.kind === 'fib';
+    const use = isPatch(d.kind) || (box && on[0] === on[1] && d.pts[0].g !== d.pts[1].g) ? idx : on;
+    return d.pts.map((a, k) => ({ x: this.xOfI(use[k]), y: this.yOfP(a.p) }));
+  }
 
   // ----- draw -----
   draw() {
@@ -240,7 +275,6 @@ export class Chart {
     const lstep = Math.max(1, Math.ceil(90 / view.bw));
     const tlabels: [number, string][] = [];
     for (let i = Math.max(0, i0); i <= i1; i++) { if (i % lstep === 0) { const x = Math.round(this.xOfI(i)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); tlabels.push([x, this.timeLabel(B[i], i > 0 && B[i - 1].d !== B[i].d && typeof st.tf === 'number', lstep >= (st.tf === 'W' ? 4 : 15))]); } }
-    if (st.selBar != null && st.selBar >= i0 && st.selBar <= i1) { ctx.fillStyle = C.cross; ctx.globalAlpha = 0.12; ctx.fillRect(this.xOfI(st.selBar) - view.bw / 2, 0, view.bw, ph); ctx.globalAlpha = 1; }
     if (showVol) {
       let mv = 1; for (let i = i0; i <= i1; i++) mv = Math.max(mv, B[i].v);
       const vh = ph * 0.18, bw = Math.max(1, view.bw * 0.7);
@@ -291,21 +325,22 @@ export class Chart {
     ctx.textAlign = 'center';
     let lastX = -1e9; tlabels.forEach(([x, t]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillText(t, x, ph + axisH / 2); lastX = x; } });
     ctx.textAlign = 'left';
+    this.axisMarks();
     ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, this.fmt0(o.p)); });
     for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
       if (isPatch(d.kind)) {                                           // selected patch: entry, TP and SL on the axis
         if (this.sel.length === 1 && d.id === this.sel[0]) ([[d.pts[0].p, C.lbl], [d.pts[1].p, TP_COL], [d.pts[2].p, SL_COL]] as [number, string][])
-          .forEach(([p, col]) => { if (p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.fmtP(p)); });
+          .forEach(([p, col]) => { if (p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.fmtP(p), false, this.asideY(p)); });
         continue;
       }
       const tags = d.kind === 'hline' || d.kind === 'hray' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] ? d.pts.map(q => q.p) : [];
-      for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p));
+      for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.fmtP(p), false, this.sel.includes(d.id) ? this.asideY(p) : undefined);
     }
     for (const l of posLines) if (l.p >= G.ymin && l.p <= G.ymax) this.axisTag(l.p, C.you, this.fmtP(l.p));
     if (lastP >= G.ymin && lastP <= G.ymax) {
       this.axisTag(lastP, lastCol, this.fmtP(lastP));
       const cd = this.countdown();                                   // time left in the forming candle, like TradingView
-      if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
+      if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = C.bg; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
         ctx.fillStyle = '#fff'; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(cd, G.pw + 5, y); }
     }
     if (this.pick && st.cross && st.cross.x < pw && st.cross.y < ph && NB) {      // choosing where a replay starts: what comes after is dimmed
@@ -331,6 +366,29 @@ export class Chart {
       }
     }
     this.legend();
+    const lx = NB ? this.xOfI(NB - 1) : 0, away = NB > 0 && (lx > pw + view.bw / 2 || lx < 0); if (away !== this.away) { this.away = away; this.cb.onAway?.(away); }
+  }
+  /** The selected drawing on both axes (0.29.0, like TradingView): the price and time it covers, and the time of its ends. */
+  private axisMarks() {
+    const d = this.sel.length === 1 ? this.ds?.items[this.sel[0]] : null, { ctx, G } = this;
+    if (!d || !this.showDrawings || !visibleOn(d, this.st.tf, this.ds!.folders) || d.kind === 'text') return;
+    const P = this.pxs(d), ys = P.map(q => q.y), xs = P.map(q => q.x), clampY = (y: number) => Math.max(0, Math.min(G.ph, y)), clampX = (x: number) => Math.max(0, Math.min(G.pw, x));
+    ctx.save(); ctx.fillStyle = GRIP; ctx.globalAlpha = 0.2;
+    if (d.kind !== 'vline') { const y0 = clampY(Math.min(...ys)), y1 = clampY(Math.max(...ys)); if (y1 > y0) ctx.fillRect(G.pw + 1, y0, G.axisW - 2, y1 - y0); }
+    if (d.kind === 'hline') { ctx.restore(); return; }
+    const x0 = clampX(Math.min(...xs)), x1 = clampX(Math.max(...xs)); if (x1 > x0) ctx.fillRect(x0, G.ph + 1, x1 - x0, G.axisH - 2);
+    ctx.globalAlpha = 1; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    const ends = [...new Map(P.map((q, i) => [Math.round(q.x), { x: q.x, g: d.pts[i].g }])).values()].sort((a, b) => a.x - b.x);
+    let right = -1e9;
+    for (const e of ends) {
+      if (e.x < -40 || e.x > G.pw + 40) continue;
+      const day = this.feed.days[Math.floor(e.g / 375)]; if (!day) continue;
+      const m = ((Math.round(e.g) % 375) + 375) % 375, t = `${day.getDate()} ${this.feed.MON[day.getMonth()]}` + (typeof this.st.tf === 'number' ? ' ' + this.feed.hhmm(m) : " '" + String(day.getFullYear()).slice(2)), w = ctx.measureText(t).width + 10;
+      let x = Math.max(w / 2, Math.min(G.pw - w / 2, e.x)); if (x - w / 2 < right + 2) x = right + 2 + w / 2; if (x + w / 2 > G.pw + 1) continue;
+      right = x + w / 2;
+      ctx.fillStyle = GRIP; ctx.fillRect(x - w / 2, G.ph + 3, w, G.axisH - 6); ctx.fillStyle = '#fff'; ctx.fillText(t, x, G.ph + G.axisH / 2 + 0.5);
+    }
+    ctx.restore();
   }
   /** Time left in the forming candle of this timeframe (sim clock; candles start at 09:15). Intraday and D only. */
   private countdown(): string | null {
@@ -357,10 +415,15 @@ export class Chart {
     ctx.fillStyle = l.pnl > 0 ? TP_COL : l.pnl < 0 ? SL_COL : C.text; ctx.fillText(l.pnlText, x + 16 + w1, y);
     ctx.restore();
   }
-  private axisTag(p: number, col: string, txt: string, cross?: boolean) {
-    const { ctx, G } = this, y = this.yOfP(p);
+  /** A selected drawing's price next to the last price: its tag moves aside instead of hiding under it (0.29.0). */
+  private asideY(p: number): number {
+    const y = this.yOfP(p), l = this.yOfP(this.feed.spot()), low = l + (this.countdown() ? 27 : 9); if (l < this.G.top || l > this.G.bot || y < l - 18 || y > low + 9) return y;
+    return y <= l ? l - 18 : low + 9;
+  }
+  private axisTag(p: number, col: string, txt: string, cross?: boolean, at?: number) {
+    const { ctx, G } = this, y = at ?? this.yOfP(p);
     ctx.fillStyle = col; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18);
-    ctx.fillStyle = '#fff'; ctx.font = (cross ? '' : '600 ') + '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(txt, G.pw + 5, y);
+    ctx.fillStyle = inkOn(col); ctx.font = (cross ? '' : '600 ') + '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(txt, G.pw + 5, y);
   }
   private hline(p: number, col: string, dash: number[], label?: string) {
     const { ctx, G } = this;
@@ -430,7 +493,7 @@ export class Chart {
   // ----- drawings -----
   private visibleDrawings(): Drawing[] {
     if (!this.ds || !this.showDrawings) return [];
-    return this.ds.list().filter(d => visibleOn(d, this.st.tf, this.ds!.folders));
+    return this.ds.order().filter(d => visibleOn(d, this.st.tf, this.ds!.folders));
   }
   private drawDrawings() {
     const list = this.visibleDrawings();
@@ -450,7 +513,7 @@ export class Chart {
     }
   }
   private drawOne(d: Drawing, sel: boolean) {
-    const { ctx, G } = this, s = d.style, P = d.pts.map(a => this.px(a));
+    const { ctx, G } = this, s = d.style, P = this.pxs(d);
     ctx.save();
     const alpha = Math.max(0.05, Math.min(1, s.opacity ?? 1));
     ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(dashOf(s)); ctx.globalAlpha = alpha;
@@ -474,17 +537,18 @@ export class Chart {
         ctx.strokeRect(x, y, w, h); break;
       }
       case 'text': {
-        const fs = s.textSize ?? 12 + s.width;
-        ctx.font = `${s.italic ? 'italic ' : ''}${s.bold === false ? 400 : s.bold ? 800 : 600} ${fs}px Manrope, Inter, sans-serif`; ctx.textBaseline = 'bottom';
+        const q = this.textBox(d, a); ctx.font = this.textFont(d); ctx.textBaseline = 'bottom';
         ctx.fillStyle = s.textColor ?? s.color;
         ctx.fillText(d.text || 'Text', a.x, a.y);
-        if (sel) { const w = ctx.measureText(d.text || 'Text').width; ctx.globalAlpha = 0.5; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(a.x - 3, a.y - fs - 5, w + 6, fs + 8); ctx.globalAlpha = alpha; }
+        if (sel || this.hover?.id === d.id) { ctx.globalAlpha = sel ? 0.9 : 0.5; ctx.strokeStyle = GRIP; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0); ctx.globalAlpha = alpha; }
         break;
       }
       case 'range': {
         const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
-        ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.lineWidth = 1;
-        const xm = (a.x + b.x) / 2; line({ x: xm, y: a.y }, { x: xm, y: b.y });
+        ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = alpha;
+        const xm = (a.x + b.x) / 2, ym = (a.y + b.y) / 2; line({ x: xm, y: a.y }, { x: xm, y: b.y }); if (w > 1) line({ x: a.x, y: ym }, { x: b.x, y: ym });
+        ctx.setLineDash([]); const tip = (px: number, py: number, dx: number, dy: number) => { ctx.beginPath(); ctx.moveTo(px - dx * 6 - dy * 4, py - dy * 6 - dx * 4); ctx.lineTo(px, py); ctx.lineTo(px - dx * 6 + dy * 4, py - dy * 6 + dx * 4); ctx.stroke(); };
+        if (h > 12) tip(xm, b.y, 0, Math.sign(b.y - a.y)); if (w > 12) tip(b.x, ym, Math.sign(b.x - a.x), 0);        // arrows from the first point to the second
         const dp = d.pts[1].p - d.pts[0].p, pct = dp / d.pts[0].p * 100;
         // bars and time from the same candles (the candle each end is in), so 19 bars on 5m read 1h 35m
         const i0 = Math.round(indexOfG(this.B, this.NB, d.pts[0].g, this.span())), i1 = Math.round(indexOfG(this.B, this.NB, d.pts[1].g, this.span()));
@@ -500,12 +564,22 @@ export class Chart {
       case 'gann': this.drawGann(d, a, b); break;
     }
     if (d.text && d.kind !== 'text' && d.kind !== 'range' && !isPatch(d.kind)) this.drawLabel(d, P);
-    if (sel) {
-      ctx.setLineDash([]); ctx.lineWidth = 1.5;
-      const hs = this.handles(d, P);
-      for (const h of hs) { ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = this.C.bg; ctx.fill(); ctx.strokeStyle = s.color; ctx.stroke(); }
-    }
+    if (sel || (this.hover?.id === d.id && this.hover.z.k !== 'fill')) this.drawGrips(d);
     ctx.restore();
+  }
+  /** The points of a drawing: round ones for its ends and corners, small squares in the middle of a box's sides (the whole side can
+   *  be dragged, the square only shows it). Grey when it is locked. They also show while the mouse is on its lines (0.29.0). */
+  private drawGrips(d: Drawing) {
+    const { ctx } = this, S = this.shapeOf(d), locked = d.id !== '_new' && !!this.ds && isLocked(d, this.ds.folders), col = locked ? this.C.axis : GRIP, z = this.hover?.id === d.id ? this.hover.z : null;
+    ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.fillStyle = this.C.bg; ctx.strokeStyle = col;
+    if (!locked && d.kind !== 'fib') for (const e of S.sides) {
+      const len = Math.hypot(e.b.x - e.a.x, e.b.y - e.a.y), on = z?.k === 'edge' && z.e === e.e;
+      if (len < 48 && !on) continue;
+      const x = (Math.max(0, Math.min(this.G.pw, e.a.x)) + Math.max(0, Math.min(this.G.pw, e.b.x))) / 2, y = (e.a.y + e.b.y) / 2;
+      if (S.grips.some(q => Math.hypot(q.x - x, q.y - y) < 14)) continue;
+      ctx.lineWidth = on ? 2.2 : 1.5; ctx.beginPath(); ctx.roundRect(x - 4, y - 4, 8, 8, 2); ctx.fill(); ctx.stroke();
+    }
+    for (const q of S.grips) { const on = z?.k === 'grip' && z.h === q.h; ctx.lineWidth = on ? 2.4 : 1.8; ctx.beginPath(); ctx.arc(q.x, q.y, on ? 6 : 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
   }
   /** Long/Short patch: TP zone, SL zone and entry line from start to end. Selected: labels with ₹, contract chip,
    *  average TP/SL times and the time ruler. Not selected: light colour and a small tag (design "Real desk"). */
@@ -666,7 +740,7 @@ export class Chart {
     }
     ctx.globalAlpha = 0.75; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeStyle = s.color;     // the swing it was drawn on
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    ctx.globalAlpha = 1; ctx.lineWidth = s.width; ctx.setLineDash(s.dash ? [6, 4] : []);
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, s.opacity ?? 1)); ctx.lineWidth = s.width; ctx.setLineDash(dashOf(s));
     ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
     const fmt = (p: number) => p.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     let lastY = -1e9;
@@ -682,7 +756,7 @@ export class Chart {
   }
   private gannLines(d: Drawing) {
     const prices = levelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => ({ l, y: this.yOfP(gannPrice(d.pts, l.v, d.reverse)) }));
-    const times = tlevelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => ({ l, x: this.px({ g: gannTime(d.pts, l.v), p: d.pts[0].p }).x }));
+    const [a, b] = this.pxs(d), times = tlevelsOf(d).filter(l => l.on).sort((x, y) => x.v - y.v).map(l => ({ l, x: a.x + (b.x - a.x) * l.v }));   // between the two ends, as they are on this timeframe
     return { prices, times };
   }
   private drawGann(d: Drawing, a: Pt, b: Pt) {
@@ -692,7 +766,7 @@ export class Chart {
       ctx.globalAlpha = 0.08; ctx.fillStyle = prices[i + 1].l.color;
       ctx.fillRect(x0, Math.min(prices[i].y, prices[i + 1].y), x1 - x0, Math.abs(prices[i + 1].y - prices[i].y));
     }
-    ctx.globalAlpha = 1;
+    const alpha = ctx.globalAlpha = Math.max(0.05, Math.min(1, s.opacity ?? 1));
     ctx.font = '600 10px Manrope, Inter, sans-serif';
     let lastY = -1e9;                                                 // labels that would overlap are skipped (zoomed out)
     for (const { l, y } of [...prices].sort((q, r) => q.y - r.y)) {
@@ -710,82 +784,66 @@ export class Chart {
       ctx.textBaseline = 'top'; ctx.fillText(t, x, y1 + 3);
     }
     ctx.textAlign = 'left';
-    ctx.strokeStyle = s.color; ctx.setLineDash([]); ctx.lineWidth = 1; ctx.globalAlpha = 0.9; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1;
+    ctx.strokeStyle = s.color; ctx.setLineDash([]); ctx.globalAlpha = alpha; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1;
   }
-  /** Topmost drawing under a point: which handle (index) or the body (-1). */
-  private hitDrawing(p: Pt): { d: Drawing; handle: number } | null {
-    const list = this.visibleDrawings(), tol = 6, G = this.G;
-    const chosen = list.filter(d => this.sel.includes(d.id));
-    const order = [...chosen.reverse(), ...list.filter(d => !this.sel.includes(d.id)).reverse()];
-    for (const d of order) {
-      const P = d.pts.map(a => this.px(a)), [a, b] = P;
-      const hp = this.handles(d, P);
-      if (this.sel.includes(d.id)) { const h = hp.findIndex(q => Math.hypot(q.x - p.x, q.y - p.y) <= 8); if (h >= 0) return { d, handle: h }; }
-      let hit = false;
-      switch (d.kind) {
-        case 'trend': case 'arrow': hit = distToSegment(p, a, b) <= tol; break;
-        case 'ray': hit = distToSegment(p, a, extendRay(a, b, G.pw, G.ph)) <= tol; break;
-        case 'hline': hit = Math.abs(p.y - a.y) <= tol; break;
-        case 'hray': hit = p.x >= a.x - tol && Math.abs(p.y - a.y) <= tol; break;
-        case 'vline': hit = Math.abs(p.x - a.x) <= tol; break;
-        case 'rect': case 'range': {
-          const x0 = Math.min(a.x, b.x), x1 = d.kind === 'rect' && d.extend ? G.pw : Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
-          const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
-          const edge = inside && (Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol);
-          hit = d.kind === 'range' || d.style.fill ? inside : edge; break;
-        }
-        case 'fib': {
-          const L = this.fibLines(d), { x0, x1 } = this.fibX(d, a, b), inX = p.x >= x0 - tol && p.x <= x1 + tol;
-          const ys = L.map(q => q.y), top = Math.min(...ys), bot = Math.max(...ys);
-          hit = distToSegment(p, a, b) <= tol || (inX && (L.some(q => Math.abs(q.y - p.y) <= tol) || (d.style.fill && L.length > 1 && p.y >= top && p.y <= bot)));
-          break;
-        }
-        case 'long': case 'short': {
-          const q = this.patchBox(d);
-          hit = p.x >= q.x0 - tol && p.x <= q.x1 + tol && p.y >= q.top - tol && p.y <= q.bot + tol;
-          break;
-        }
-        case 'gann': {
-          const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
-          const inside = p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol;
-          const { prices, times } = this.gannLines(d);
-          hit = inside && (d.style.fill || Math.abs(p.x - x0) <= tol || Math.abs(p.x - x1) <= tol || Math.abs(p.y - y0) <= tol || Math.abs(p.y - y1) <= tol
-            || prices.some(q => Math.abs(q.y - p.y) <= tol) || times.some(q => Math.abs(q.x - p.x) <= tol));
-          break;
-        }
-        case 'text': {
-          this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`;
-          const w = this.ctx.measureText(d.text || 'Text').width;
-          hit = p.x >= a.x - 3 && p.x <= a.x + w + 3 && p.y >= a.y - 18 - d.style.width && p.y <= a.y + 3; break;
-        }
+  private textFont(d: Drawing) { const s = d.style; return `${s.italic ? 'italic ' : ''}${s.bold === false ? 400 : s.bold ? 800 : 600} ${s.textSize ?? 12 + s.width}px Manrope, Inter, sans-serif`; }
+  /** The box around a text drawing, from the font it is written in (before 0.29.0 a big text could only be grabbed at its foot). */
+  private textBox(d: Drawing, a: Pt): Box {
+    this.ctx.font = this.textFont(d); const fs = d.style.textSize ?? 12 + d.style.width, w = this.ctx.measureText(d.text || 'Text').width;
+    return { x0: a.x - 3, y0: a.y - fs - 5, x1: a.x + w + 3, y1: a.y + 3 };
+  }
+  /** What can be grabbed on a drawing (hit.ts): the same description for the mouse, fingers, the points shown and area selection. */
+  private shapeOf(d: Drawing): Shape {
+    const G = this.G, P = this.pxs(d), [a, b] = P, s = emptyShape(), chosen = this.sel.includes(d.id);
+    const grip = (h: number, q: Pt, cur = 'pointer') => s.grips.push({ h, x: q.x, y: q.y, cur });
+    const side = (e: Edge, x0: number, y0: number, x1: number, y1: number) => s.sides.push({ e, a: { x: x0, y: y0 }, b: { x: x1, y: y1 }, cur: y0 === y1 ? 'ns-resize' : 'ew-resize' });
+    switch (d.kind) {
+      case 'trend': case 'ray': case 'arrow': {
+        const right = d.kind === 'ray' || (d.kind === 'trend' && d.extendRight), left = d.kind === 'trend' && d.extendLeft;
+        s.lines.push([left ? extendRay(b, a, G.pw, G.ph) : a, right ? extendRay(a, b, G.pw, G.ph) : b]); grip(0, a); grip(1, b); break;
       }
-      if (!hit && d.text && d.kind !== 'text' && d.kind !== 'range') { const r = this.labelBox(d, P); hit = !!r && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
-      if (hit) return { d, handle: -1 };
+      case 'hline': s.cur = 'ns-resize'; s.lines.push([{ x: 0, y: a.y }, { x: G.pw, y: a.y }]); grip(0, { x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }, 'ns-resize'); break;
+      case 'hray': s.lines.push([a, { x: G.pw, y: a.y }]); grip(0, a, 'move'); break;
+      case 'vline': s.cur = 'ew-resize'; s.lines.push([{ x: a.x, y: 0 }, { x: a.x, y: G.ph }]); grip(0, { x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }, 'ew-resize'); break;
+      case 'rect': case 'gann': case 'range': {
+        const q = boxOf(a, b), on = d.kind === 'rect' && !!d.extend, x1 = on ? Math.max(q.x1, G.pw) : q.x1, mid = { x: (q.x0 + q.x1) / 2, y: (q.y0 + q.y1) / 2 };
+        const far = on ? (a.x >= b.x ? 0 : 1) : -1;                       // a zone that runs on to the right edge has no right side to drag
+        [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }].forEach((c, h) => { if ((h === 0 || h === 2 ? 0 : 1) !== far) grip(h, c, cornerCursor(c, mid)); });
+        side('y0', q.x0, a.y, x1, a.y); side('y1', q.x0, b.y, x1, b.y);
+        if (far !== 0) side('x0', a.x, q.y0, a.x, q.y1); if (far !== 1) side('x1', b.x, q.y0, b.x, q.y1);
+        if (d.kind === 'gann') { const L = this.gannLines(d); for (const l of L.prices) s.lines.push([{ x: q.x0, y: l.y }, { x: q.x1, y: l.y }]); for (const l of L.times) s.lines.push([{ x: l.x, y: q.y0 }, { x: l.x, y: q.y1 }]); }
+        if (d.kind === 'range' || d.style.fill || chosen) s.fill = { ...q, x1 };
+        break;
+      }
+      case 'fib': {
+        const L = this.fibLines(d), { x0, x1 } = this.fibX(d, a, b), mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        grip(0, a, cornerCursor(a, mid)); grip(1, b, cornerCursor(b, mid)); s.lines.push([a, b]);
+        for (const l of L) { if (Math.abs(l.y - a.y) < 0.5) side('y0', x0, a.y, x1, a.y); else if (Math.abs(l.y - b.y) < 0.5) side('y1', x0, b.y, x1, b.y); else s.lines.push([{ x: x0, y: l.y }, { x: x1, y: l.y }]); }
+        if (d.style.fill || chosen) { const ys = [a.y, b.y, ...L.map(l => l.y)]; s.fill = { x0, x1, y0: Math.min(...ys), y1: Math.max(...ys) }; }
+        break;
+      }
+      case 'long': case 'short': {
+        const q = this.patchBox(d), xs = P[0].x, xe = P[1].x, mid = { x: (xs + xe) / 2, y: (q.top + q.bot) / 2 };
+        [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }, { x: xs, y: q.yE }].forEach((c, h) => grip(h, c, h === 0 ? 'ew-resize' : h === 5 ? 'move' : cornerCursor(c, mid)));
+        side('tp', xs, q.yT, xe, q.yT); side('sl', xs, q.yS, xe, q.yS); side('en', xs, q.yE, xe, q.yE); side('l', xs, q.top, xs, q.bot); side('r', xe, q.top, xe, q.bot);
+        s.fill = { x0: q.x0, x1: q.x1, y0: q.top, y1: q.bot }; s.solid = true; break;
+      }
+      case 'text': s.fill = this.textBox(d, a); s.solid = true; break;
     }
-    return null;
+    if (d.text && d.kind !== 'text' && d.kind !== 'range' && !isPatch(d.kind)) { const r = this.labelBox(d, P); if (r) s.labels.push({ x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h }); }
+    return s;
   }
+  /** Drawings on screen, from the top one down, as the mouse sees them. */
+  private candidates(only?: string[]): Candidate[] {
+    if (!this.ds) return [];
+    return this.visibleDrawings().filter(d => !only || only.includes(d.id)).reverse().map(d => ({ id: d.id, shape: this.shapeOf(d), selected: this.sel.includes(d.id), locked: isLocked(d, this.ds!.folders) }));
+  }
+  /** Does pressing here drag the drawing? Its inside only when it is selected (a patch or a text always); otherwise the chart scrolls. */
+  private grabs(h: Hit | null) { return !!h && (h.z.k !== 'fill' || h.selected || !!this.ds && ['long', 'short', 'text'].includes(this.ds.items[h.id]?.kind)); }
   /** A drawing's extent on screen, for selection by area. */
-  private extent(d: Drawing): { x0: number; y0: number; x1: number; y1: number } {
-    const G = this.G, P = d.pts.map(a => this.px(a)), [a, b] = P;
-    let q: Pt[] = P;
-    if (d.kind === 'hline') q = [{ x: 0, y: a.y }, { x: G.pw, y: a.y }];
-    else if (d.kind === 'hray') q = [a, { x: G.pw, y: a.y }];
-    else if (d.kind === 'vline') q = [{ x: a.x, y: 0 }, { x: a.x, y: G.ph }];
-    else if (d.kind === 'ray') q = [a, extendRay(a, b, G.pw, G.ph)];
-    else if (d.kind === 'rect' && d.extend) q = [a, b, { x: G.pw, y: a.y }];
-    else if (isPatch(d.kind)) { const q = this.patchBox(d); return { x0: q.x0, y0: q.top, x1: q.x1, y1: q.bot }; }
-    else if (d.kind === 'fib') { const { x0, x1 } = this.fibX(d, a, b); q = [a, b, ...this.fibLines(d).flatMap(l => [{ x: x0, y: l.y }, { x: x1, y: l.y }])]; }
-    else if (d.kind === 'text') { this.ctx.font = `600 ${12 + d.style.width}px Manrope, Inter, sans-serif`; q = [a, { x: a.x + this.ctx.measureText(d.text || 'Text').width, y: a.y - 16 }]; }
+  private extent(d: Drawing): Box {
+    const s = this.shapeOf(d), q: Pt[] = [...s.grips, ...s.sides.flatMap(e => [e.a, e.b]), ...s.lines.flat(), ...(s.fill ? [{ x: s.fill.x0, y: s.fill.y0 }, { x: s.fill.x1, y: s.fill.y1 }] : [])];
     return { x0: Math.min(...q.map(v => v.x)), y0: Math.min(...q.map(v => v.y)), x1: Math.max(...q.map(v => v.x)), y1: Math.max(...q.map(v => v.y)) };
-  }
-  /** Round handles of a drawing: rectangles have four corners. */
-  private handles(d: Drawing, P: Pt[]): Pt[] {
-    const G = this.G, [a, b] = P;
-    if (d.kind === 'hline') return [{ x: Math.min(G.pw - 12, Math.max(12, a.x)), y: a.y }];
-    if (d.kind === 'vline') return [{ x: a.x, y: Math.min(G.ph - 12, Math.max(12, a.y)) }];
-    if (d.kind === 'rect' || d.kind === 'gann') return [a, b, { x: a.x, y: b.y }, { x: b.x, y: a.y }];
-    if (isPatch(d.kind)) { const q = this.patchBox(d), xs = P[0].x, xe = P[1].x; return [{ x: xe, y: q.yE }, { x: xs, y: q.yT }, { x: xe, y: q.yT }, { x: xs, y: q.yS }, { x: xe, y: q.yS }, { x: xs, y: q.yE }]; }
-    return P;
   }
   /** Where a drawing's label goes (its words above a line, inside a zone's top-left corner). */
   /** The font of a drawing's label (0.18.0: size, bold, italic from its settings; 12 px semi-bold before). */
@@ -829,7 +887,7 @@ export class Chart {
   private finishCreate() {
     const c = this.creating; if (!c || !this.ds) return;
     this.creating = null;
-    if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.oneShot = null; this.tool = null; this.cv.style.cursor = ''; this.cb.onToolDone?.(); this.draw(); return; }
+    if (c.kind === 'text') { this.cb.onTextRequest?.({ anchor: c.a }); this.oneShot = null; this.tool = null; this.cb.onToolDone?.(); this.setCursor(this.st.cross); this.draw(); return; }
     const now = new Date().toISOString();
     const keep = this.stay && !isPatch(c.kind);
     const os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); if (!keep) this.oneShot = null;
@@ -846,80 +904,245 @@ export class Chart {
     if (os?.textV) d.textV = os.textV;
     if (isPatch(c.kind) && this.patchFactory) Object.assign(d, this.patchFactory(c.kind, c.a));
     if (keep) { this.ds.add(d); this.draw(); return; }               // stay in drawing mode: the next click starts the next one
-    this.ds.add(d); this.tool = null; this.cv.style.cursor = ''; this.select(d.id); this.cb.onToolDone?.(); this.draw();
+    this.ds.add(d); this.tool = null; this.select(d.id); this.cb.onToolDone?.(); this.setCursor(this.st.cross); this.draw();
   }
 
-  // ----- interactions -----
+  // ----- interactions (0.29.0: checked against TradingView's own chart, step by step) -----
   reset() { const v = this.view || this.getView(); v.bw = this.st.type === 'flow' ? (this.isMobile() ? 70 : 96) : (this.isMobile() ? 6 : 8); v.end = null; v.autoY = true; this.draw(); }
   /** Back to the latest candle with the normal right margin. */
   goLive() { this.getView().end = null; this.draw(); }
+  /** The days this timeframe has candles for, as yyyy-mm-dd. */
+  dateRange(): { first: string; last: string } | null {
+    const b = this.feed.bars(this.st.tf), day = (i: number) => isoDay(this.feed.days[b.bars[i].d]); return b.n ? { first: day(0), last: day(b.n - 1) } : null;
+  }
+  /** Go to date (Alt+G): that day and time in the middle, with the crosshair on its candle until the mouse moves. A weekend or a
+   *  holiday goes to the next trading day. */
+  goToDate(date: string, time: string) {
+    this.draw(); const days = this.feed.days, B = this.B, NB = this.NB; if (!NB) return;
+    const [h, m] = time.split(':').map(Number), min = Math.max(0, Math.min(374, (h || 0) * 60 + (m || 0) - 555)), end = B[NB - 1].d; let d = B[0].d; while (d < end && isoDay(days[d]) < date) d++;
+    const i = Math.max(0, Math.min(NB - 1, Math.floor(indexOfG(B, NB, d * 375 + min, this.span()) + 1e-6)));
+    this.stopGlide(); this.view.autoY = true; this.setEnd(i + this.G.pw / this.view.bw / 2); this.draw(); this.st.cross = { x: this.xOfI(i), y: this.yOfP(B[i].c) }; this.draw();
+  }
+  /** The chart as a picture, without the crosshair (Alt+S). */
+  snapshot(): Promise<Blob | null> {
+    const cross = this.st.cross, hover = this.hover; this.st.cross = null; this.hover = null; this.draw();
+    const p = new Promise<Blob | null>(done => this.cv.toBlob(done, 'image/png')); this.st.cross = cross; this.hover = hover; this.draw(); return p;
+  }
+  /** Keyboard: scroll by candles (negative = back in time) or by screens. */
+  scrollBars(n: number) { if (!this.G) return; this.stopGlide(); this.setEnd((this.view.end as number) + n); this.requestDraw(); }
+  scrollScreens(n: number) { if (this.G) this.scrollBars(Math.round(n * this.G.pw / this.view.bw)); }
+  /** Zoom the time axis. The right edge stays where it is; with `atX` the candle under that pixel stays (Ctrl + wheel, pinch). */
+  zoomBy(f: number, atX?: number) {
+    const G = this.G, v = this.view; if (!G) return;
+    this.stopGlide(); const x = atX == null ? 0 : Math.min(atX, G.pw), i = this.iOfX(x);
+    v.bw = Math.max(MIN_BW, Math.min(220, v.bw * f));
+    this.setEnd(atX == null ? v.end as number : i - 0.5 + (G.pw - x) / v.bw); this.requestDraw();
+  }
+  private nudged = { at: 0, ids: '' };
+  /** Arrow keys with drawings selected: one candle sideways; up and down about one pixel, as a round number of points. False when
+   *  nothing is selected (then the chart scrolls). Pressing again within a second belongs to the same undo step. */
+  nudge(dx: number, dy: number): boolean {
+    const ds = this.ds; if (!ds || !this.G || !this.sel.some(id => ds.items[id])) return false;
+    const ids = this.sel.filter(id => ds.items[id] && !isLocked(ds.items[id], ds.folders)); if (!ids.length) return true;
+    if (dx && ids.every(id => ds.items[id].kind === 'hline')) return false;
+    const now = performance.now(), key = ids.join(); if (now - this.nudged.at > 1000 || this.nudged.ids !== key) ds.checkpoint();
+    this.nudged = { at: now, ids: key };
+    const step = nudgeStep(1 / this.ppp()); ds.updateMany(ids, d => ({ pts: this.shifted(d, d.pts, dx, dy * step) }), false); this.requestDraw(); return true;
+  }
+  /** Points moved by whole candles and by an amount of points. A patch keeps its length in minutes (on 1h and 4h the last candle of
+   *  a day is shorter); nothing goes before the first candle. */
+  private shifted(d: Drawing, pts: Anchor[], dIdx: number, dP: number): Anchor[] {
+    const sp = this.span(), at = pts.map(q => indexOfG(this.B, this.NB, q.g, sp)), n = Math.max(dIdx, -Math.min(...at)), p = (x: number) => Math.round((x + dP) * 100) / 100;
+    const g = (i: number) => (n ? gOfIndex(this.B, this.NB, at[i] + n, sp) : pts[i].g);
+    if (isPatch(d.kind)) { const dG = Math.round(g(0) - pts[0].g); return pts.map(q => ({ g: q.g + dG, p: p(q.p) })); }
+    return pts.map((q, i) => ({ g: g(i), p: p(q.p) }));
+  }
+  private stopGlide() { if (this.glide) { cancelAnimationFrame(this.glide); this.glide = 0; } }
+  /** A finger that lets go while scrolling: the chart runs on a little and slows down. */
+  private startGlide(v: number) {
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let t = performance.now();
+    const step = () => {
+      const now = performance.now(), dt = Math.min(50, now - t); t = now; v *= Math.exp(-dt / 325);
+      if (Math.abs(v) * this.view.bw < 0.02) { this.glide = 0; this.cb.onViewChange?.(); return; }
+      this.setEnd((this.view.end as number) + v * dt); this.draw(); this.glide = requestAnimationFrame(step);
+    };
+    this.glide = requestAnimationFrame(step);
+  }
+  private endPress() { if (this.press) { clearTimeout(this.press.timer); this.press = null; } }
   private pos = (e: { clientX: number; clientY: number }) => { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+
+  private updateHover(p: Pt) {
+    const G = this.G;
+    this.hover = this.ds && this.showDrawings && !this.tool && !this.pick && G && p.x < G.pw && p.y < G.ph ? pickZone(this.candidates(), p, MOUSE) : null;
+  }
+  /** The mouse pointer says what a press would do: scroll (cross), move, resize a side or a corner, copy (Ctrl), scale an axis. */
+  private setCursor(p: Pt | null) {
+    const G = this.G, g = this.drag, h = this.hover; let c = 'crosshair';
+    if (g?.k === 'pan') c = g.moved ? 'grabbing' : 'crosshair';
+    else if (g?.k === 'move') c = g.on ? 'grabbing' : 'move';
+    else if (g?.k === 'part') c = g.cur;
+    else if (g?.k === 'y') c = 'ns-resize';
+    else if (g?.k === 'x') c = 'ew-resize';
+    else if (p && G && p.x > G.pw && p.y <= G.ph) c = 'ns-resize';
+    else if (p && G && p.y > G.ph) c = 'ew-resize';
+    else if (this.tool || this.pick) c = 'crosshair';
+    else if (h && this.grabs(h)) c = h.locked ? 'pointer' : this.mods.ctrl ? 'copy' : h.z.cur;
+    if (this.cv.style.cursor !== c) this.cv.style.cursor = c;
+  }
+
+  /** A drag on a drawing reached p. Everything is worked out from where it was at the start, so dragging back gives it back exactly.
+   *  The undo step is made at the first real move, not at the press: a click on a drawing is not a change. */
+  private dragTo(p: Pt) {
+    let g = this.drag; const ds = this.ds; if (!g || !ds) return;
+    if (!g.on) {
+      if (Math.hypot(p.x - g.x0, p.y - g.y0) < (g.touch ? 8 : 3)) return;
+      if (g.k === 'ctrl') {                                              // Ctrl + drag: the copy moves, the original stays
+        const from = this.sel.includes(g.id) ? this.sel : [g.id], ids = this.cb.onClone?.(from) ?? [];
+        if (!ids.length) { this.drag = null; return; }
+        this.select(ids); g = this.drag = { k: 'move', ids, x0: g.x0, y0: g.y0, pts: this.pointsOf(ids), copy: true };
+      } else ds.checkpoint();
+      g.on = true;
+    }
+    if (g.k === 'move') {
+      let dx = p.x - g.x0, dy = p.y - g.y0;
+      if (this.mods.shift) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }         // Shift: only sideways or only up and down
+      let dP = tickP(this.pOfY(g.y0 + dy) - this.pOfY(g.y0));
+      const lead = (g.ids as string[]).map(id => ds.items[id]).find(d => d && isPatch(d.kind));     // Ctrl: a patch's entry snaps to an open trade's entry level (0.14.0)
+      if (lead && !g.copy) { const e0 = (g.pts[lead.id] as Anchor[])[0].p, s = this.snapToEntry(e0 + dP); if (s != null) dP = s - e0; }
+      const dI = Math.round(dx / this.view.bw);
+      ds.updateMany(g.ids, d => ({ pts: this.shifted(d, g.pts[d.id], dI, dP) }), false); return;
+    }
+    const d = ds.items[g.id], from = g.pts as Anchor[]; if (!d) { this.drag = null; return; }
+    const q = { x: p.x + g.ox, y: p.y + g.oy }, k = d.kind; let pts: Anchor[];
+    if (g.e) { const at = this.anchorAt(q.x, q.y); pts = isPatch(k) ? movePatchSide(k, from, g.e, at) : moveEdge(from, g.e, at); }
+    else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at) : movePatchHandle(k, from, g.h, at); }
+    else if (k === 'rect' || k === 'gann' || k === 'range') {
+      const [a, b] = from, fixed: Anchor = g.h === 0 ? b : g.h === 1 ? a : g.h === 2 ? { g: b.g, p: a.p } : { g: a.g, p: b.p };
+      pts = moveRectCorner(from, g.h, this.linePoint(k, fixed, q.x, q.y));
+    } else {
+      const at = from.length === 2 ? this.linePoint(k, from[1 - g.h], q.x, q.y) : this.anchorAt(q.x, q.y);
+      pts = from.map(x => ({ ...x }));
+      if (k === 'hline') pts[0].p = at.p; else if (k === 'vline') pts[0].g = at.g; else pts[g.h] = at;
+    }
+    ds.update(d.id, { pts }, false);
+  }
+  private pointsOf(ids: string[]) { return Object.fromEntries(ids.map(id => [id, this.ds!.items[id].pts.map(q => ({ ...q }))])); }
+
+  /** The menu for a place on the chart; for a drawing when its lines, or a selected drawing or a patch, are under it. */
+  private openMenu(e: { clientX: number; clientY: number }) {
+    const p = this.pos(e), G = this.G, inside = !!G && p.x < G.pw && p.y < G.ph;
+    const hit = inside && this.ds && this.showDrawings ? pickZone(this.candidates(), p, this.pointerTouch ? TOUCH : MOUSE) : null, id = hit && this.grabs(hit) ? hit.id : null;
+    if (id && !this.sel.includes(id)) this.select(id);
+    this.cb.onContext?.({ x: e.clientX, y: e.clientY, price: inside ? tickP(this.pOfY(p.y)) : null,
+      g: inside && this.NB ? this.B[Math.max(0, Math.min(this.NB - 1, Math.round(this.iOfX(p.x))))].g : null, ...(id ? { drawing: id } : {}) });
+  }
+  private pointerTouch = false;
+  private lastTap = { at: 0, x: 0, y: 0 };
+
+  /** Double-click: settings of the drawing there; the price axis: automatic scale; the time axis: the normal view. */
+  private twice(p: Pt) {
+    if (!this.G) return;
+    if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset();
+    else if (this.ds && this.showDrawings && !this.tool && !this.pick) {
+      const hit = pickZone(this.candidates(), p, this.pointerTouch ? TOUCH : MOUSE), d = hit && this.ds.items[hit.id]; if (!d || isPatch(d.kind)) return;
+      if (this.cb.onDrawingSettings) this.cb.onDrawingSettings(d.id, d.kind === 'text' ? 'text' : 'style');
+      else if (d.kind === 'text' && !isLocked(d, this.ds.folders)) this.cb.onTextRequest?.({ id: d.id });
+    }
+  }
+  /** A finger's tap; two quick ones at one place are a double-click. */
+  private tapped(p: Pt) {
+    const l = this.lastTap, now = performance.now();
+    if (now - l.at < 350 && Math.hypot(p.x - l.x, p.y - l.y) < 24) { this.lastTap = { at: 0, x: 0, y: 0 }; this.twice(p); } else this.lastTap = { at: now, x: p.x, y: p.y };
+  }
+
   private bind() {
     const cv = this.cv;
     cv.addEventListener('contextmenu', e => {
-      e.preventDefault(); const p = this.pos(e);
+      e.preventDefault(); if (this.pointerTouch) return;                       // fingers: the long press below opens it
       if (this.suppressMenu || this.area) { this.suppressMenu = false; return; }       // the right button made an area selection
-      if (this.cb.onContext) this.cb.onContext({ x: e.clientX, y: e.clientY, price: this.G && p.x < this.G.pw && p.y < this.G.ph ? this.pOfY(p.y) : null,
-        g: this.G && this.NB && p.x < this.G.pw && p.y < this.G.ph ? this.B[Math.max(0, Math.min(this.NB - 1, Math.round(this.iOfX(p.x))))].g : null });
+      if (this.tool) { if (!this.cancelDrawing()) { this.setTool(null); this.cb.onToolDone?.(); } return; }     // right-click puts the tool down, like Esc
+      this.openMenu(e);
     });
     cv.addEventListener('pointerdown', e => {
-      this.setMods(e);
+      this.setMods(e); this.stopGlide(); this.pointerTouch = e.pointerType === 'touch';
+      const p = this.pos(e), touch = this.pointerTouch; this.lastP = p;
       if (e.button === 2) {                                            // Ctrl + right-drag: select drawings in an area
         if (this.ds && this.showDrawings && !this.tool && this.mods.ctrl && this.G) {
-          const p0 = this.pos(e); cv.setPointerCapture(e.pointerId);
-          this.area = { x0: p0.x, y0: p0.y, x1: p0.x, y1: p0.y, add: true, right: true }; this.drag = { k: 'area' };
+          cv.setPointerCapture(e.pointerId);
+          this.area = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: true, right: true }; this.drag = { k: 'area' };
         }
         return;
       }
-      cv.setPointerCapture(e.pointerId); const p = this.pos(e); this.pointers.set(e.pointerId, p);
-      if (this.pointers.size === 2) { const [a, b] = [...this.pointers.values()]; this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), bw0: this.view.bw, ci: this.iOfX((a.x + b.x) / 2), cx: (a.x + b.x) / 2 }; this.drag = null; return; }
+      cv.setPointerCapture(e.pointerId); this.pointers.set(e.pointerId, p); this.endPress();
+      if (touch) (document.activeElement as HTMLElement | null)?.blur?.();                         // the phone keyboard closes (touchend below keeps the browser from doing it)
+      if (this.pointers.size === 2) {                                   // second finger: zoom; what the first one had started is taken back
+        this.cancelDrawing(); const [a, b] = [...this.pointers.values()];
+        this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), bw0: this.view.bw, ci: this.iOfX((a.x + b.x) / 2), cx: (a.x + b.x) / 2 }; this.drag = null; return;
+      }
       if (!this.G) return;
       const G = this.G, view = this.view;
-      if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; return; }
-      if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; return; }
-      if (this.pick) { this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() }; return; }   // choosing a replay start: drag scrolls, a click chooses
+      if (p.x > G.pw) { this.drag = { k: 'y', y0: p.y, a: view.autoY ? G.ymin : view.ymin, b: view.autoY ? G.ymax : view.ymax }; this.setCursor(p); return; }
+      if (p.y > G.ph) { this.drag = { k: 'x', x0: p.x, bw0: view.bw }; this.setCursor(p); return; }
+      const pan = (click: string | null = null) => { this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, click, touch, trail: [[performance.now(), view.end]] }; };
+      if (touch && !this.tool && !this.pick) {                          // long press: the crosshair under the finger; let go without moving: the menu
+        this.press = { e: { clientX: e.clientX, clientY: e.clientY }, timer: setTimeout(() => {
+          const at = this.press; this.press = null; if (!at || !this.drag || this.drag.on || this.drag.moved) return;
+          this.drag = { k: 'cross', x0: p.x, y0: p.y, moved: false, e: at.e }; this.st.cross = p; navigator.vibrate?.(12); this.draw();
+        }, 450) };
+      }
+      if (e.button === 1) { e.preventDefault(); pan(); return; }        // the middle button always scrolls, whatever is under it
+      if (this.pick) { pan(); return; }                                 // choosing a replay start: drag scrolls, a click chooses
       if (this.quick && !this.quick.done) { this.quick.b = this.anchorAt(p.x, p.y); this.quick.done = true; this.draw(); return; }   // quick measure: second click
       if (this.quick) { this.quick = null; this.requestDraw(); }                                                                     // any later click clears it
-      if (this.mods.shift && !this.tool && e.pointerType !== 'touch') { const q = this.anchorAt(p.x, p.y); this.quick = { a: q, b: { ...q }, done: false, x0: p.x, y0: p.y, dragged: false }; this.draw(); return; }
-      if (this.ds && this.tool) {                                   // drawing: by dragging, or click then click
+      if (this.ds && this.tool) {                                      // drawing: by dragging, or click then click
         const a = this.anchorAt(p.x, p.y);
-        if (this.creating) { this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y); this.finishCreate(); return; }
+        if (this.creating) {
+          if (Math.hypot(p.x - this.creating.x0, p.y - this.creating.y0) < 4) return;                 // a double click is not a second point
+          this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y); this.finishCreate(); return;
+        }
         this.creating = { kind: this.tool, a, b: a, moved: false, x0: p.x, y0: p.y };
         if (toolPoints(this.tool) === 1) { this.finishCreate(); return; }
         this.drag = { k: 'create' }; this.draw(); return;
       }
-      if (this.ds && this.showDrawings) {
-        const hit = this.hitDrawing(p);
-        if (this.mods.ctrl) {                                          // Ctrl + click: add or remove; Ctrl + drag: select an area
-          if (hit) { this.select(this.sel.includes(hit.d.id) ? this.sel.filter(x => x !== hit.d.id) : [...this.sel, hit.d.id]); return; }
-          this.area = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: true, right: false }; this.drag = { k: 'area' }; return;
-        }
-        if (hit) {
-          const group = this.sel.length > 1 && this.sel.includes(hit.d.id) && hit.handle < 0;
-          if (!group) this.select(hit.d.id);
-          const ids = (group ? this.sel : [hit.d.id]).filter(id => this.ds!.items[id] && !isLocked(this.ds!.items[id], this.ds!.folders));
-          if (ids.length) {
-            this.ds.checkpoint();
-            this.drag = hit.handle >= 0 && ids.includes(hit.d.id) ? { k: 'handle', id: hit.d.id, h: hit.handle }
-              : { k: 'move', ids, x0: p.x, y0: p.y, pts: Object.fromEntries(ids.map(id => [id, this.ds!.items[id].pts.map(q => ({ ...q }))])), moved: false };
-            this.draw(); return;
-          }
-        } else if (this.sel.length) this.select(null);
+      const usable = !!this.ds && this.showDrawings, all = usable ? this.candidates() : [];
+      // a finger moves only what is selected (a tap selects), so scrolling on a phone never shifts a level by accident
+      const hit = !usable ? null : touch ? pickZone(all.filter(c => c.selected), p, TOUCH) : pickZone(all, p, MOUSE);
+      if (this.mods.shift && !touch && !(hit?.selected && this.grabs(hit))) {
+        const q = this.anchorAt(p.x, p.y); this.quick = { a: q, b: { ...q }, done: false, x0: p.x, y0: p.y, dragged: false }; this.draw(); return;
       }
-      this.drag = { k: 'pan', x0: p.x, y0: p.y, end0: view.end, a: G.ymin, b: G.ymax, moved: false, t0: performance.now() };
+      if (usable && this.mods.ctrl && !touch) {                         // Ctrl on a drawing: click adds or removes it, drag makes a copy; on the empty chart: select an area
+        if (this.grabs(hit)) { this.drag = { k: 'ctrl', id: hit!.id, x0: p.x, y0: p.y }; return; }
+        this.area = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: true, right: false }; this.drag = { k: 'area', click: hit?.id }; return;
+      }
+      if (hit && this.grabs(hit)) {
+        const many = this.sel.length > 1 && hit.selected; if (!many) this.select(hit.id);
+        const ids = (many ? this.sel : [hit.id]).filter(id => this.ds!.items[id] && !isLocked(this.ds!.items[id], this.ds!.folders)), z = hit.z;
+        if (!ids.length) { pan(hit.id); return; }                        // locked: the chart scrolls
+        if (!many && (z.k === 'grip' || z.k === 'edge')) {
+          const s = this.shapeOf(this.ds!.items[hit.id]); let ox = 0, oy = 0;   // from the finger or pointer to the point itself: it does not jump
+          if (z.k === 'grip') { const q = s.grips.find(x => x.h === z.h)!; ox = q.x - p.x; oy = q.y - p.y; }
+          else { const q = s.sides.find(x => x.e === z.e)!; if (q.a.y === q.b.y) oy = q.a.y - p.y; else ox = q.a.x - p.x; }
+          this.drag = { k: 'part', id: hit.id, h: z.k === 'grip' ? z.h : -1, e: z.k === 'edge' ? z.e : null, cur: z.cur, ox, oy, x0: p.x, y0: p.y, pts: this.pointsOf([hit.id])[hit.id], on: false, touch };
+        } else this.drag = { k: 'move', ids, x0: p.x, y0: p.y, pts: this.pointsOf(ids), on: false, touch, inside: z.k === 'fill' };
+        this.draw(); return;
+      }
+      const tap = touch ? pickZone(all, p, { grip: 16, line: 12 }) : null;
+      pan(tap && tap.z.k !== 'fill' ? tap.id : smallestFill(all, p));      // a click selects the zone under it, a drag scrolls the chart
     });
     cv.addEventListener('pointermove', e => {
-      const p = this.pos(e); if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
-      this.setMods(e);
-      const view = this.view, G = this.G;
+      const p = this.pos(e), view = this.view, G = this.G, mouse = e.pointerType !== 'touch'; if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
+      this.setMods(e); this.lastP = p;
       if (this.pinch && this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
         view.bw = Math.max(MIN_BW, Math.min(220, this.pinch.bw0 * d / Math.max(10, this.pinch.d0)));
         this.setEnd(this.pinch.ci - 0.5 + (G.pw - this.pinch.cx) / view.bw); this.draw(); return;
       }
-      if (e.pointerType === 'mouse' || this.drag) this.st.cross = p;
-      if (this.cb.onCross && G && e.pointerType === 'mouse') this.cb.onCross(p.x < G.pw && p.y > G.top && p.y < G.bot && this.NB ? { g: gOfIndex(this.B, this.NB, this.iOfX(p.x), this.span()), p: this.pOfY(p.y) } : null);
       const drag = this.drag;
+      if (this.press && Math.hypot(e.clientX - this.press.e.clientX, e.clientY - this.press.e.clientY) > 8) this.endPress();
+      if (mouse || (drag && drag.k !== 'pan')) this.st.cross = p;
+      if (this.cb.onCross && G && mouse) this.cb.onCross(p.x < G.pw && p.y > G.top && p.y < G.bot && this.NB ? { g: gOfIndex(this.B, this.NB, this.iOfX(p.x), this.span()), p: this.pOfY(p.y) } : null);
+      if (drag?.k === 'cross') { if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 8) drag.moved = true; this.requestDraw(); return; }
       if (this.creating && G && (drag?.k === 'create' || !drag)) {          // the second point follows the pointer
         this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y);
         if (Math.hypot(p.x - this.creating.x0, p.y - this.creating.y0) > 4) this.creating.moved = true;
@@ -931,95 +1154,82 @@ export class Chart {
         this.requestDraw(); return;
       }
       if (drag?.k === 'area' && this.area) { this.area.x1 = p.x; this.area.y1 = p.y; this.requestDraw(); return; }
-      if (drag && this.ds && drag.k === 'move') {
-        if (Math.hypot(p.x - drag.x0, p.y - drag.y0) > 2) drag.moved = true;
-        const dIdx = (p.x - drag.x0) / view.bw, sp = this.span();
-        let dP = this.pOfY(p.y) - this.pOfY(drag.y0);
-        // Ctrl: a patch's entry snaps to an open trade's entry level (0.14.0)
-        const lead = (drag.ids as string[]).map(id => this.ds!.items[id]).find(d => d && isPatch(d.kind));
-        if (lead) { const e0 = (drag.pts[lead.id] as Anchor[])[0].p, s = this.snapToEntry(e0 + dP); if (s != null) dP = s - e0; }
-        const shift = (q: Anchor) => ({ g: gOfIndex(this.B, this.NB, indexOfG(this.B, this.NB, q.g, sp) + dIdx, sp), p: Math.round((q.p + dP) * 100) / 100 });
-        // a patch moves as a whole by the same number of minutes, so it never shrinks (on 1h/4h the last candle of the day is shorter)
-        const gFrom = gOfIndex(this.B, this.NB, this.iOfX(drag.x0), sp), dG = Math.round(gOfIndex(this.B, this.NB, this.iOfX(p.x), sp) - gFrom);
-        const shiftPatch = (q: Anchor) => ({ g: Math.round(q.g + dG), p: Math.round((q.p + dP) * 100) / 100 });
-        this.ds.updateMany(drag.ids, d => ({ pts: (drag.pts[d.id] as Anchor[]).map(isPatch(d.kind) ? shiftPatch : shift) }), false);
-        this.requestDraw(); return;
-      }
-      if (drag && this.ds && drag.k === 'handle') {
-        const d = this.ds.items[drag.id]; if (!d) return;
-        {
-          let pts = d.pts.map(q => ({ ...q }));
-          const a = d.pts.length === 2 && drag.h < 2 ? this.linePoint(d.kind, d.pts[1 - drag.h], p.x, p.y) : this.anchorAt(p.x, p.y);
-          if (d.kind === 'hline' || d.kind === 'hray') pts[0] = { g: d.kind === 'hray' ? a.g : pts[0].g, p: a.p };
-          else if (d.kind === 'vline') pts[0] = { g: a.g, p: pts[0].p };
-          else if (d.kind === 'rect' || d.kind === 'gann') pts = moveRectCorner(d.pts, drag.h, a);
-          else if (isPatch(d.kind)) pts = movePatchHandle(d.kind, d.pts, drag.h, a);
-          else pts[drag.h] = a;
-          this.ds.update(d.id, { pts }, false);
-        }
-        this.requestDraw(); return;
-      }
-      if (!drag) {
-        if (this.ds && this.showDrawings && !this.tool && e.pointerType === 'mouse' && G) {
-          const hit = this.hitDrawing(p);
-          this.cv.style.cursor = hit ? (hit.handle >= 0 ? 'pointer' : isLocked(hit.d, this.ds.folders) ? 'default' : 'move') : '';
-        }
-        this.requestDraw(); return;
-      }
+      if (drag && (drag.k === 'move' || drag.k === 'part' || drag.k === 'ctrl')) { this.dragTo(p); this.setCursor(p); this.requestDraw(); return; }
+      if (!drag) { if (mouse) { this.updateHover(p); this.setCursor(p); } this.requestDraw(); return; }
       if (drag.k === 'pan') {
-        const dx = p.x - drag.x0, dy = p.y - drag.y0; if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+        const dx = p.x - drag.x0, dy = p.y - drag.y0;
+        if (!drag.moved) { if (Math.abs(dx) + Math.abs(dy) <= (drag.touch ? 8 : 4)) return; drag.moved = true; if (drag.touch) this.st.cross = null; }
         this.setEnd(drag.end0 - dx / view.bw);
         if (!view.autoY) { const pp = (drag.b - drag.a) / (G.bot - G.top); view.ymin = drag.a + dy * pp; view.ymax = drag.b + dy * pp; }
+        const now = performance.now(); drag.trail.push([now, view.end]); while (drag.trail.length > 2 && now - drag.trail[0][0] > 90) drag.trail.shift();
+        this.setCursor(p);
       } else if (drag.k === 'y') {
         const f = Math.exp((p.y - drag.y0) * 0.006), mid = (drag.a + drag.b) / 2, half = (drag.b - drag.a) / 2 * f;
         view.autoY = false; view.ymin = mid - half; view.ymax = mid + half;
       } else if (drag.k === 'x') {
-        view.bw = Math.max(MIN_BW, Math.min(220, drag.bw0 * Math.exp((p.x - drag.x0) * 0.008)));
+        view.bw = Math.max(MIN_BW, Math.min(220, drag.bw0 * Math.exp((p.x - drag.x0) * 0.008))); this.setEnd(view.end as number);
       }
       this.requestDraw();
     });
     const up = (e: PointerEvent) => {
-      this.pointers.delete(e.pointerId); if (this.pointers.size < 2) this.pinch = null;
+      this.pointers.delete(e.pointerId); if (this.pointers.size < 2) this.pinch = null; this.endPress();
       if (this.quick && !this.quick.done && this.quick.dragged) { this.quick.done = true; this.draw(); return; }
       const drag = this.drag; if (!drag) return;
-      if (drag.k === 'create') { this.drag = null; if (this.creating?.moved) this.finishCreate(); else this.draw(); return; }   // no drag: wait for the second click
-      if (drag.k === 'handle' || drag.k === 'move') { this.drag = null; this.draw(); return; }
+      const p = this.pos(e), mouse = e.pointerType !== 'touch', lost = e.type === 'pointercancel';
+      this.drag = null;
+      if (!mouse && drag.k !== 'pan' && drag.k !== 'cross') this.st.cross = null;                 // the finger is gone, and its crosshair
+      const rest = () => { if (mouse) { this.updateHover(p); this.setCursor(p); } this.draw(); };
+      if (drag.k === 'create') { if (lost) this.creating = null; if (this.creating?.moved) this.finishCreate(); else this.draw(); return; }   // no drag: wait for the second click
+      if (drag.k === 'part' || drag.k === 'move') {
+        if (!drag.on && drag.inside && !lost) { const id = smallestFill(this.candidates(), p); if (id && !this.sel.includes(id)) this.select(id); }   // a click inside: the smallest zone there
+        if (!mouse && !drag.on && !lost) this.tapped(p);
+        rest(); return;
+      }
+      if (drag.k === 'ctrl') { if (!lost) this.select(this.sel.includes(drag.id) ? this.sel.filter(x => x !== drag.id) : [...this.sel, drag.id]); rest(); return; }
+      if (drag.k === 'cross') { if (!drag.moved && !lost) this.openMenu(drag.e); this.draw(); return; }
       if (drag.k === 'area') {
-        const a = this.area!; this.drag = null; this.area = null;
+        const a = this.area; this.area = null; if (!a) return;
         if (a.right) this.suppressMenu = true;
         if (Math.hypot(a.x1 - a.x0, a.y1 - a.y0) > 4) {
           const inside = this.visibleDrawings().filter(d => boxesOverlap(this.extent(d), a)).map(d => d.id);
           this.select([...new Set([...(a.add ? this.sel : []), ...inside])]);
-        }
-        this.draw(); return;
+        } else { const id = drag.click ?? null; if (a.right) this.suppressMenu = false; else if (id) this.select(this.sel.includes(id) ? this.sel.filter(x => x !== id) : [...this.sel, id]); }
+        rest(); return;
       }
-      if (drag.k === 'pan' && !drag.moved && performance.now() - drag.t0 < 500) {
-        const p = this.pos(e), i = Math.round(this.iOfX(p.x));
-        if (this.pick) { this.drag = null; if (this.NB) this.pick(this.B[Math.max(0, Math.min(this.NB - 1, i))].g); return; }
-        if (i >= 0 && i < this.NB) { this.st.selBar = this.st.selBar === i ? null : i; if (this.cb.onBarSelect) this.cb.onBarSelect(this.st.selBar == null ? null : this.B[i]); }
-        if (e.pointerType !== 'mouse') this.st.cross = p;
+      if (drag.k === 'pan' && !drag.moved && !lost) {
+        if (this.pick) { const i = Math.round(this.iOfX(p.x)); if (this.NB) this.pick(this.B[Math.max(0, Math.min(this.NB - 1, i))].g); return; }
+        if (e.button !== 1) this.select(drag.click ?? null);               // a click: the drawing under it, or nothing; scrolling keeps the selection
+        if (!mouse) { this.st.cross = drag.click || this.st.cross ? null : p; this.tapped(p); }      // a tap on a candle shows the crosshair, the next one takes it away
+      } else if (drag.k === 'pan' && drag.touch && drag.trail.length > 1) {
+        const [t0, e0] = drag.trail[0], dt = performance.now() - t0, v = (((this.view.end as number) - e0) / Math.max(1, dt)); if (dt < 160 && Math.abs(v) * this.view.bw > 0.15) this.startGlide(v);
       }
-      this.drag = null; this.draw(); if (this.cb.onViewChange) this.cb.onViewChange();
+      if (!mouse && !lost && ((drag.k === 'y' && Math.abs(p.y - drag.y0) < 6) || (drag.k === 'x' && Math.abs(p.x - drag.x0) < 6))) this.tapped(p);
+      rest(); if (this.cb.onViewChange) this.cb.onViewChange();
     };
     cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-    cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.drag) { this.st.cross = null; this.requestDraw(); if (this.cb.onCross) this.cb.onCross(null); } });
+    // no mouse events made up from a touch: one that comes after a window opened under the finger would press something in it
+    cv.addEventListener('touchend', e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.drag) { this.st.cross = null; this.hover = null; this.requestDraw(); if (this.cb.onCross) this.cb.onCross(null); } });
     cv.addEventListener('wheel', e => {
-      e.preventDefault(); if (!this.G) return; const p = this.pos(e), G = this.G, view = this.view;
-      if (p.x > G.pw && !e.ctrlKey) { const f = Math.exp(e.deltaY * 0.0015), mid = (G.ymin + G.ymax) / 2, half = (G.ymax - G.ymin) / 2 * f; view.autoY = false; view.ymin = mid - half; view.ymax = mid + half; this.requestDraw(); return; }
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.ctrlKey) { this.setEnd((view.end as number) + e.deltaX / view.bw); this.requestDraw(); return; }
-      const ci = this.iOfX(Math.min(p.x, G.pw)), f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
-      view.bw = Math.max(MIN_BW, Math.min(220, view.bw * f));
-      this.setEnd(ci - 0.5 + (G.pw - Math.min(p.x, G.pw)) / view.bw);
-      this.requestDraw();
+      e.preventDefault(); if (!this.G) return; this.stopGlide();
+      const p = this.pos(e), G = this.G, view = this.view, unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1, dy = e.deltaY * unit, dx = e.deltaX * unit;
+      if (p.x > G.pw && !e.ctrlKey) { const f = Math.exp((dy || dx) * 0.0012), mid = (G.ymin + G.ymax) / 2, half = (G.ymax - G.ymin) / 2 * f; view.autoY = false; view.ymin = mid - half; view.ymax = mid + half; this.requestDraw(); return; }
+      if (!e.ctrlKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy))) { this.setEnd((view.end as number) + (Math.abs(dx) > Math.abs(dy) ? dx : dy) / view.bw); this.requestDraw(); return; }   // Shift + wheel, or sideways on a touchpad: scroll
+      // the wheel zooms with the right edge fixed; Ctrl + wheel (and a pinch on a touchpad) at the pointer, like TradingView
+      this.zoomBy(Math.exp(-dy * (e.ctrlKey && Math.abs(dy) < 50 ? 0.01 : 0.0012)), e.ctrlKey ? p.x : undefined);
     }, { passive: false });
-    cv.addEventListener('dblclick', e => {
-      const p = this.pos(e); if (!this.G) return;
-      if (p.x > this.G.pw) { this.view.autoY = true; this.draw(); } else if (p.y > this.G.ph) this.reset();
-      else if (this.ds && !this.tool) {
-        const hit = this.hitDrawing(p); if (!hit || isPatch(hit.d.kind)) return;
-        if (this.cb.onDrawingSettings) this.cb.onDrawingSettings(hit.d.id, hit.d.kind === 'text' ? 'text' : 'style');
-        else if (hit.d.kind === 'text' && !isLocked(hit.d, this.ds.folders)) this.cb.onTextRequest?.({ id: hit.d.id });
-      }
-    });
+    cv.addEventListener('dblclick', e => this.twice(this.pos(e)));
+    // Shift and Ctrl also work while the mouse stands still during a drag
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Meta') return;
+      const m = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }; if (m.ctrl === this.mods.ctrl && m.shift === this.mods.shift) return;
+      this.mods = m; const p = this.lastP; if (!p || !this.G || (!this.st.cross && !this.drag)) return;
+      if (this.drag?.on && (this.drag.k === 'part' || this.drag.k === 'move')) this.dragTo(p);
+      else if (this.creating) this.creating.b = this.linePoint(this.creating.kind, this.creating.a, p.x, p.y);
+      this.setCursor(p); this.requestDraw();
+    };
+    const blur = () => { this.mods = { ctrl: false, shift: false }; };
+    window.addEventListener('keydown', key); window.addEventListener('keyup', key); window.addEventListener('blur', blur);
+    this.offKeys = () => { window.removeEventListener('keydown', key); window.removeEventListener('keyup', key); window.removeEventListener('blur', blur); };
   }
 }

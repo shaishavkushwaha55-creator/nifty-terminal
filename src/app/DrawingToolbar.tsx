@@ -1,7 +1,8 @@
 // Drawing tools: the toolbar on the chart's left, the style bar for the selected drawing, and the text dialog.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useDialog } from './inputs';
-import { type MagnetMode, COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
+import { useFloat, type Place } from './useFloat';
+import { type MagnetMode, COLORS, FIB_LEVELS, GANN_LEVELS, TOOLS, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, lineOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 export const TOOL_ICON: Record<ToolKind | 'cursor', ReactElement> = {
@@ -89,49 +90,83 @@ interface StyleProps {
   onSettings?: () => void;
   /** Copy the selected drawing(s) a little to the right (0.23.0). */
   onClone?: () => void;
+  /** Where the bar floats (0.29.0); a phone keeps it at the bottom. */
+  pos: Place; onPos: (p: Place) => void; pinned?: boolean;
 }
-/** Floating bar above the chart for the selected drawing(s). */
-export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClone, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings }: StyleProps) {
-  void version;
-  const [menu, setMenu] = useState(false);
-  if (ids.length > 1) return <MultiBar ds={ds} ids={ids} onStyle={onStyle} onDelete={onDelete} onClone={onClone} onClose={onClose} onGroup={onGroup} />;
-  const id = ids[0], d = ds.items[id]; if (!d) return null;
-  const locked = isLocked(d, ds.folders);
-  const mine = presets.filter(p => p.kind === d.kind);
-  const set = (p: Partial<DrawStyle>) => { const s = { ...d.style, ...p }; ds.update(id, { style: s }); onStyle(s); };
-  return (<>
-    <div className="sel-bar" role="toolbar" aria-label="Selected drawing">
-      {COLORS.map(c => <button key={c} className={'sw' + (d.style.color === c ? ' on' : '')} style={{ background: c }} aria-label={`Colour ${c}`} aria-pressed={d.style.color === c} disabled={locked} onClick={() => set({ color: c })} />)}
-      <label className="sw sw-any" title="Any colour" style={{ background: COLORS.includes(d.style.color) ? undefined : d.style.color }}><input type="color" aria-label="Any colour" value={d.style.color} disabled={locked} onChange={e => set({ color: e.target.value })} /></label>
-      <span className="sb-sep" />
-      {([1, 2, 3, 4] as const).map(w => <button key={w} className={'sbw' + (d.style.width === w ? ' on' : '')} aria-pressed={d.style.width === w} disabled={locked} title={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
-      <button className={'sbt' + (d.style.dash ? ' on' : '')} aria-pressed={d.style.dash} disabled={locked} onClick={() => set({ dash: !d.style.dash })}>Dashed</button>
-      {(d.kind === 'rect' || hasLevels(d.kind)) && <button className={'sbt' + (d.style.fill ? ' on' : '')} aria-pressed={d.style.fill} disabled={locked} title={d.kind === 'rect' ? 'Fill the zone' : 'Colour between the levels'} onClick={() => set({ fill: !d.style.fill })}>{d.kind === 'rect' ? 'Fill' : 'Background'}</button>}
-      {(d.kind === 'rect' || d.kind === 'fib') && <button className={'sbt' + (d.extend ? ' on' : '')} aria-pressed={!!d.extend} disabled={locked} title={d.kind === 'rect' ? 'Continue the zone to the right edge' : 'Continue the level lines to the right edge'} onClick={() => ds.update(id, { extend: !d.extend })}>Extend right</button>}
-      {hasLevels(d.kind) && <button className={'sbt' + (d.reverse ? ' on' : '')} aria-pressed={!!d.reverse} disabled={locked} title="Count the levels from the other end" onClick={() => ds.update(id, { reverse: !d.reverse })}>Reverse</button>}
-      {hasLevels(d.kind) && <button className="sbt" disabled={locked} onClick={onLevels}>Levels…</button>}
-      {d.kind !== 'range' && <button className="sbt" disabled={locked} onClick={onEditText}>{d.kind === 'text' ? 'Edit text' : d.text ? 'Edit label' : 'Add text'}</button>}
-      <span className="sb-sep" />
-      <span className="sb-menu-wrap">
-        <button className={'sbt' + (menu ? ' on' : '')} aria-expanded={menu} disabled={locked} onClick={() => setMenu(!menu)}>Template ▾</button>
-      </span>
-      <span className="sb-sep" />
-      <button className={'sbt' + (d.locked ? ' on' : '')} aria-pressed={d.locked} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
-      {onSettings && <button className="sbt" onClick={onSettings} title="All settings of this drawing (double-click it, too)" aria-label="Drawing settings">⚙ Settings</button>}
-      {onClone && <button className="sbt" title="Copy it a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone</button>}
-      <button className="sbt danger" disabled={locked} onClick={onDelete}>Delete</button>
-      <button className="sbt" aria-label="Close" onClick={onClose}>×</button>
+const ICON = {
+  pen: I('M4 20l1-4 11-11 3 3L8 19zM13.5 7.5l3 3'), fill: I('M5 12l7-7 7 7-6.5 6.5a1.5 1.5 0 01-2 0zM5 12h14M20 16s1.6 2 1.6 3a1.6 1.6 0 01-3.2 0c0-1 1.6-3 1.6-3z'), text: I('M6 6h12M12 6v13'), gear: I('M12 9a3 3 0 100 6 3 3 0 000-6zM12 3l1 2.6 2.7.9 2.5-1.2 1.5 2.6-1.8 2.1.3 2-.3 2 1.8 2.1-1.5 2.6-2.5-1.2-2.7.9L12 21l-1-2.6-2.7-.9-2.5 1.2-1.5-2.6 1.8-2.1-.3-2 .3-2-1.8-2.1 1.5-2.6 2.5 1.2 2.7-.9z'),
+  lock: I('M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3'), unlock: I('M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 016.7-1.4'), bin: I('M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3'), more: I('M5 12h.01M12 12h.01M19 12h.01'), copy: I('M9 9h11v11H9zM5 15H4V4h11v1'), group: I('M3 6h6l2 2h10v11H3z')
+};
+type Pop = 'color' | 'fill' | 'line' | 'more' | null;
+const LINES = [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']] as const;
+
+/** The frame both bars share: the grip, and one open list at a time (closed by Esc or a click elsewhere). */
+function FloatBar({ label, pos, onPos, pinned, pop, setPop, list, children }: { label: string; pos: Place; onPos: (p: Place) => void; pinned?: boolean; pop: Pop; setPop: (p: Pop) => void; list: ReactElement | null; children: React.ReactNode }) {
+  const f = useFloat(pos, onPos);
+  useEffect(() => {
+    if (!pop) return;
+    const off = (e: PointerEvent) => { if (!f.ref.current?.contains(e.target as Node)) setPop(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); setPop(null); } };      // the first Esc closes the list, the next one deselects
+    window.addEventListener('pointerdown', off, true); window.addEventListener('keydown', esc, true);
+    return () => { window.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', esc, true); };
+  }, [pop]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className={'sel-bar' + (pinned ? ' pinned' : '')} ref={f.ref} style={pinned ? undefined : f.style} role="toolbar" aria-label={label}>
+      {!pinned && <span className="fav-grip" title="Drag to move this bar" aria-label="Move this bar" role="button" tabIndex={0} onPointerDown={f.onGrip}>⋮⋮</span>}
+      {children}
+      {list && <div className={'sb-pop' + (pinned || f.low ? ' up' : '')} role="group">{list}</div>}
     </div>
-      {menu && (
-          <div className="sb-menu" role="menu">
-            {mine.length ? mine.map(p => (
-              <button key={p.id} role="menuitem" onClick={() => { ds.update(id, presetPatch(p)); onStyle(p.style); setMenu(false); }}>
-                <i className="dot" style={{ background: p.style.color }} />{p.name}</button>
-            )) : <span className="muted sb-empty">No templates for {toolLabel(d.kind).toLowerCase()} yet</span>}
-            <button role="menuitem" className="sb-save" onClick={() => { setMenu(false); onSaveTemplate(); }}>Save this style as a template…</button>
-          </div>
-        )}
-    </>
+  );
+}
+const Swatches = ({ value, onPick, what }: { value: string | null; onPick: (c: string) => void; what: string }) => (
+  <div className="sb-sws">{COLORS.map(c => <button key={c} className={'sw' + (value === c ? ' on' : '')} style={{ background: c }} aria-label={`${what} ${c}`} aria-pressed={value === c} onClick={() => onPick(c)} />)}
+    <label className="sw sw-any" title="Any colour" style={{ background: value && !COLORS.includes(value) ? value : undefined }}><input type="color" aria-label="Any colour" value={value ?? '#2962ff'} onChange={e => onPick(e.target.value)} /></label></div>);
+const Lines = ({ s, set }: { s: DrawStyle | null; set: (p: Partial<DrawStyle>) => void }) => (<>
+  <div className="sb-row" role="group" aria-label="Line width">{([1, 2, 3, 4] as const).map(w => <button key={w} className={'sbw' + (s?.width === w ? ' on' : '')} aria-pressed={s?.width === w} title={`Line width ${w}`} aria-label={`Line width ${w}`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}</div>
+  <div className="sb-row" role="group" aria-label="Line style">{LINES.map(([l, n]) => <button key={l} className={'sbt' + (s && lineOf(s) === l ? ' on' : '')} aria-pressed={!!s && lineOf(s) === l} onClick={() => set({ line: l, dash: l !== 'solid' })}>{n}</button>)}</div></>);
+
+/** Floating bar for the selected drawing(s): small, with its choices in lists, so it does not cover the chart (0.29.0; before, it was
+ *  one row of 1,000 px over the candles). It can be moved by its grip. */
+export function SelectionBar({ ds, ids, version, onStyle, onEditText, onDelete, onClone, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings, pos, onPos, pinned }: StyleProps) {
+  void version;
+  const [pop, setPop] = useState<Pop>(null), open = (p: Pop) => setPop(o => (o === p ? null : p));
+  const key = ids.join(); useEffect(() => { setPop(null); }, [key]);
+  if (ids.length > 1) return <MultiBar {...{ ds, ids, onStyle, onDelete, onClone, onClose, onGroup, pos, onPos, pinned, pop, setPop }} />;
+  const id = ids[0], d = ds.items[id]; if (!d) return null;
+  const locked = isLocked(d, ds.folders), s = d.style, isText = d.kind === 'text', filled = d.kind === 'rect' || hasLevels(d.kind);
+  const mine = presets.filter(p => p.kind === d.kind);
+  const set = (p: Partial<DrawStyle>) => { const n = { ...s, ...p }; ds.update(id, { style: n }); onStyle(n); };
+  const flag = (label: string, on: boolean, patch: Partial<Drawing>) => <button className={'sb-item' + (on ? ' on' : '')} aria-pressed={on} onClick={() => ds.update(id, patch)}><i className="ctx-tick" aria-hidden="true">{on ? '✓' : ''}</i>{label}</button>;
+  const list = pop === 'color' ? <Swatches what="Colour" value={isText ? s.textColor ?? s.color : s.color} onPick={c => set(isText ? { color: c, textColor: undefined } : { color: c })} />
+    : pop === 'line' ? <Lines s={s} set={set} />
+    : pop === 'fill' ? <><label className="check sb-row"><input type="checkbox" checked={s.fill} onChange={e => set({ fill: e.target.checked })} /> {d.kind === 'rect' ? 'Fill the zone' : 'Colour between the levels'}</label>
+        {d.kind === 'rect' && s.fill && <><Swatches what="Fill" value={s.fillColor ?? s.color} onPick={c => set({ fillColor: c })} />
+          <label className="sb-row small">Opacity <input type="range" min={5} max={80} step={5} value={Math.round((s.fillOpacity ?? 0.16) * 100)} onChange={e => set({ fillOpacity: Number(e.target.value) / 100 })} aria-label="Background opacity" /></label></>}</>
+    : pop === 'more' ? <>
+        {d.kind === 'trend' && flag('Extend left', !!d.extendLeft, { extendLeft: !d.extendLeft })}{d.kind === 'trend' && flag('Extend right', !!d.extendRight, { extendRight: !d.extendRight })}
+        {(d.kind === 'rect' || d.kind === 'fib') && flag('Extend right', !!d.extend, { extend: !d.extend })}
+        {hasLevels(d.kind) && flag('Reverse the levels', !!d.reverse, { reverse: !d.reverse })}
+        {onClone && <button className="sb-item" title="Ctrl + drag also copies it" onClick={onClone}><i className="ctx-tick" />Clone</button>}
+        <b className="sb-cap">Templates</b>
+        {mine.map(p => <button key={p.id} className="sb-item" onClick={() => { ds.update(id, presetPatch(p)); onStyle(p.style); setPop(null); }}><i className="dot" style={{ background: p.style.color }} />{p.name}</button>)}
+        {!mine.length && <span className="muted sb-empty">None for {toolLabel(d.kind).toLowerCase()} yet</span>}
+        <button className="sb-item sb-save" onClick={() => { setPop(null); onSaveTemplate(); }}><i className="ctx-tick" />Save this style as a template…</button></>
+    : null;
+  const btn = (p: Exclude<Pop, null>, label: string, icon: ReactElement, mark?: string) => <button className={'sb-i' + (pop === p ? ' on' : '')} aria-label={label} title={label} aria-expanded={pop === p} disabled={locked} onClick={() => open(p)}>{icon}{mark !== undefined && <u style={{ background: mark }} />}</button>;
+  return (
+    <FloatBar label="Selected drawing" {...{ pos, onPos, pinned, pop, setPop, list }}>
+      {btn('color', isText ? 'Text colour' : 'Line colour', ICON.pen, isText ? s.textColor ?? s.color : s.color)}
+      {filled && btn('fill', d.kind === 'rect' ? 'Fill' : 'Background', ICON.fill, s.fill ? s.fillColor ?? s.color : 'transparent')}
+      {!isText && <button className={'sb-i sb-line' + (pop === 'line' ? ' on' : '')} aria-label="Line width and style" title="Line width and style" aria-expanded={pop === 'line'} disabled={locked} onClick={() => open('line')}><i className={lineOf(s)} style={{ borderTopWidth: s.width }} />{s.width}px</button>}
+      {d.kind !== 'range' && <button className="sb-i" disabled={locked} aria-label={isText ? 'Edit text' : d.text ? 'Edit label' : 'Add text'} title={isText ? 'Edit text' : d.text ? 'Edit label' : 'Add text'} onClick={onEditText}>{ICON.text}</button>}
+      {hasLevels(d.kind) && <button className="sb-i" disabled={locked} title="Levels: show, hide, add, colours" onClick={onLevels}>Levels…</button>}
+      <span className="sb-sep" />
+      {onSettings && <button className="sb-i" onClick={onSettings} title="All settings (double-click the drawing)" aria-label="Drawing settings">{ICON.gear}</button>}
+      <button className={'sb-i' + (d.locked ? ' on' : '')} aria-pressed={d.locked} aria-label={d.locked ? 'Locked' : 'Lock'} title={d.locked ? 'Locked: click to unlock' : 'Lock: it cannot be moved or deleted'} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? ICON.lock : ICON.unlock}</button>
+      <button className="sb-i danger" disabled={locked} aria-label="Delete" title="Delete (Del)" onClick={onDelete}>{ICON.bin}</button>
+      {btn('more', 'More', ICON.more)}
+      <button className="sb-i" aria-label="Close" title="Deselect (Esc)" onClick={onClose}>×</button>
+    </FloatBar>
   );
 }
 
@@ -175,7 +210,7 @@ export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, fav
         ))}
       </ul>
       <h3>Templates</h3>
-      {!presets.length && <p className="note">No templates yet. Select a drawing, then Template ▾ › Save this style as a template.</p>}
+      {!presets.length && <p className="note">No templates yet. Select a drawing, then ⋯ › Save this style as a template.</p>}
       <ul className="tpl-list">
         {presets.map(p => (
           <li key={p.id}>
@@ -203,28 +238,15 @@ interface FavProps {
 }
 /** The floating favourites bar (TradingView style). Drag it by its grip; its place is remembered. */
 export function FavoritesBar({ favorites, presets, tool, activePreset, onPickTool, onPickPreset, pos, onPos, onHide, pinned }: FavProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [live, setLive] = useState<{ x: number; y: number } | null>(null);
+  const f0 = useFloat(pos, onPos);
   const items = favorites.map(f => {
     if (f.startsWith('tool:')) { const k = f.slice(5) as ToolKind; return TOOLS.some(t => t.kind === k) ? { f, k, p: null as Preset | null } : null; }
     const p = presets.find(x => favPreset(x.id) === f); return p ? { f, k: p.kind, p } : null;
   }).filter(Boolean) as { f: string; k: ToolKind; p: Preset | null }[];
   if (!items.length) return null;
-  const at = live ?? pos;
-  const startDrag = (e: React.PointerEvent) => {
-    const bar = ref.current, host = bar?.parentElement; if (!bar || !host) return;
-    e.preventDefault(); (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    const hr = host.getBoundingClientRect(), br = bar.getBoundingClientRect(), dx = e.clientX - br.left, dy = e.clientY - br.top;
-    const place = (cx: number, cy: number) => ({ x: Math.max(0, Math.min(1, (cx - dx - hr.left) / Math.max(1, hr.width - br.width))), y: Math.max(0, Math.min(1, (cy - dy - hr.top) / Math.max(1, hr.height - br.height))) });
-    const move = (ev: PointerEvent) => setLive(place(ev.clientX, ev.clientY));
-    const up = (ev: PointerEvent) => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); setLive(null); onPos(place(ev.clientX, ev.clientY)); };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
-  };
   return (
-    <div className={'fav-bar' + (pinned ? ' pinned' : '')} ref={ref} role="toolbar" aria-label="Favourite drawing tools"
-      style={pinned ? undefined : { left: `${at.x * 100}%`, top: `${at.y * 100}%`, transform: `translate(${-at.x * 100}%, ${-at.y * 100}%)` }}
-      onPointerDown={e => e.stopPropagation()}>
-      {!pinned && <span className="fav-grip" title="Drag to move" aria-label="Move the favourites bar" role="button" tabIndex={0} onPointerDown={startDrag}>⋮⋮</span>}
+    <div className={'fav-bar' + (pinned ? ' pinned' : '')} ref={f0.ref} role="toolbar" aria-label="Favourite drawing tools" style={pinned ? undefined : f0.style} onPointerDown={e => e.stopPropagation()}>
+      {!pinned && <span className="fav-grip" title="Drag to move" aria-label="Move the favourites bar" role="button" tabIndex={0} onPointerDown={f0.onGrip}>⋮⋮</span>}
       {items.map(({ f, k, p }) => {
         const on = p ? activePreset === p.id : tool === k && !activePreset;
         return <button key={f} className={'db' + (on ? ' on' : '') + (p ? ' fav-preset' : '')} aria-pressed={on} aria-label={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)} title={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)}
@@ -236,25 +258,26 @@ export function FavoritesBar({ favorites, presets, tool, activePreset, onPickToo
 }
 
 /** Several drawings selected (Ctrl+click or Ctrl+drag): style, lock, group into a folder or delete them together. */
-function MultiBar({ ds, ids, onStyle, onDelete, onClone, onClose, onGroup }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClone?: () => void; onClose: () => void; onGroup: () => void }) {
-  const items = ids.map(id => ds.items[id]).filter(Boolean);
-  const free = items.filter(d => !isLocked(d, ds.folders)).map(d => d.id);
-  const allLocked = items.every(d => d.locked);
-  const set = (p: Partial<DrawStyle>) => { ds.updateMany(free, d => ({ style: { ...d.style, ...p } })); onStyle({ ...items[items.length - 1].style, ...p }); };
+function MultiBar({ ds, ids, onStyle, onDelete, onClone, onClose, onGroup, pos, onPos, pinned, pop, setPop }: { ds: DrawingSet; ids: string[]; onStyle: (s: DrawStyle) => void; onDelete: () => void; onClone?: () => void; onClose: () => void; onGroup: () => void;
+  pos: Place; onPos: (p: Place) => void; pinned?: boolean; pop: Pop; setPop: (p: Pop) => void }) {
+  const items = ids.map(id => ds.items[id]).filter(Boolean); if (!items.length) return null;
+  const free = items.filter(d => !isLocked(d, ds.folders)).map(d => d.id), allLocked = items.every(d => d.locked), last = items[items.length - 1].style;
+  const set = (p: Partial<DrawStyle>) => { ds.updateMany(free, d => ({ style: { ...d.style, ...p } })); onStyle({ ...last, ...p }); };
+  const one = <T,>(f: (s: DrawStyle) => T) => (items.every(d => f(d.style) === f(last)) ? f(last) : null);
+  const color = one(s => s.color), same = one(s => s.width) != null && one(lineOf) != null ? last : null;
+  const list = pop === 'color' ? <Swatches what="Colour" value={color} onPick={c => set({ color: c })} /> : pop === 'line' ? <Lines s={same} set={set} /> : null;
   return (
-    <div className="sel-bar" role="toolbar" aria-label={`${ids.length} drawings selected`}>
+    <FloatBar label={`${ids.length} drawings selected`} {...{ pos, onPos, pinned, pop, setPop, list }}>
       <span className="sb-count">{ids.length} selected</span>
-      {COLORS.map(c => <button key={c} className="sw" style={{ background: c }} aria-label={`Colour ${c} for all`} disabled={!free.length} onClick={() => set({ color: c })} />)}
+      <button className={'sb-i' + (pop === 'color' ? ' on' : '')} aria-label="Colour for all" title="Colour for all" aria-expanded={pop === 'color'} disabled={!free.length} onClick={() => setPop(pop === 'color' ? null : 'color')}>{ICON.pen}<u style={{ background: color ?? 'transparent' }} /></button>
+      <button className={'sb-i sb-line' + (pop === 'line' ? ' on' : '')} aria-label="Line width and style for all" title="Line width and style for all" aria-expanded={pop === 'line'} disabled={!free.length} onClick={() => setPop(pop === 'line' ? null : 'line')}><i className={same ? lineOf(same) : 'solid'} style={{ borderTopWidth: same?.width ?? 2 }} /></button>
       <span className="sb-sep" />
-      {([1, 2, 3] as const).map(w => <button key={w} className="sbw" disabled={!free.length} title={`Line width ${w} for all`} onClick={() => set({ width: w })}><i style={{ height: w + 0.5 }} /></button>)}
-      <button className="sbt" disabled={!free.length} onClick={() => set({ dash: !items.every(d => d.style.dash) })}>Dashed</button>
-      <span className="sb-sep" />
-      <button className="sbt" onClick={onGroup} title="Put them in a new folder in the Object tree">Group…</button>
-      <button className={'sbt' + (allLocked ? ' on' : '')} aria-pressed={allLocked} onClick={() => ds.updateMany(ids, () => ({ locked: !allLocked }))}>{allLocked ? 'Unlock all' : 'Lock all'}</button>
-      {onClone && <button className="sbt" title="Copy them a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone {ids.length}</button>}
-      <button className="sbt danger" disabled={!free.length} onClick={onDelete}>Delete {free.length}</button>
-      <button className="sbt" aria-label="Clear selection" onClick={onClose}>×</button>
-    </div>
+      <button className="sb-i" onClick={onGroup} aria-label="Group…" title="Put them in a new folder in the Object tree">{ICON.group}</button>
+      <button className={'sb-i' + (allLocked ? ' on' : '')} aria-pressed={allLocked} aria-label={allLocked ? 'Unlock all' : 'Lock all'} title={allLocked ? 'Unlock all' : 'Lock all'} onClick={() => ds.updateMany(ids, () => ({ locked: !allLocked }))}>{allLocked ? ICON.lock : ICON.unlock}</button>
+      {onClone && <button className="sb-i" aria-label={`Clone ${ids.length}`} title="Copy them (Ctrl + drag also does)" onClick={onClone}>{ICON.copy}</button>}
+      <button className="sb-i danger" disabled={!free.length} aria-label={`Delete ${free.length}`} title={`Delete ${free.length} (Del)`} onClick={onDelete}>{ICON.bin}</button>
+      <button className="sb-i" aria-label="Clear selection" title="Deselect (Esc)" onClick={onClose}>×</button>
+    </FloatBar>
   );
 }
 

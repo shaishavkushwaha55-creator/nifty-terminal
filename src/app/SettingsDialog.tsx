@@ -19,10 +19,12 @@ interface Props {
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
   following?: boolean;
+  /** Open the list of keys and mouse actions (0.29.0). */
+  onKeys?: () => void;
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, following, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ settings, seed, storageKind, account, onChange, onClose, onKeys, following, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>('general');
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -112,6 +114,7 @@ export function SettingsDialog({ settings, seed, storageKind, account, onChange,
               <p className="note">The terminal interface is in English.</p>
             </>)}
             {tab === 'chart' && (<>
+              {onKeys && <button className="btn" onClick={onKeys}>Keyboard and mouse…</button>}
               <h3>Theme</h3>
               <div className="theme-row">
                 {THEME_NAMES.map(t => {
