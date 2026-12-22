@@ -8,6 +8,7 @@ import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
 import { available, freeCash } from '../sim/paper';
+import { WD, clockText, momentOf, shownStamp, shownZone, wallOf } from '../time';
 import { exitsOf, gainsUp, type ExitChange } from '../exits';
 import { marginOf } from '../arena/margin';
 import type { TapeEngine } from '../mp/TapeEngine';
@@ -23,6 +24,8 @@ export interface ClosedTrade {
   inst?: { type: 'FUT' | 'CE' | 'PE'; K?: number; exp?: number };
   /** The number of the position it belongs to (0.30.0): all parts of one trade share it. */
   pn?: number;
+  /** The moments of opening and closing in UTC, ms (0.39.0; older trades have only the stamps, in the market's own time). */
+  at0?: number; at1?: number;
 }
 export interface PaperSnapshot { v: 1; step: number; state: unknown }
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -78,13 +81,10 @@ export class SimSource implements DataSource {
   }
 
   tick(): Tick {
-    const n = this.mk.now();
-    const tick: Tick = { spot: this.mk.spot(), time: this.mk.hhmm(n.m), date: this.mk.dlabel(n.d), live: this.mk.isLive() };
+    const mk = this.mk, g = mk.S.cursor, tick: Tick = { spot: mk.spot(), time: mk.clock(g), date: mk.date(g), live: mk.isLive() };
     if (tick.live) {
       // each engine step is 3 seconds; a completed minute shows as the next minute's :00
-      const inMin = this.inMinute, secs = inMin * (60 / this.stepsPerTick);
-      const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
-      tick.clock = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+      tick.clock = mk.clock(g, this.inMinute * (60 / this.stepsPerTick), true);
       tick.market = this.atClose ? 'closed' : 'open';
     }
     return tick;
@@ -92,7 +92,7 @@ export class SimSource implements DataSource {
 
   /** Steps done in the minute on the chart: 1 to 20; 0 when its candle is there and its first step is not (a competition, 0.36.0). */
   private get inMinute() { const r = this.mk.eng.step % this.stepsPerTick; return r || ((this.mk.eng as { early?: boolean }).early ? 0 : this.stepsPerTick); }
-  /** Seconds since 09:15 of the live session (for the candle countdown); null when the market is closed or the chart shows history. */
+  /** Seconds since the opening of the live session (for the candle countdown); null when the market is closed or the chart shows history. */
   sessionSeconds(): number | null {
     if (!this.mk.isLive() || this.atClose) return null;
     const n = this.mk.now(), inMin = this.inMinute, secs = inMin * (60 / this.stepsPerTick);
@@ -144,29 +144,32 @@ export class SimSource implements DataSource {
     if (++this.alone >= ALONE) { this.pause(); this.onRest?.(); return; }
     this.advance(Math.max(1, over));                      // no break: straight into the next session
   }
+  private closedMsg() { const mk = this.mk; return `The market is closed. Orders can be placed from ${mk.clock((mk.now().d + 1) * mk.DAY)}.`; }
   /** Skip the rest of the break and start the next session now. */
   openNextSession() { if (this.atClose) { this.closedUntil = null; this.acc = 0; this.last = this.clock(); this.advance(1); } }
   session(): SessionInfo {
     if (!this.atClose) return { market: 'open', nextOpen: null, reopensInMs: null };
-    const d = this.mk.now().d + 1;
-    const date = this.mk.days[d];
-    const nextOpen = date ? this.mk.WD[date.getDay()] + ' ' + this.mk.dlabel(d) + ' 09:15' : null;
+    const mk = this.mk, g = (mk.now().d + 1) * mk.DAY, nextOpen = `${WD[wallOf(shownZone(), mk.utc(g)).wd]} ${mk.date(g)} ${mk.clock(g)}`;
     return { market: 'closed', nextOpen, reopensInMs: this.closedUntil === null ? null : Math.max(0, this.closedUntil - this.clock()) };
   }
   /** Sim time to the second, moving every real second at 1x (engine steps are 3 s apart). */
   fineClock(): string {
-    const n = this.mk.now();
-    if (!this.mk.isLive()) return this.mk.hhmm(n.m) + ':00';
-    if (this.atClose) return '15:30:00';
+    const mk = this.mk, g = mk.S.cursor;
+    if (!mk.isLive()) return mk.clock(g, 0, true);
+    if (this.atClose) return mk.clock(g, 60, true);
     const inMin = this.inMinute;
     const part = this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : this.acc;
-    const secs = Math.floor((inMin + part) * (60 / this.stepsPerTick));
-    const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
-    return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    return mk.clock(g, Math.floor((inMin + part) * (60 / this.stepsPerTick)), true);
   }
   /** Something changed between two steps (a competition's price): the screens look again. */
   refresh() { this.mk.liveSteps(0); this.emit(); }
   protected emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }
+  /** A stamp of the account ("22 Dec 10:35", the market's own time) as this player reads it (0.39.0). at: its moment, when it was kept. */
+  shown(stamp: string, at?: number | null): string { return shownStamp(stamp, this.mk.ZONE, this.mk.utc(this.mk.S.cursor), at); }
+  /** The same for one fill of an order: its clock to the second, on the day of the order's stamp. */
+  shownFill(stamp: string, clock: string): string { if (shownZone() === this.mk.ZONE) return clock; const u = momentOf(stamp.slice(0, -5) + clock.slice(0, 5), this.mk.ZONE, this.mk.utc(this.mk.S.cursor)); return u == null ? clock : clockText(u + (Number(clock.slice(6)) || 0) * 1000, true); }
+  /** A minute of a competition's market day (its step) as the player reads it. */
+  stepClock(step: number): string { const mk = this.mk; return mk.clock(mk.LIVE0 * mk.DAY + Math.floor(Math.max(0, step) / this.stepsPerTick)); }
   /** The trading day as the account's stamps write it ("22 Dec"; a replay adds the year). */
   dayStamp(): string { return this.mk.dlabel(this.mk.now().d); }
   // ----- Market Lab: controls and commands, recorded with their step for exact replay -----
@@ -225,7 +228,7 @@ export class SimSource implements DataSource {
   /** Latest engine events, newest first, with their sim date. */
   events(limit = 40) {
     const mk = this.mk;
-    return mk.eng.log.slice(0, limit).map(l => ({ date: mk.dlabel(mk.LIVE0 + Math.floor(l.t / mk.DAY)), time: l.time, k: l.k, msg: l.msg }));
+    return mk.eng.log.slice(0, limit).map(l => { const g = mk.LIVE0 * mk.DAY + l.t; return { date: mk.date(g), time: mk.clock(g), k: l.k, msg: l.msg }; });
   }
 
   /** Engine steps done so far (saved to resume the same sim world later). */
@@ -238,9 +241,9 @@ export class SimSource implements DataSource {
   chartFeed(): ChartFeed {
     const mk = this.mk;
     return {
-      TF: mk.TF, days: mk.days, MON: mk.MON, WD: mk.WD, label: this.multi ? 'NIFTY MULTI' : 'NIFTY SIM',
+      TF: mk.TF, days: mk.days, DAY: mk.DAY, MON: mk.MON, WD: mk.WD, label: this.multi ? 'NIFTY MULTI' : 'NIFTY SIM',
       bars: (tf: TF) => mk.bars(tf) as ReturnType<ChartFeed['bars']>,
-      hhmm: mk.hhmm, dlabel: mk.dlabel, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
+      utc: mk.utc, gAt: mk.gAt, minuteAt: mk.minuteAt, dayOf: mk.dayOf, clock: mk.clock, date: mk.date, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
       stops: () => mk.eng.stops, book: () => this.bookNow()
     };
   }
@@ -283,7 +286,7 @@ export class SimSource implements DataSource {
   }
   async placeRemote(o: OrderRequest): Promise<OrderResult> {
     if (!this.remote) return { ok: false, message: 'Not connected to the Multiplayer market.' };
-    if (!this.mk.isLive() || this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
+    if (!this.mk.isLive() || this.atClose) return { ok: false, message: this.closedMsg() };
     const inst = SimSource.inst(o.instrument), lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
     if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // the same check the gatekeeper makes
       const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask;
@@ -331,7 +334,7 @@ export class SimSource implements DataSource {
   placeOrder(o: OrderRequest): OrderResult { return this.told(this.place1(o)); }
   private place1(o: OrderRequest): OrderResult {
     if (!this.mk.isLive()) return { ok: false, message: 'Go to the live market (press Live) to place orders.' };
-    if (this.atClose) return { ok: false, message: 'The market is closed. Orders can be placed from 09:15.' };
+    if (this.atClose) return { ok: false, message: this.closedMsg() };
     const inst = SimSource.inst(o.instrument);
     const lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
     if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash (buying back a sold one needs none)
@@ -430,9 +433,9 @@ export class SimSource implements DataSource {
       strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, futMargin: marginOf(null, mk.spot() as number) * (A.lot as number), sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
-      dayLabel: g => mk.dlabel(Math.floor(g / DAY)) as string,
+      dayLabel: g => mk.date(g),
       spot: mk.spot() as number, now: mk.S.cursor as number,
-      day: DAY, clock: g => { const t = 555 + Math.round(((g % DAY) + DAY) % DAY); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); }
+      day: DAY, clock: (g, after = 0) => mk.clock(Math.round(g), after)
     };
   }
 

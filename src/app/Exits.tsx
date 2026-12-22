@@ -59,8 +59,8 @@ export function OrderHistory({ src }: { src: SimSource }) {
   const [open, setOpen] = useState(false), [one, setOne] = useState<number | null>(null), H = open ? src.orderHistory(40) : [];
   return (<section className="card" aria-label="Order history"><button className="head hist-head" aria-expanded={open} onClick={() => setOpen(!open)}><h2>Order history</h2><span className="muted" aria-hidden="true">{open ? '▴' : '▾'}</span></button>
     {open && (!H.length ? <p className="note">No orders were filled yet.</p> : H.map((h, i) => (<div className="t-row" key={i}>
-      <div><b>{h.side > 0 ? 'Buy' : 'Sell'} {lotsWord(h.qty / src.lotSize)}</b> <span className="muted">{h.name}</span><br /><small className="muted mono">{h.t} · {f2(h.px)}{h.fills.length > 1 ? ' on average' : ''}{h.why ? ` · ${h.why}` : ''}</small></div>
+      <div><b>{h.side > 0 ? 'Buy' : 'Sell'} {lotsWord(h.qty / src.lotSize)}</b> <span className="muted">{h.name}</span><br /><small className="muted mono">{src.shown(h.t)} · {f2(h.px)}{h.fills.length > 1 ? ' on average' : ''}{h.why ? ` · ${h.why}` : ''}</small></div>
       {h.fills.length > 1 ? <button className="link-btn" aria-expanded={one === i} onClick={() => setOne(one === i ? null : i)}>{h.fills.length} fills</button> : <span />}
-      {one === i && <ul className="fills mono">{h.fills.map((f, j) => <li key={j}><span>{f[0]}</span><span>{lotsWord(f[1] / src.lotSize)}</span><span>{f2(f[2])}</span></li>)}</ul>}
+      {one === i && <ul className="fills mono">{h.fills.map((f, j) => <li key={j}><span>{src.shownFill(h.t, f[0])}</span><span>{lotsWord(f[1] / src.lotSize)}</span><span>{f2(f[2])}</span></li>)}</ul>}
     </div>)))}</section>);
 }

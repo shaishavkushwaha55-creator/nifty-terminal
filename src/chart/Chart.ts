@@ -9,6 +9,7 @@ import { drawOnPrice, drawPane, lineNear, paneRange, valuesAt, type IndEnv, type
 import type { ChartPalette } from './themes';
 import { drawTrades, hitTrade, type TradeDrag, type TradeHit, type TradeLayout, type TradeMark } from './tradeLines';
 export type { TradeMark } from './tradeLines';
+import { MON as MON_, WD, shownZone, two, wallOf } from '../core/time';
 import { geoOf, movePatchHandle, movePatchSide, patchProgress, pts as ptsText } from '../core/patch';
 import { boxesOverlap, dashOf, hasTextPos, isBox, isFree, isLiney, isMark, isPatch, isTimeOnly, KIND_STYLE, spanText, textPosOf, constrain45, extendRay, fibPrice, gannPrice, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tickP, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
 
@@ -25,8 +26,14 @@ export interface FeedBar { g: number; d: number; m: number; o: number; h: number
 export interface ChartFeed {
   TF: Record<string, number>;
   bars(tf: TF): { bars: FeedBar[]; n: number };
-  days: Date[]; MON: string[]; WD: string[];
-  hhmm(m: number): string; dlabel(d: number): string;
+  /** Trading days (their dates in the market's own zone); minutes of a full session: g = day × DAY + minute. */
+  days: Date[]; DAY: number; MON: string[]; WD: string[];
+  /** The moment a minute begins (UTC, ms), the first minute at or after a moment, and clock and date of a minute as the player reads them (0.39.0). */
+  utc(g: number): number; gAt(ms: number): number; clock(g: number): string; date(g: number, year?: boolean): string;
+  /** The minute for a date and a time as the player writes them: before the opening the first of that day, after the close its last, on a holiday the next opening. */
+  minuteAt(date: string, time: string): number;
+  /** The calendar day of a minute as the player reads it (yyyy-mm-dd). */
+  dayOf(g: number): string;
   spot(): number; isLive(): boolean; vwapAt(i: number): number;
   stops(): { trig: number; s: number; q: number }[] | null;
   /** the order book of this moment (0.36.0) */
@@ -244,7 +251,12 @@ export class Chart {
     if (tf === 'M') return d.getMonth() === 0 ? String(d.getFullYear()) : MON[d.getMonth()];
     if ((tf === 'D' || tf === 'W') && coarse) return MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2);
     if (tf === 'W' || tf === 'D') return (d.getDate() <= 7 && tf === 'W') || first ? MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2) : d.getDate() + ' ' + MON[d.getMonth()];
-    return b.m === 0 || first ? d.getDate() + ' ' + MON[d.getMonth()] : this.feed.hhmm(b.m);
+    if (b.m !== 0 && !first) return this.feed.clock(b.g); const w = wallOf(shownZone(), this.feed.utc(b.g)); return w.d + ' ' + MON[w.mo - 1];      // the day of its opening, as the player's clock shows it
+  }
+  /** "Fri 06 Mar '26  20:00": the moment of an intraday candle in the player's zone, the trading day of a larger one. */
+  private whenOf(b: FeedBar, gap = '  '): string {
+    const f = this.feed; if (typeof this.st.tf === 'number') { const u = f.utc(b.g); return `${WD[wallOf(shownZone(), u).wd]} ${f.date(b.g, true)}${gap}${f.clock(b.g)}`; }
+    const d = f.days[b.d]; return `${WD[d.getDay()]} ${two(d.getDate())} ${MON_[d.getMonth()]} '${two(d.getFullYear() % 100)}`;
   }
   priceAt(y: number) { return this.G ? this.pOfY(y) : null; }
   private span = () => tfMinutes(this.st.tf);
@@ -442,8 +454,7 @@ export class Chart {
       if (heat && here && !ext && !this.drag && !this.tool) this.heatNote(heat);
       if (K.plus && here && !ext && !this.tool && !this.drag && !this.pointerTouch) this.drawPlus(y);
       if (bi >= 0 && bi < NB) {
-        const b = B[bi], dt = feed.days[b.d], yr = " '" + String(dt.getFullYear()).slice(2);
-        const t = typeof st.tf === 'number' ? feed.WD[dt.getDay()] + ' ' + feed.dlabel(b.d) + yr + '  ' + feed.hhmm(b.m) : feed.WD[dt.getDay()] + ' ' + feed.dlabel(b.d) + yr;
+        const t = this.whenOf(B[bi]);
         ctx.font = '11px "JetBrains Mono", Consolas, monospace'; const tw = ctx.measureText(t).width + 12;
         ctx.fillStyle = C.lbl; ctx.fillRect(Math.min(pw - tw, Math.max(0, cx - tw / 2)), ax + 2, tw, axisH - 4);
         ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(t, Math.min(pw - tw / 2, Math.max(tw / 2, cx)), ax + axisH / 2); ctx.textAlign = 'left';
@@ -467,8 +478,8 @@ export class Chart {
     let right = -1e9;
     for (const e of ends) {
       if (e.x < -40 || e.x > G.pw + 40) continue;
-      const day = this.feed.days[Math.floor(e.g / 375)]; if (!day) continue;
-      const m = ((Math.round(e.g) % 375) + 375) % 375, t = `${day.getDate()} ${this.feed.MON[day.getMonth()]}` + (typeof this.st.tf === 'number' ? ' ' + this.feed.hhmm(m) : " '" + String(day.getFullYear()).slice(2)), w = ctx.measureText(t).width + 10;
+      const day = this.feed.days[Math.floor(e.g / this.feed.DAY)]; if (!day) continue;
+      const t = typeof this.st.tf === 'number' ? `${this.feed.date(Math.round(e.g)).replace(/^0/, '')} ${this.feed.clock(Math.round(e.g))}` : `${day.getDate()} ${MON_[day.getMonth()]} '${two(day.getFullYear() % 100)}`, w = ctx.measureText(t).width + 10;
       let x = Math.max(w / 2, Math.min(G.pw - w / 2, e.x)); if (x - w / 2 < right + 2) x = right + 2 + w / 2; if (x + w / 2 > G.pw + 1) continue;
       right = x + w / 2;
       ctx.fillStyle = GRIP; ctx.fillRect(x - w / 2, G.ax + 3, w, G.axisH - 6); ctx.fillStyle = '#fff'; ctx.fillText(t, x, G.ax + G.axisH / 2 + 0.5);
@@ -478,8 +489,8 @@ export class Chart {
   /** Time left in the forming candle of this timeframe (sim clock; candles start at 09:15). Intraday and D only. */
   private countdown(): string | null {
     const sec = this.cb.sessionSeconds?.(); if (sec == null) return null;
-    const tf = this.st.tf, n = tf === 'D' ? 375 : typeof tf === 'number' ? tf : 0; if (!n) return null;
-    const lb = this.B[this.NB - 1], m = lb && typeof tf === 'number' ? lb.m : 0, end = Math.min(Math.floor(m / n) * n + n, 375);      // of the last candle on the chart
+    const tf = this.st.tf, full = this.feed.DAY, n = tf === 'D' ? full : typeof tf === 'number' ? tf : 0; if (!n) return null;
+    const lb = this.B[this.NB - 1], m = lb && typeof tf === 'number' ? lb.m : 0, end = Math.min(Math.floor(m / n) * n + n, full);      // of the last candle on the chart
     const left = end * 60 - sec; if (left <= 0) return null;                                    // it is finished (a replay that stands between two candles)
     const h = Math.floor(left / 3600), mm = Math.floor(left % 3600 / 60), ss = left % 60;
     const two = (x: number) => String(Math.floor(x)).padStart(2, '0');
@@ -757,9 +768,9 @@ export class Chart {
   /** What the data window shows for the candle under the crosshair, or the last one. */
   private sayData(E: IndEnv, shown: Indicator[], ci: number) {
     if (!this.cb.onData || !this.cb.wantsData?.()) return; const { B, NB, feed, st } = this, i = Math.max(0, Math.min(NB - 1, ci)), b = B[i]; if (!b) { this.cb.onData({ when: '', bar: null, rows: [] }); return; }
-    const pc = i > 0 ? B[i - 1].c : b.o, dt = feed.days[b.d], rows = shown.map(x => ({ id: x.id, title: titleOf(x), vals: valuesAt(E, x, i).map(v => ({ label: v.label, text: v.text, color: v.color })) }));
+    const pc = i > 0 ? B[i - 1].c : b.o, rows = shown.map(x => ({ id: x.id, title: titleOf(x), vals: valuesAt(E, x, i).map(v => ({ label: v.label, text: v.text, color: v.color })) }));
     if (st.vwap && typeof st.tf === 'number') { const k = st.tf === 1 ? i : b.i1; if (k != null) rows.unshift({ id: 'vwap', title: 'VWAP', vals: [{ label: 'VWAP', text: this.fmtP(feed.vwapAt(k)), color: this.C.vwap }] }); }
-    this.cb.onData({ when: `${feed.WD[dt.getDay()]} ${feed.dlabel(b.d)} '${String(dt.getFullYear()).slice(2)}${typeof st.tf === 'number' ? ' ' + feed.hhmm(b.m) : ''}`, bar: { o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, ch: b.c - pc, pct: pc ? (b.c / pc - 1) * 100 : 0, delta: b.fp && b.buyV != null && b.sellV != null ? b.buyV - b.sellV : null }, rows });
+    this.cb.onData({ when: this.whenOf(b, ' '), bar: { o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, ch: b.c - pc, pct: pc ? (b.c / pc - 1) * 100 : 0, delta: b.fp && b.buyV != null && b.sellV != null ? b.buyV - b.sellV : null }, rows });
   }
   private env(d: Drawing): FigEnv {
     const G = this.G, sp = this.span(), feed = this.feed;
@@ -944,7 +955,7 @@ export class Chart {
       for (const yy of lines) { ctx.beginPath(); ctx.moveTo(b.x0, yy); ctx.lineTo(xHitEnd, yy); ctx.stroke(); }
       if (out != null && !sel) { ctx.restore(); return pr.decided; }                        // a closed trade: its tag says "TP ✓ +₹540", the time comes with a click
       ctx.shadowBlur = 0; ctx.font = '700 10.5px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
-      const t = pr.decided === 'both' ? 'TP and SL in one minute' : `${pr.decided === 'tp' ? 'TP' : 'SL'} hit ${this.feed.hhmm(((pr.gHit as number) % 375 + 375) % 375)}`;
+      const t = pr.decided === 'both' ? 'TP and SL in one minute' : `${pr.decided === 'tp' ? 'TP' : 'SL'} hit ${this.feed.clock(pr.gHit as number)}`;
       const tw = ctx.measureText(t).width + 12, ty = pr.decided === 'sl' ? b.yS : b.yT, bx = Math.min(Math.max(b.x0, xHitEnd - tw / 2), b.x1 - tw);
       const byy = (ty === b.top ? ty - 11 : ty + 11);
       ctx.fillStyle = col; ctx.fillRect(bx, byy - 8, tw, 16); ctx.fillStyle = '#fff'; ctx.fillText(t, bx + 6, byy);
@@ -1174,14 +1185,15 @@ export class Chart {
   goLive() { this.getView().end = null; this.draw(); }
   /** The days this timeframe has candles for, as yyyy-mm-dd. */
   dateRange(): { first: string; last: string } | null {
-    const b = this.feed.bars(this.st.tf), day = (i: number) => isoDay(this.feed.days[b.bars[i].d]); return b.n ? { first: day(0), last: day(b.n - 1) } : null;
+    const b = this.feed.bars(this.st.tf), day = (i: number) => (typeof this.st.tf === 'number' ? this.feed.dayOf(b.bars[i].g) : isoDay(this.feed.days[b.bars[i].d])); return b.n ? { first: day(0), last: day(b.n - 1) } : null;
   }
   /** Go to date (Alt+G): that day and time in the middle, with the crosshair on its candle until the mouse moves. A weekend or a
    *  holiday goes to the next trading day. */
   goToDate(date: string, time: string) {
-    this.draw(); const days = this.feed.days, B = this.B, NB = this.NB; if (!NB) return;
-    const [h, m] = time.split(':').map(Number), min = Math.max(0, Math.min(374, (h || 0) * 60 + (m || 0) - 555)), end = B[NB - 1].d; let d = B[0].d; while (d < end && isoDay(days[d]) < date) d++;
-    const i = Math.max(0, Math.min(NB - 1, Math.floor(indexOfG(B, NB, d * 375 + min, this.span()) + 1e-6)));
+    this.draw(); const days = this.feed.days, B = this.B, NB = this.NB; if (!NB) return; let g: number;
+    if (typeof this.st.tf !== 'number') { const end = B[NB - 1].d; let d = B[0].d; while (d < end && isoDay(days[d]) < date) d++; g = d * this.feed.DAY; }      // a daily candle has the date of its trading day
+    else g = this.feed.minuteAt(date, time);
+    const i = Math.max(0, Math.min(NB - 1, Math.floor(indexOfG(B, NB, g, this.span()) + 1e-6)));
     this.stopGlide(); this.view.autoY = true; this.setEnd(i + this.G.pw / this.view.bw / 2); this.draw(); this.st.cross = { x: this.xOfI(i), y: this.yOfP(B[i].c) }; this.draw();
   }
   /** The buttons under the chart (0.32.0): the last day, month, year… fills the width. */
@@ -1291,7 +1303,7 @@ export class Chart {
     const d = ds.items[g.id], from = g.pts as Anchor[]; if (!d) { this.drag = null; return; }
     const q = { x: p.x + g.ox, y: p.y + g.oy }, k = d.kind; let pts: Anchor[];
     if (g.e) { const at = this.anchorAt(q.x, q.y); pts = isPatch(k) ? movePatchSide(k, from, g.e, at, this.tradeOf(d)) : moveEdge(from, g.e, at); }
-    else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at, this.tradeOf(d)) : movePatchHandle(k, from, g.h, at, 375, this.tradeOf(d)); }
+    else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at, this.tradeOf(d)) : movePatchHandle(k, from, g.h, at, this.feed.DAY, this.tradeOf(d)); }
     else if (isBox(k)) {
       const [a, b] = from, fixed: Anchor = g.h === 0 ? b : g.h === 1 ? a : g.h === 2 ? { g: b.g, p: a.p } : { g: a.g, p: b.p };
       pts = moveRectCorner(from, g.h, this.linePoint(k, fixed, q.x, q.y));

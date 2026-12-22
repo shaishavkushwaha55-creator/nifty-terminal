@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 487153a3db3500ef from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts
+// build 8b0d2f98d814f563 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -2652,8 +2652,8 @@ var MAARG_MP = (function (exports) {
         A.orders = A.orders.filter((o) => !(o.exit && ikey(o.inst) === k && o.qty <= 0));
     }
     function fill(A, m, inst, side, qty, px, why) {
-        var _a, _b, _c;
-        const spot = () => m.spot(), stamp = () => m.stamp();
+        var _a, _b, _c, _d;
+        const spot = () => m.spot(), stamp = () => m.stamp(), at = (_a = m.utc) === null || _a === void 0 ? void 0 : _a.call(m);
         const k = ikey(inst), p = A.pos[k] || (A.pos[k] = {
             inst,
             q: 0,
@@ -2668,21 +2668,25 @@ var MAARG_MP = (function (exports) {
             if (q === 0) {
                 open();
                 p.t0 = stamp();
+                p.at0 = at;
                 p.why0 = why || "";
                 p.s0 = spot();
                 p.g0 = m.cursor();
                 p.sAvg = spot();
             }
             else
-                p.sAvg = (((_b = (_a = p.sAvg) !== null && _a !== void 0 ? _a : p.s0) !== null && _b !== void 0 ? _b : spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty);
+                p.sAvg = (((_c = (_b = p.sAvg) !== null && _b !== void 0 ? _b : p.s0) !== null && _c !== void 0 ? _c : spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty);
             p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty);
         }
         else {
             const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir;
             p.real += r;
             A.real += r;
-            A.closed.unshift(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
-                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_c = p.s0) !== null && _c !== void 0 ? _c : null, spotOut: spot() }, p.n ? { pn: p.n } : {}));
+            A.closed.unshift(Object.assign(Object.assign({ id: A.cid++, name: m.iname(inst), inst,
+                dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px, pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl), openedAt: p.t0 || "", closedAt: stamp(), entryWhy: p.why0 || "", exitWhy: why || "", spotIn: (_d = p.s0) !== null && _d !== void 0 ? _d : null, spotOut: spot() }, p.n ? { pn: p.n } : {}), at != null ? {
+                at0: p.at0,
+                at1: at
+            } : {}));
             A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
             if (A.closed.length > 5e3)
                 A.closed.pop();
@@ -2690,6 +2694,7 @@ var MAARG_MP = (function (exports) {
                 open();
                 p.avg = px;
                 p.t0 = stamp();
+                p.at0 = at;
                 p.why0 = why || "";
                 p.s0 = spot();
                 p.g0 = m.cursor();
@@ -2700,14 +2705,9 @@ var MAARG_MP = (function (exports) {
         if (p.q === 0)
             p.avg = 0;
         A.ver++;
-        A.trades.unshift({
-            t: stamp(),
-            name: m.iname(inst),
-            side,
+        A.trades.unshift(Object.assign({ t: stamp(), name: m.iname(inst), side,
             qty,
-            px,
-            why: why || ""
-        });
+            px, why: why || "" }, at != null ? { at } : {}));
         if (A.trades.length > 200)
             A.trades.pop();
         if (A.orders.some((o) => o.exit && ikey(o.inst) === k))
@@ -3008,7 +3008,7 @@ var MAARG_MP = (function (exports) {
             }
         return available(A) - (A.ch || 0) - wait;
     }
-    const MON$1 = [
+    const MON$2 = [
         "Jan",
         "Feb",
         "Mar",
@@ -3140,7 +3140,7 @@ var MAARG_MP = (function (exports) {
         }
         dlabel(k) {
             const [, mo, d] = this.date(k).split("-").map(Number);
-            return pad$1(d) + " " + MON$1[mo - 1];
+            return pad$1(d) + " " + MON$2[mo - 1];
         }
         stamp() {
             return this.dlabel(this.k) + " " + hhmm$1(this.m);
@@ -3402,6 +3402,78 @@ var MAARG_MP = (function (exports) {
             vr
         };
     }
+    const HOME_ZONE = "Asia/Kolkata";
+    const makers = new Map();
+    const known = new Map();
+    function offsetAt(zone, ms) {
+        const key = zone + "|" + Math.floor(ms / 9e5), have = known.get(key);
+        if (have !== void 0)
+            return have;
+        let f = makers.get(zone);
+        if (!f) {
+            f = new Intl.DateTimeFormat("en-US", {
+                timeZone: zone,
+                hourCycle: "h23",
+                year: "numeric",
+                month: "numeric",
+                day: "numeric",
+                hour: "numeric",
+                minute: "numeric",
+                second: "numeric"
+            });
+            makers.set(zone, f);
+        }
+        const p = {};
+        for (const x of f.formatToParts(ms))
+            if (x.type !== "literal")
+                p[x.type] = Number(x.value);
+        const v = Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1e3) * 1e3) / 6e4);
+        if (known.size > 5e4)
+            known.clear();
+        known.set(key, v);
+        return v;
+    }
+    function utcOf(zone, y, mo, d, minute) {
+        const wall = Date.UTC(y, mo - 1, d, 0, minute);
+        return wall - offsetAt(zone, wall - offsetAt(zone, wall) * 6e4) * 6e4;
+    }
+    function wallOf(zone, ms) {
+        const x = new Date(ms + offsetAt(zone, ms) * 6e4);
+        return {
+            y: x.getUTCFullYear(),
+            mo: x.getUTCMonth() + 1,
+            d: x.getUTCDate(),
+            wd: x.getUTCDay(),
+            h: x.getUTCHours(),
+            mi: x.getUTCMinutes(),
+            s: x.getUTCSeconds()
+        };
+    }
+    let shown = HOME_ZONE;
+    const shownZone = () => shown;
+    const MON$1 = [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec"
+    ];
+    const two = (n) => String(n).padStart(2, "0");
+    const clockText = (ms, seconds = false) => {
+        const w = wallOf(shown, ms);
+        return `${two(w.h)}:${two(w.mi)}${seconds ? ":" + two(w.s) : ""}`;
+    };
+    const dateText = (ms, year = false) => {
+        const w = wallOf(shown, ms);
+        return `${two(w.d)} ${MON$1[w.mo - 1]}${year ? ` '${two(w.y % 100)}` : ""}`;
+    };
     function makeMarket(seed, opt) {
         var _a;
         opt = opt || {};
@@ -3421,7 +3493,7 @@ var MAARG_MP = (function (exports) {
                 v = rnd();
             return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
         };
-        const DAY = 375, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24e3;
+        const DAY = 375, OPEN = 555, ZONE = HOME_ZONE, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24e3;
         const MON = [
             "Jan",
             "Feb",
@@ -3476,6 +3548,46 @@ var MAARG_MP = (function (exports) {
             }
         }
         ensureDay(LIVE0 + 120);
+        const opens = [];
+        function utc(g) {
+            const d = Math.max(0, Math.floor(g / DAY));
+            ensureDay(d);
+            let u = opens[d];
+            if (u === void 0) {
+                const x = days[d];
+                u = opens[d] = utcOf(ZONE, x.getFullYear(), x.getMonth() + 1, x.getDate(), OPEN);
+            }
+            return u + (g - d * DAY) * 6e4;
+        }
+        function gAt(ms) {
+            let lo = 0, hi = days.length - 1;
+            while (lo < hi) {
+                const k = lo + hi + 1 >> 1;
+                if (utc(k * DAY) <= ms)
+                    lo = k;
+                else
+                    hi = k - 1;
+            }
+            const m = Math.ceil((ms - utc(lo * DAY)) / 6e4);
+            return m >= DAY ? (lo + 1) * DAY : lo * DAY + Math.max(0, m);
+        }
+        const dayOf = (g) => {
+            const w = wallOf(shownZone(), utc(g));
+            return `${w.y}-${two(w.mo)}-${two(w.d)}`;
+        };
+        function minuteFrom(iso, time) {
+            const at = (day) => {
+                const [y, mo, d] = day.split("-").map(Number), [h, m] = time.split(":").map(Number);
+                return gAt(utcOf(shownZone(), y, mo, d, (h || 0) * 60 + (m || 0)));
+            };
+            const g = at(iso);
+            return dayOf(g) === iso || g > 0 && dayOf(g - 1) === iso ? g : at(dayOf(g));
+        }
+        function minuteAt(iso, time) {
+            const g = minuteFrom(iso, time);
+            return g % DAY === 0 && g > 0 && dayOf(g - 1) === iso && dayOf(g) !== iso ? g - 1 : g;
+        }
+        const clock = (g, after = 0, seconds = false) => clockText(utc(g) + after * 1e3, seconds), date = (g, year = false) => dateText(utc(g), year);
         const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(375 - m) / 40);
         let todN = 0;
         for (let m = 0; m < DAY; m++)
@@ -3866,7 +3978,7 @@ var MAARG_MP = (function (exports) {
             };
         }
         const hhmm = (m) => {
-            const t = 555 + m;
+            const t = OPEN + m;
             return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
         };
         const dlabel = (d) => {
@@ -3972,6 +4084,7 @@ var MAARG_MP = (function (exports) {
             quote: (i) => quote(i),
             T,
             stamp,
+            utc: () => utc(S.cursor),
             cursor: () => S.cursor,
             iname,
             strict: true,
@@ -3999,6 +4112,15 @@ var MAARG_MP = (function (exports) {
             M,
             days,
             DAY,
+            OPEN,
+            ZONE,
+            utc,
+            gAt,
+            dayOf,
+            minuteFrom,
+            minuteAt,
+            clock,
+            date,
             TF,
             HD,
             LIVE0,

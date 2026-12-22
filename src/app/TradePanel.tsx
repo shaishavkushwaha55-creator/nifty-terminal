@@ -273,7 +273,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
           <p className="note tight">{closed.length} trade{closed.length === 1 ? '' : 's'} · {wins} in profit · total <b className={pnlClass(closedPnl)}>{inr(closedPnl)}</b>{chargesInPnl ? ' after charges' : ' before charges'}</p>
           {closed.slice(0, 20).map(c => { const jid = marks ? marks.idOf(c) : 0, je = marks?.journal.entries[jid], r = rMultiple(c, { ...JOURNAL_ENTRY.defaults(), plannedSlPts: je?.plannedSlPts ?? marks?.stops[jid] ?? null }); return (
             <div className="t-row" key={c.id}>
-              <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {c.closedAt}</small>
+              <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {src.shown(c.closedAt, c.at1)}</small>
                 {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
               <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
                 {r != null && <><br /><small className={'mono ' + pnlClass(r)} title="NIFTY points ÷ the stop planned at entry">{sgn(r)}R</small></>}</div>

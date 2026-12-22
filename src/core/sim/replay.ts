@@ -144,7 +144,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const dayStamp = () => { const d = now().date; return `${dlabel(now().d)} '${String(d.getFullYear()).slice(2)}`; };
   /** An order placed between candles is stamped with the clock (10:35 after the 10:34 minute); a fill inside a minute with that minute. */
   const stamp = () => dayStamp() + ' ' + hhmm(now().m + (px == null ? 1 : 0));
-  const view: PaperMarket = { spot, quote: (x: any) => quote(x), T, stamp, cursor: () => M[i].g, iname: mk.iname, strict: true };
+  const view: PaperMarket = { spot, quote: (x: any) => quote(x), T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true };
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) lockI = i; return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;

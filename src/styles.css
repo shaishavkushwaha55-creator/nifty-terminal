@@ -1016,3 +1016,9 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 @media (pointer: coarse) { .snd-set .seg button { min-height: 34px; padding: 0 14px; } .snd-list .btn { min-height: 36px; padding: 0 12px; } .snd-rep select { height: 36px; } }
 @media (max-width: 640px) { .snd-set { flex-direction: column; align-items: flex-start; gap: 6px; } .snd-head { grid-template-columns: minmax(0, 1fr) 40px; } .snd-head .check { grid-column: 1 / -1; } }
 .net { width: min(460px, 100%); } .net pre { white-space: pre-wrap; margin: 10px 0 0; }
+/* The time zone selector (0.39.0) */
+.range-bar .rb-zone { gap: 5px; margin-left: 8px; padding: 0 8px; color: var(--text); font-weight: 600; white-space: nowrap; }
+.zone-corner { position: absolute; right: 0; bottom: 0; z-index: 3; height: 24px; min-width: 58px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font-size: 10.5px; text-align: center; cursor: pointer; } .zone-corner:hover { color: var(--text); }
+.zone-menu { position: fixed; z-index: 70; min-width: 210px; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); display: grid; gap: 2px; } .zone-menu button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: 13px; cursor: pointer; } .zone-menu button:hover, .zone-menu button:focus-visible { background: var(--raised); } .zone-menu button.on { background: var(--iris-soft); color: var(--text); font-weight: 700; } .zone-menu p { margin: 4px 10px 6px; font-size: 11.5px; color: var(--muted); }
+@media (pointer: coarse) { .zone-menu button { min-height: 42px; } .zone-corner { height: 28px; } }
+

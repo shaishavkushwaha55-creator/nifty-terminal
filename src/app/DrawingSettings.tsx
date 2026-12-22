@@ -3,7 +3,9 @@
 // undo step), OK keeps them (also one undo step). "Save as default" makes this look the start of every new drawing of
 // the same tool; "Use default" gives this drawing that look.
 import { CLASS_SPAN, tfClass, tfName } from '../chart/timeframes';
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { cityOf, shownZone, utcOf } from '../core/time';
+import type { Market } from '../core/sim/market';
 import { TOOL_OPTIONS, canExtend, canExtendSides, hasLevels, hasTextPos, hasZoneFill, isFree, isMark, isTimeOnly, optOf, toolPoints, isLocked, lineOf, textPosOf, toolLabel, type OptValue, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
 import { TF_LIST } from './format';
 import { NumBox, useDialog } from './inputs';
@@ -12,10 +14,6 @@ import { NumBox, useDialog } from './inputs';
 const enterDone = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') e.currentTarget.blur(); };
 
 export type SettingsTab = 'style' | 'text' | 'coords' | 'visibility';
-const DAY = 375;
-const pad = (n: number) => String(n).padStart(2, '0');
-const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const hhmm = (m: number) => { const t = 555 + m; return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`; };
 const hasFill = (k: ToolKind) => hasZoneFill(k) || hasLevels(k);
 const hasLine = (k: ToolKind) => k !== 'text' && k !== 'icon';
 const hasWidth = (k: ToolKind) => !isMark(k) || k === 'upm' || k === 'dnm';
@@ -24,18 +22,17 @@ const NTH = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh'];
 const pointNames = (k: ToolKind, n: number) => (isFree(k) ? [] : toolPoints(k) === 1 ? ['Point'] : k === 'circle' ? ['Centre', 'Edge'] : k === 'callout' ? ['Tip', 'Text box'] : Array.from({ length: Math.min(n, 20) }, (_, i) => (NTH[i] ? NTH[i] + ' point' : `Point ${i + 1}`)));
 
 interface Props {
-  ds: DrawingSet; id: string; version: number; tab: SettingsTab; days: Date[];
+  ds: DrawingSet; id: string; version: number; tab: SettingsTab; mk: Market;
   defaults: Partial<Record<ToolKind, ToolDefault>>; base: DrawStyle;
   onDefaults: (d: Partial<Record<ToolKind, ToolDefault>>) => void;
   onLevels: () => void; onClose: () => void;
 }
 
-export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, base, onDefaults, onLevels, onClose }: Props) {
+export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base, onDefaults, onLevels, onClose }: Props) {
   void version;
   const [tab, setTab] = useState<SettingsTab>(tab0);
   const changed = useRef(false);
   const d = ds.items[id];
-  const dayIdx = useMemo(() => { const m = new Map<string, number>(); days.forEach((x, i) => m.set(dateKey(x), i)); return m; }, [days]);
   const [coordErr, setCoordErr] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [empty, setEmpty] = useState(false);                      // the text box of a Text drawing was emptied: the chart keeps the last text
@@ -58,10 +55,10 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
 
   const setPoint = (i: number, field: 'p' | 'date' | 'time', value: string) => {
     const pts = d.pts.map(x => ({ ...x }));
-    const a = pts[i], day = Math.floor(a.g / DAY), min = ((a.g % DAY) + DAY) % DAY;
+    const a = pts[i], day = Math.floor(a.g / mk.DAY), at = (date: string, time: string) => { const [y, mo, dd] = date.split('-').map(Number), [h, m] = time.split(':').map(Number); return utcOf(shownZone(), y, mo, dd, h * 60 + m); };      // what is typed is in the player's time zone (0.39.0)
     if (field === 'p') { const v = Number(value); if (!(v > 0)) { setCoordErr('Enter a price above 0.'); return; } a.p = Math.round(v * 100) / 100; }
-    else if (field === 'date') { const di = dayIdx.get(value); if (di == null) { setCoordErr(`${value} is not a trading day in this market.`); return; } a.g = di * DAY + min; }
-    else { const m = /^(\d{1,2}):(\d{2})$/.exec(value); const mm = m ? Number(m[1]) * 60 + Number(m[2]) - 555 : -1; if (!(mm >= 0 && mm < DAY)) { setCoordErr('Time must be between 09:15 and 15:29.'); return; } a.g = day * DAY + mm; }
+    else if (field === 'date') { const ms = /^\d{4}-\d\d-\d\d$/.test(value) ? at(value, mk.clock(a.g)) : NaN, g = ms > mk.utc(0) - 1 && ms < mk.utc(mk.days.length * mk.DAY - 1) ? mk.gAt(ms) : -1; if (g < 0 || mk.utc(g) !== ms) { setCoordErr(`${value} is not a trading day in this market.`); return; } a.g = g; }
+    else { const ms = /^\d{1,2}:\d{2}$/.test(value) ? at(mk.dayOf(a.g), value) : NaN, g = ms > 0 ? mk.gAt(ms) : -1; if (g < 0 || mk.utc(g) !== ms) { setCoordErr(`Time must be between ${mk.clock(day * mk.DAY)} and ${mk.clock(day * mk.DAY + mk.DAY - 1)}.`); return; } a.g = g; }
     setCoordErr(null); apply({ pts });
   };
 
@@ -132,17 +129,17 @@ export function DrawingSettings({ ds, id, version, tab: tab0, days, defaults, ba
           </fieldset>}
           {tab === 'coords' && <fieldset className="ds-set"><legend>Coordinates</legend>
             {d.pts.slice(0, names.length).map((a, i) => {
-              const day = Math.floor(a.g / DAY), min = ((a.g % DAY) + DAY) % DAY, date = days[day] ? dateKey(days[day]) : '';
+              const date = mk.dayOf(Math.round(a.g)), time = mk.clock(Math.round(a.g));
               return (
                 <div className="ds-point" key={i}><b>{names[i]}</b>
                   {!isTimeOnly(k) && <label>Price <input type="number" step="0.05" defaultValue={a.p} key={'p' + a.p} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (Number(e.target.value) !== a.p) setPoint(i, 'p', e.target.value); }} /></label>}
-                  {k !== 'hline' && <label>Date <input type="date" defaultValue={date} min={days.length ? dateKey(days[0]) : undefined} max={days.length ? dateKey(days[days.length - 1]) : undefined} key={'d' + date} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== date) setPoint(i, 'date', e.target.value); }} /></label>}
-                  {k !== 'hline' && <label>Time <input type="time" step={60} min="09:15" max="15:29" defaultValue={hhmm(min)} key={'t' + min} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== hhmm(min)) setPoint(i, 'time', e.target.value); }} /></label>}
+                  {k !== 'hline' && <label>Date <input type="date" defaultValue={date} min={mk.dayOf(0)} max={mk.dayOf(mk.days.length * mk.DAY - 1)} key={'d' + date} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== date) setPoint(i, 'date', e.target.value); }} /></label>}
+                  {k !== 'hline' && <label>Time <input type="time" step={60} defaultValue={time} key={'t' + time} disabled={locked} onKeyDown={enterDone} onBlur={e => { if (e.target.value && e.target.value !== time) setPoint(i, 'time', e.target.value); }} /></label>}
                 </div>
               );
             })}
             {coordErr && <p className="small warn-t" role="alert">{coordErr}</p>}
-            <p className="muted small">Times are the market's (09:15 to 15:29). A drawing made on a daily or bigger chart keeps the day.</p>
+            <p className="muted small">Times are in your time zone, {cityOf(shownZone())}: a session runs from {mk.clock(0)} to {mk.clock(mk.DAY - 1)}. A drawing made on a daily or bigger chart keeps the day.</p>
           </fieldset>}
           {tab === 'visibility' && <fieldset className="ds-set"><legend>Show on these timeframes</legend>
             <label className="check"><input type="checkbox" checked={!d.tfs} disabled={locked} onChange={e => apply({ tfs: e.target.checked ? null : [tfClass(d.tf0)] })} /> All timeframes</label>

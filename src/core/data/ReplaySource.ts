@@ -1,5 +1,6 @@
 // Bar Replay as a data source (0.27.0): the same interface as the live simulator, standing at a moment in the past.
 // The chart, option chain, patches, order ticket and positions work on it unchanged; its practice account is its own.
+import { WD, shownZone, wallOf } from '../time';
 import type { ChartFeed } from '../../chart/Chart';
 import { TICKS, makeReplay, type ReplayMarket, type ReplayState, type ReplayTf } from '../sim/replay';
 import type { Market } from '../sim/market';
@@ -34,11 +35,11 @@ export class ReplaySource extends SimSource {
   /** Seconds of the last minute that are shown; 60 when it is finished. */
   private get secs() { return Math.floor(this.rm.shown() * 60 / TICKS); }
   get atClose() { return this.rm.now().m === this.rm.DAY - 1 && this.secs === 60; }
-  private get hm() { return this.rm.hhmm(this.rm.now().m + (this.secs === 60 ? 1 : 0)); }
-  private get hms() { return this.hm + ':' + String(this.secs % 60).padStart(2, '0'); }
+  private get hm() { return this.rm.clock(this.rm.S.cursor, this.secs); }
+  private get hms() { return this.rm.clock(this.rm.S.cursor, this.secs, true); }
   tick(): Tick {
-    const n = this.rm.now();
-    return { spot: this.rm.spot(), time: this.rm.hhmm(n.m), date: this.rm.dayStamp(), live: true, clock: this.hms, market: this.atClose ? 'closed' : 'open' };
+    const g = this.rm.S.cursor;
+    return { spot: this.rm.spot(), time: this.rm.clock(g), date: this.rm.date(g, true), live: true, clock: this.hms, market: this.atClose ? 'closed' : 'open' };
   }
   /** For the time left in the candle in progress; none at the end of a day. */
   sessionSeconds() { return this.atClose ? null : this.rm.now().m * 60 + this.secs; }
@@ -46,7 +47,7 @@ export class ReplaySource extends SimSource {
   fineClock() { return this.hms; }
   dayStamp() { return this.rm.dayStamp(); }
   /** "Thu 14 Mar '24 · 10:35". */
-  label() { const n = this.rm.now(); return `${this.rm.WD[n.date.getDay()]} ${this.rm.dayStamp()} · ${this.playing || this.secs % 60 ? this.hms : this.hm}`; }
+  label() { const g = this.rm.S.cursor; return `${WD[wallOf(shownZone(), this.rm.utc(g)).wd]} ${this.rm.date(g, true)} · ${this.playing || this.secs % 60 ? this.hms : this.hm}`; }
   /** The replay of a competition shows its order flow too (0.36.0). */
   get hasFlow() { return this.parent.hasFlow; }
   chartFeed(): ChartFeed { return { ...super.chartFeed(), label: this.parent.multi ? 'NIFTY MULTI' : 'NIFTY SIM', isLive: () => false, stops: () => null, book: () => null }; }

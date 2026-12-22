@@ -1,3 +1,4 @@
+import { cityOf, shownZone } from '../core/time';
 import type { MarkBook } from './TradeMarks';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { ROLES } from '../core/arena/rules';
@@ -59,6 +60,8 @@ interface Props {
   openTab?: { tab: 'objects' | 'trade'; n: number } | null;
 }
 
+/** "09:15 to 15:30 (Kolkata)": the session on the market's day, in the player's time zone (0.39.0). */
+const hours = (src: SimSource) => { const mk = src.mk, g = mk.now().d * mk.DAY; return `${mk.clock(g)} to ${mk.clock(g + mk.DAY - 1, 60)} (${cityOf(shownZone())})`; };
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null }: Props) {
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
@@ -145,7 +148,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <dl className="kv">
             <dt>Competition</dt><dd>{multi.name || 'Multiplayer market'}</dd>
             <dt>Market time</dt><dd className="mono">{tick.date} · <SimClock src={src} /></dd>
-            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · Mon–Fri 09:15 to 15:30 IST (NSE holidays closed)</dd>
+            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · {hours(src)}, Monday to Friday (NSE holidays closed)</dd>
             <dt>NIFTY MULTI</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>Players</dt><dd className="mono">{multi.players}</dd>
           </dl>
@@ -157,7 +160,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <div className="head"><h2>Simulation</h2><span className="pill sim">SIMULATED</span></div>
           <dl className="kv">
             <dt>Sim date and time</dt><dd className="mono">{tick.date} · <SimClock src={src} /></dd>
-            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · 09:15 to 15:30</dd>
+            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · {hours(src)}</dd>
             <dt>NIFTY SIM</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>State</dt><dd>{playing ? `Running at ${speedLabel(speed)}` : 'Paused'}</dd>
             <dt>World seed</dt><dd className="mono">{seed}</dd>

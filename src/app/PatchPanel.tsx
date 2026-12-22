@@ -202,7 +202,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
               <s className="tp" style={{ left: tl(r.h.tTP) }} />
               <s className="sl" style={{ left: tl(r.h.tSL) }} />
             </div>
-            <div className="pp-row tiny muted"><span>{when(geo.g0)}</span><span>{when(geo.g1)} patch end</span>{r.dur < day0 && <span>15:30</span>}</div>
+            <div className="pp-row tiny muted"><span>{when(geo.g0)}</span><span>{when(geo.g1)} patch end</span>{r.dur < day0 && <span>{m.clock(geo.g0 + day0 - 1, 60)}</span>}</div>
             <div className="pp-2 small">
               <div><span className="muted">TP average time</span><div className="mono up">{minutesText(r.h.tTP)} → {avgClock(r.h.tTP)}</div></div>
               <div><span className="muted">SL average time</span><div className="mono dn">{minutesText(r.h.tSL)} → {avgClock(r.h.tSL)}</div></div>

@@ -8,6 +8,7 @@ import {
 } from '../core/journal';
 import type { Journal } from './useJournal';
 import { f2, inr, sgn } from './format';
+import { HOME_ZONE, shownStamp } from '../core/time';
 
 export type BookId = 'paper' | 'replay';
 /** One book: its trades (newest first), the reviews, and the stops planned at each fill (NIFTY points). */
@@ -89,7 +90,7 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
                   const e = entries[x.id], n = netOf(x, chargesInPnl), np = niftyPts(x), r = rMultiple(x, e);
                   return (
                     <tr key={x.id} className={x.id === sel ? 'sel' : ''} onClick={() => onSel(x.id)} tabIndex={0} onKeyDown={ev => { if (ev.key === 'Enter') onSel(x.id); }} aria-selected={x.id === sel}>
-                      <td className="mono muted">{no(x)}</td><td className="mono">{x.closedAt}</td><td>{x.name.replace('NIFTY ', '')}</td>
+                      <td className="mono muted">{no(x)}</td><td className="mono">{shownStamp(x.closedAt, HOME_ZONE, null, x.at1)}</td><td>{x.name.replace('NIFTY ', '')}</td>
                       <td>{x.dir > 0 ? 'Long' : 'Short'} {x.lots}</td>
                       <td className={'mono ' + pnlClass(x.pts)}>{sgn(x.pts)}</td>
                       <td className={'mono ' + pnlClass(n)}>{inr(n)}</td>
@@ -165,7 +166,7 @@ function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: {
       <div className="head"><h2>Trade {no}: {t.name.replace('NIFTY ', '')}</h2><span className={'mono ' + pnlClass(n)}>{inr(n)}</span></div>
       <dl className="kv j-facts">
         <dt>Side</dt><dd>{t.dir > 0 ? 'Long' : 'Short'} {lotsWord(t.lots)} ({t.qty} qty)</dd>
-        <dt>Opened → closed (sim)</dt><dd className="mono">{t.openedAt} → {t.closedAt}</dd>
+        <dt>Opened → closed (sim)</dt><dd className="mono">{shownStamp(t.openedAt, HOME_ZONE, null, t.at0)} → {shownStamp(t.closedAt, HOME_ZONE, null, t.at1)}</dd>
         <dt>{t.inst?.type === 'FUT' ? 'Price' : 'Premium'}</dt><dd className="mono">{f2(t.entry)} → {f2(t.exit)} ({sgn(t.pts)} pts)</dd>
         <dt>Gross · charges</dt><dd className="mono">{inr(t.gross)} · {t.charges == null ? 'not counted (futures)' : inr(t.charges)}</dd>
         <dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd>

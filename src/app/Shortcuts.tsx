@@ -64,15 +64,15 @@ export function Shortcuts({ onClose, touch, keys, onKeys }: { onClose: () => voi
 }
 
 /** "Go to date" (Alt+G): the chart scrolls to that day and time. */
-export function GoToDate({ first, last, start, onGo, onClose }: { first: string; last: string; start: string; onGo: (date: string, time: string) => void; onClose: () => void }) {
+export function GoToDate({ first, last, start, open, onGo, onClose }: { first: string; last: string; start: string; /** when a session opens, in the player's time zone */ open: string; onGo: (date: string, time: string) => void; onClose: () => void }) {
   const ref = useDialog<HTMLFormElement>(onClose);
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <form className="dialog small-dialog" role="dialog" aria-modal="true" aria-label="Go to date" ref={ref} tabIndex={-1}
-        onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); onGo(String(f.get('date')), String(f.get('time') || '09:15')); onClose(); }}>
+        onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); onGo(String(f.get('date')), String(f.get('time') || open)); onClose(); }}>
         <h2>Go to date</h2>
         <div className="row-gap"><label className="field">Date<input name="date" type="date" required min={first} max={last} defaultValue={start} /></label>
-          <label className="field">Time<input name="time" type="time" min="09:15" max="15:30" defaultValue="09:15" /></label></div>
+          <label className="field">Time<input name="time" type="time" defaultValue={open} /></label></div>
         <p className="note tight">A weekend or holiday goes to the next trading day.</p>
         <div className="row-gap"><button className="btn primary" type="submit">Go</button><button className="btn" type="button" onClick={onClose}>Cancel</button></div>
       </form>

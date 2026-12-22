@@ -51,8 +51,8 @@ export interface PatchMarket {
   positionAvg(c: PatchContract): number | null;
   /** Date label of a global minute ("01 Dec"), for patches that run past one session. */
   dayLabel(g: number): string;
-  /** Minutes in one session (375) and the clock for a global minute. */
-  day: number; clock(g: number): string;
+  /** Minutes in one session (375) and the clock for a global minute, as the player reads it (after: seconds into it). */
+  day: number; clock(g: number, after?: number): string;
   /** NIFTY now and the global minute now (a market order enters here, not at the patch's entry). */
   spot: number; now: number;
 }
@@ -115,7 +115,7 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
     .sort((x, y) => x[0] - y[0])
     .map(([dm, tag]) => {
       const cell = (lvl: number): Cell => { const p = pAt(lvl, dm); return { prem: p, pnl: pnl(pe, p) }; };
-      return { dm, tag, clock: tag === 'close' ? '15:30' : whenText(m, geo.g0 + dm, geo.g0), flat: cell(geo.en), tp: cell(geo.tp), sl: cell(geo.sl), isEnd: dm === dur };
+      return { dm, tag, clock: tag === 'close' ? m.clock(geo.g0 + day0 - 1, 60) : whenText(m, geo.g0 + dm, geo.g0), flat: cell(geo.en), tp: cell(geo.tp), sl: cell(geo.sl), isEnd: dm === dur };
     });
   const perOrder = Math.max(1, Math.floor(m.freezeQty / m.lotSize));
   const orders = Math.ceil(lots / perOrder);

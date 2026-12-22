@@ -11,7 +11,7 @@ import { levelForPremium, syncTradePatches, tpForRupeeRR, type OpenOption, type 
 /** The global minute of an account's stamp ("22 Dec 10:35", in a replay "22 Dec '26 10:35"); now when it cannot be read. */
 function minuteOf(src: SimSource, stamp: string): number {
   const x = /^(\d\d \w{3})(?: '\d\d)? (\d\d):(\d\d)$/.exec(stamp), now = src.mk.S.cursor as number, D = src.mk.DAY; if (!x) return now;
-  const today = Math.floor(now / D), m = Number(x[2]) * 60 + Number(x[3]) - 555;
+  const today = Math.floor(now / D), m = Number(x[2]) * 60 + Number(x[3]) - src.mk.OPEN;
   for (let d = today; d >= Math.max(0, today - 30); d--) if (src.mk.dlabel(d) === x[1]) return Math.min(now, d * D + Math.max(0, Math.min(D - 1, m)));
   return now;
 }

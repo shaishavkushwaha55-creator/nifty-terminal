@@ -9,14 +9,13 @@ import { TradeMarks, type MarkBook } from './TradeMarks';
 import { tfName } from '../chart/timeframes';
 import { f2, inr } from './format';
 
-const iso = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const dayText = (s: string) => new Date(s + 'T00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 const rateText = (r: number) => (r < 1 ? `1 per ${Math.round(1 / r)} s` : `${r} per s`);
 
 /** "Go to": a date and time, a random candle, the first day, or a click on the chart. Opens upwards. */
 function GoTo({ r, label, primary }: { r: ReplayCtl; label: string; primary?: boolean }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  const [date, setDate] = useState(''), [time, setTime] = useState('09:15');
+  const [date, setDate] = useState(''), [typed, setTime] = useState<string | null>(null), time = typed ?? r.range.open, within = r.range.open < r.range.close;
   const btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!at) return;
@@ -29,12 +28,12 @@ function GoTo({ r, label, primary }: { r: ReplayCtl; label: string; primary?: bo
   const ok = date >= r.range.first && date <= r.range.last && /^\d\d:\d\d$/.test(time);     // the box keeps a half-typed date; Go waits for a whole one
   return (<>
     <button ref={btn} className={'btn rp-go' + (primary ? ' primary' : '')} aria-haspopup="dialog" aria-expanded={!!at} onClick={() => {
-      const b = btn.current!.getBoundingClientRect(); setDate(r.src ? iso(r.src.rm.now().date) : r.range.last); setAt(at ? null : { x: Math.max(8, Math.min(window.innerWidth - 268, b.left)), y: window.innerHeight - b.top + 6 }); }}>{label} <span aria-hidden="true">▾</span></button>
+      const b = btn.current!.getBoundingClientRect(); setDate(r.src ? r.src.rm.dayOf(r.src.rm.S.cursor) : r.range.last); setAt(at ? null : { x: Math.max(8, Math.min(window.innerWidth - 268, b.left)), y: window.innerHeight - b.top + 6 }); }}>{label} <span aria-hidden="true">▾</span></button>
     {at && (
       <div ref={box} className="rp-goto" role="dialog" aria-label="Go to" style={{ left: at.x, bottom: at.y }}>
         <form onSubmit={e => { e.preventDefault(); if (ok) run(() => r.goTo(date, time)); }}>
           <label>Date<input type="date" min={r.range.first} max={r.range.last} value={date} onChange={e => setDate(e.target.value)} /></label>
-          <label>Time<input type="time" min="09:15" max="15:30" value={time} onChange={e => setTime(e.target.value)} /></label>
+          <label>Time<input type="time" min={within ? r.range.open : undefined} max={within ? r.range.close : undefined} value={time} onChange={e => setTime(e.target.value)} /></label>
           <button className="btn primary" type="submit" disabled={!ok}>Go</button>
         </form>
         <button className="rp-item" onClick={() => run(r.random)}>Random candle <small>a surprise day, for an honest test</small></button>

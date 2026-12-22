@@ -8,6 +8,7 @@ import { NSE_HOLIDAYS } from './nseHolidays';
 import { makeSim, type Candle, type SimState } from './engine';
 import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, setExits as paperExits, moveOrder as paperMove, mtm as paperMtm, stateOf, setState, tidy, type PaperMarket } from './paper';
 import type { ExitChange } from '../exits';
+import { HOME_ZONE, clockText, dateText, shownZone, two, utcOf, wallOf } from '../time';
 import { NIGHT_MIN, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
 export { NIGHT_MIN };
 
@@ -32,7 +33,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   let rs = (seed >>> 0) || 1;
   const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const randn = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
-  const DAY = 375, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24000;
+  const DAY = 375, OPEN = 555, ZONE = HOME_ZONE, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || 24000;
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   // v2 kept 4 holidays; the terminal (realistic history) uses the real NSE list (nseHolidays.ts)
@@ -46,6 +47,23 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const INTRA0 = HD, LIVE0 = HD + HI;
   function ensureDay(i: number) { while (days.length <= i) { const n = new Date(days[days.length - 1]); do { n.setDate(n.getDate() + 1); } while (!isTD(n)); days.push(n); } }
   ensureDay(LIVE0 + 120);
+  // ---------- the moment of a minute (0.39.0) ----------
+  const opens: number[] = [];
+  /** When this minute of the market begins, in UTC (ms). Each day opens by its own zone's clock on its own date. */
+  function utc(g: number): number { const d = Math.max(0, Math.floor(g / DAY)); ensureDay(d); let u = opens[d]; if (u === undefined) { const x = days[d]; u = opens[d] = utcOf(ZONE, x.getFullYear(), x.getMonth() + 1, x.getDate(), OPEN); } return u + (g - d * DAY) * 60_000; }
+  /** The first minute of the market at or after a moment (a night or a holiday: the next opening). */
+  function gAt(ms: number): number { let lo = 0, hi = days.length - 1; while (lo < hi) { const k = (lo + hi + 1) >> 1; if (utc(k * DAY) <= ms) lo = k; else hi = k - 1; } const m = Math.ceil((ms - utc(lo * DAY)) / 60_000); return m >= DAY ? (lo + 1) * DAY : lo * DAY + Math.max(0, m); }
+  /** The calendar day of a minute as the player reads it: "2026-11-30". */
+  const dayOf = (g: number) => { const w = wallOf(shownZone(), utc(g)); return `${w.y}-${two(w.mo)}-${two(w.d)}`; };
+  /** The first minute at or after a date and a time as the player writes them. On a day without trading: the same time on the next day that has some. */
+  function minuteFrom(iso: string, time: string): number {
+    const at = (day: string) => { const [y, mo, d] = day.split('-').map(Number), [h, m] = time.split(':').map(Number); return gAt(utcOf(shownZone(), y, mo, d, (h || 0) * 60 + (m || 0))); };
+    const g = at(iso); return dayOf(g) === iso || (g > 0 && dayOf(g - 1) === iso) ? g : at(dayOf(g));
+  }
+  /** The same for looking at a chart: after the close it is the last minute of that day, not the next opening. */
+  function minuteAt(iso: string, time: string): number { const g = minuteFrom(iso, time); return g % DAY === 0 && g > 0 && dayOf(g - 1) === iso && dayOf(g) !== iso ? g - 1 : g; }
+  /** Clock and date of a minute as the player reads them (his time zone): "09:15", "22 Dec". after: seconds into the minute. */
+  const clock = (g: number, after = 0, seconds = false) => clockText(utc(g) + after * 1000, seconds), date = (g: number, year = false) => dateText(utc(g), year);
 
   // ---------- synthetic history ----------
   const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(375 - m) / 40);
@@ -191,7 +209,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   // ---------- clock / price ----------
   function spot(): number { if (isLive()) return eng.last; const i = curIdx(); if (i >= 0) return M[i].c; const d = Math.floor(S.cursor / DAY); return hDaily[Math.min(d, HD - 1)].c; }
   function now() { const d = Math.floor(S.cursor / DAY), m = S.cursor % DAY; return { d, m, date: days[d] }; }
-  const hhmm = (m: number) => { const t = 555 + m; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+  /** Minute of the session in the market's own time: for what is stored. For the screen: clock(g). */
+  const hhmm = (m: number) => { const t = OPEN + m; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
   const dlabel = (d: number) => { const x = days[d]; return String(x.getDate()).padStart(2, '0') + ' ' + MON[x.getMonth()]; };
   function prevClose() { const n = now(); const d = n.d - 1; if (d < 0) return spot(); if (d < HD) return hDaily[d].c; const i = idxOfG(d * DAY + DAY - 1); return i >= 0 ? M[i].c : spot(); }
 
@@ -240,7 +259,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const ikey = paperIkey;
   const iname = (i: any) => i.type === 'FUT' ? 'NIFTY SIM FUT' : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
   const stamp = () => { const n = now(); return dlabel(n.d) + ' ' + hhmm(n.m); };
-  const view: PaperMarket = { spot, quote: (i: any) => quote(i), T, stamp, cursor: () => S.cursor, iname, strict: true, over: exp => now().d > exp || eng.step % (eng.SPC * DAY) === 0 };
+  const view: PaperMarket = { spot, quote: (i: any) => quote(i), T, stamp, utc: () => utc(S.cursor), cursor: () => S.cursor, iname, strict: true, over: exp => now().d > exp || eng.step % (eng.SPC * DAY) === 0 };
   const place = (o: any): string | null => paperPlace(A, view, o);
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
@@ -260,7 +279,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const tidyPaper = () => tidy(A);
 
   S.gen = 0;
-  return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
+  return { histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
     bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

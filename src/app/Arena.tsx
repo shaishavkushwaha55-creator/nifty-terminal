@@ -6,12 +6,14 @@ import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row, Tools } from '../core/arena/host';
 import { EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
 import type { Gateway } from '../core/storage/Gateway';
+import type { SimSource } from '../core/data/SimSource';
+import { HOME_ZONE, shownStamp } from '../core/time';
 import { dayYear, f2, inr, inrWords, sgn } from './format';
 import { useDialog } from './inputs';
 
 const DAY = 375, SPC = 20;
-/** Market time of a step: "10:42", with the day when it is not today's. */
-export const stepTime = (step: number, today?: number) => { const s = Math.max(0, step - 1), k = Math.floor(s / (DAY * SPC)), m = 555 + Math.floor((s % (DAY * SPC)) / SPC), t = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; return today != null && k !== today ? `Day ${k + 1} ${t}` : t; };
+/** Market time of a step as the player reads it: "10:42", with the day when it is not today's. */
+export const stepTime = (src: SimSource, step: number, today?: number) => { const s = Math.max(0, step - 1), k = Math.floor(s / (DAY * SPC)), t = src.stepClock(s); return today != null && k !== today ? `Day ${k + 1} ${t}` : t; };
 const ret = (v: number) => sgn(v) + '%', cls = (v: number) => (v > 0 ? 'up' : v < 0 ? 'dn' : 'muted');
 const day = dayYear, span = (a: number, b: number) => (day(a) === day(b) ? day(a) : `${day(a)} to ${day(b)}`);
 const stateWord = (h: Hello) => ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Market closed', ended: 'Over' })[h.st];
@@ -116,7 +118,7 @@ function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClos
           <p className="muted">{span(rec.created, rec.ended)} · {rec.days.length || 'less than 1'} market day{rec.days.length > 1 ? 's' : ''} · NIFTY from {inr(rec.price0).slice(1)}{rec.last ? ` to ${inr(rec.last).slice(1)}` : ''}</p>
           <Ranking rows={rec.results} /><h3>Where the money went</h3><Flows flows={rec.flows} />
           {rec.accounts.length > 0 && <><div className="row-gap tight"><h3>Trades</h3>{rec.accounts.length > 1 && <select aria-label="Player" value={who} onChange={e => setWho(e.target.value)}>{rec.accounts.map(a => <option key={a.uid} value={a.uid}>{a.name} ({a.id})</option>)}</select>}</div>
-            {!A?.closed.length ? <p className="note">No closed trades.</p> : <div className="table-box"><table className="mc-table"><thead><tr><th scope="col">Closed</th><th scope="col">Contract</th><th scope="col">Lots</th><th scope="col">Entry → exit</th><th scope="col">After charges</th></tr></thead><tbody>{A.closed.slice(0, 200).map(c => <tr key={c.id}><td className="mono">{c.closedAt}</td><th scope="row">{c.name.replace('NIFTY ', '')}</th><td className="mono">{c.dir > 0 ? '' : '−'}{c.lots}</td><td className="mono">{f2(c.entry)} → {f2(c.exit)}</td><td className={'mono ' + cls(c.gross - c.charges)}>{inr(c.gross - c.charges)}</td></tr>)}</tbody></table></div>}</>}
+            {!A?.closed.length ? <p className="note">No closed trades.</p> : <div className="table-box"><table className="mc-table"><thead><tr><th scope="col">Closed</th><th scope="col">Contract</th><th scope="col">Lots</th><th scope="col">Entry → exit</th><th scope="col">After charges</th></tr></thead><tbody>{A.closed.slice(0, 200).map(c => <tr key={c.id}><td className="mono">{shownStamp(c.closedAt, HOME_ZONE, Date.parse(rec.days[rec.days.length - 1]?.date ?? '') || null)}</td><th scope="row">{c.name.replace('NIFTY ', '')}</th><td className="mono">{c.dir > 0 ? '' : '−'}{c.lots}</td><td className="mono">{f2(c.entry)} → {f2(c.exit)}</td><td className={'mono ' + cls(c.gross - c.charges)}>{inr(c.gross - c.charges)}</td></tr>)}</tbody></table></div>}</>}
         </div>
       </div>
     </div>);
@@ -145,7 +147,7 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
     <section className="card" aria-label="My place">
       <div className="head"><h2>{v.name}</h2><span className={'pill ' + (v.st === 'live' ? 'open' : 'closed')}>{v.st === 'live' && v.until != null ? 'Market closed' : stateWord({ st: v.st } as Hello)}</span></div>
       <dl className="kv">
-        <dt>Market</dt><dd>{v.st === 'live' ? (v.until != null ? lab.text.replace('CLOSED · ', '') : `day ${k + 1}, ${stepTime(v.G)}${v.speed > 1 ? ` · ${v.speed}x speed` : ''}`) : lab.text}</dd>
+        <dt>Market</dt><dd>{v.st === 'live' ? (v.until != null ? lab.text.replace('CLOSED · ', '') : `day ${k + 1}, ${stepTime(feed.src, v.G)}${v.speed > 1 ? ` · ${v.speed}x speed` : ''}`) : lab.text}</dd>
         {role && <><dt>My role</dt><dd>{ROLES[role].name}</dd></>}
         {a && b && role && <><dt>Capital</dt><dd className="mono">{inrWords(a.cap)}</dd><dt>Equity now</dt><dd className="mono">{inr(b.equity)}</dd>{b.need > 0 && <><dt>Margin in use</dt><dd className="mono">{inr(b.need)}</dd></>}<dt>Free to trade</dt><dd className="mono">{inr(b.free)}</dd></>}
         {me && <><dt>Result</dt><dd className={'mono ' + cls(me.ret)}>{ret(me.ret)}{me.n > 0 ? ` · rank ${me.rank}` : ''}</dd></>}
@@ -154,7 +156,7 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
     </section>
     <section className="card" aria-label="Ranking"><div className="head"><h2>Ranking</h2><span className="muted small">% on own capital</span></div><Ranking rows={feed.rows} me={feed.uid} /></section>
     <section className="card" aria-label="News"><div className="head"><h2>News</h2></div>
-      {!news.length ? <p className="note">Nothing yet.</p> : <ol className="lab-events">{news.slice(0, all ? 100 : 8).map(f => <li key={f.n}><span className="mono muted">{f.step ? stepTime(f.step, k) : ''}</span> <b>{NEWS[f.k] ?? f.k}</b><div>{f.text}</div></li>)}</ol>}
+      {!news.length ? <p className="note">Nothing yet.</p> : <ol className="lab-events">{news.slice(0, all ? 100 : 8).map(f => <li key={f.n}><span className="mono muted">{f.step ? stepTime(feed.src, f.step, k) : ''}</span> <b>{NEWS[f.k] ?? f.k}</b><div>{f.text}</div></li>)}</ol>}
       {news.length > 8 && <button className="link-btn" onClick={() => setAll(x => !x)}>{all ? 'Show fewer' : `Show all ${news.length}`}</button>}</section>
     <section className="card" aria-label="Where the money went"><div className="head"><h2>Where the money went</h2></div><Flows flows={feed.flows} /><p className="note">Since the start. Nothing is created or lost: what one side wins, others have paid. Bots pay no charges.</p></section>
     <p className="note">One simulated market for everybody, run by the server. It is not real NIFTY data, and results here do not prove an edge in the real market.</p>
@@ -191,7 +193,7 @@ export function DeskTab({ feed, only }: { feed: ArenaFeed; only?: 'role' }) {
   const R = ROLES[role], v = feed.view, last = feed.src.tick().spot, fut = (a?.state.pos.FUT as { q: number; avg: number } | undefined), held = fut ? fut.q / feed.mp.lot : 0;
   const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg({ ...r, k: key }); setBusy(''); };
   const off = !feed.open, wait = (k: string, text: string) => (busy === k ? 'Sending…' : text), least = R.pace ? Math.ceil(Number(lots || 0) / (R.pace * 60)) : 0;
-  const p = t.prog, ice = t.ice, has = (x: string) => (OLD[x] ? !only && OLD[x].includes(role) : (R.tools as string[]).includes(x)), endAt = (s: number) => stepTime(s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
+  const p = t.prog, ice = t.ice, has = (x: string) => (OLD[x] ? !only && OLD[x].includes(role) : (R.tools as string[]).includes(x)), endAt = (s: number) => stepTime(feed.src, s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
   return (<>
     {!only && <section className="card" aria-label="My desk">
       <div className="head"><h2>{R.name}</h2><span className="pill sim multi">MULTI</span></div>

@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Chart, type ChartFeed } from '../chart/Chart';
 import type { ChartPalette } from '../chart/themes';
 import type { SettingsV2 } from '../core/storage/schemas';
+import { ZoneMenu } from './ZoneMenu';
 import { SPEEDS, speedLabel } from './format';
 import type { SessionInfo, SimSource } from '../core/data/SimSource';
 import { FollowState, RunState, SimClock, type Following } from './SimClock';
@@ -40,7 +41,7 @@ interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
   /** A break with a countdown between two sessions of SIM, or none (0.35.1). */
-  timer: boolean; onTimer: (on: boolean) => void;
+  timer: boolean; /** the time zone of all times on the screen (0.39.0) */ zone: string; onZone: (zone: string) => void; onTimer: (on: boolean) => void;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
   multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
@@ -88,7 +89,7 @@ export const FULL_FAVS = [...(['fib', 'short', 'long', 'rect', 'trend', 'fibext'
 const DEFAULT_FAVS = FULL_FAVS;
 export const magnetModeOf = (c: SettingsV2['chart']): MagnetMode => c.magnetMode ?? (c.magnet ? 'strong' : 'off');
 
-/** Timer on: the market closes at 15:30 and a countdown runs. Off: the next session opens by itself. */
+/** Timer on: the market closes at the end of a session and a countdown runs. Off: the next session opens by itself. */
 const TimerSwitch = ({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) => (
   <button className={'timer-switch' + (on ? ' on' : '')} role="switch" aria-checked={on} onClick={() => onChange(!on)} title={on ? 'The market waits for the countdown. Off: the next session opens by itself' : 'The next session opens by itself. On: the market is closed until the countdown ends'}>Timer <i aria-hidden="true" /><b>{on ? 'On' : 'Off'}</b></button>);
 
@@ -379,7 +380,7 @@ export function ChartPanel(p: Props) {
     }
   };
 
-  useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal, p.zone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const common = { look: lookOf(p.chart.look), inds, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray && bots, heat: !!p.chart.heat && flow, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });
@@ -435,7 +436,7 @@ export function ChartPanel(p: Props) {
           <select aria-label="Simulation speed" title="Simulation speed (1x = real time)" value={p.speed} onChange={e => p.onSpeed(+e.target.value)}>
             {SPEEDS.map(s => <option key={s} value={s}>{s === 1 ? '1x' : speedLabel(s)}</option>)}
           </select>
-          {!narrow && <button className={'icon-btn' + (p.timer ? ' on' : '')} onClick={() => p.onTimer(!p.timer)} aria-pressed={p.timer} aria-label="Timer between sessions" title={p.timer ? 'Timer between sessions: ON. After 15:30 the market is closed and a countdown runs. Click to turn it off' : 'Timer between sessions: OFF. After 15:30 the next session opens by itself, the market runs until you pause it. Click to turn it on'}>
+          {!narrow && <button className={'icon-btn' + (p.timer ? ' on' : '')} onClick={() => p.onTimer(!p.timer)} aria-pressed={p.timer} aria-label="Timer between sessions" title={p.timer ? 'Timer between sessions: ON. After the close the market waits and a countdown runs. Click to turn it off' : 'Timer between sessions: OFF. After the close the next session opens by itself, the market runs until you pause it. Click to turn it on'}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5" /><path d="M12 9.5v4l2.5 2M9.5 3h5" />{!p.timer && <path d="M4 4l16 17" />}</svg>
           </button>}
           {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
@@ -485,6 +486,7 @@ export function ChartPanel(p: Props) {
           })()}
           {two && <div className={'chart-host' + (act === 1 ? ' active' : '')} onPointerDownCapture={() => setActive(1)}><div className="chart-canvas" ref={host2} /><IndRows rows={rows[1]} inds={inds} onChange={changeInds} onSettings={setIndFor} />{toLast(1)}</div>}
         </div>
+        {(p.chart.ranges === false || narrow || p.replay.state !== 'off') && <ZoneMenu corner at={p.src.mk.utc(p.src.mk.S.cursor)} onPick={p.onZone} />}
         {alone && <button className="solo-chip" onClick={() => setSolo(false)} title="Alt+Enter">Show both charts</button>}
         <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
           side={monRight ? 'right' : 'left'} />
@@ -507,7 +509,7 @@ export function ChartPanel(p: Props) {
             onSettings={() => setSettingsFor({ id: p.selected[p.selected.length - 1], tab: 'style' })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
         )}
         {settingsFor && p.ds.items[settingsFor.id] && !p.ds.items[settingsFor.id].patch && (
-          <DrawingSettings ds={p.ds} id={settingsFor.id} version={p.dsVersion} tab={settingsFor.tab} days={p.src.mk.days as Date[]}
+          <DrawingSettings ds={p.ds} id={settingsFor.id} version={p.dsVersion} tab={settingsFor.tab} mk={p.src.mk}
             defaults={p.chart.toolDefaults ?? {}} base={p.drawStyle} onDefaults={t => p.onChart({ toolDefaults: t })}
             onLevels={() => setLevelsFor(settingsFor.id)} onClose={() => setSettingsFor(null)} />
         )}
@@ -532,7 +534,7 @@ export function ChartPanel(p: Props) {
         {p.session.market === 'closed' && !p.multi && (
           <div className="closed-chip" role="status">
             <b>Market closed</b>
-            <span className="muted">{p.session.nextOpen ? 'Next session ' + p.session.nextOpen : 'Next session 09:15'}
+            <span className="muted">{p.session.nextOpen ? 'Next session ' + p.session.nextOpen : 'Next session'}
               {p.playing && p.session.reopensInMs != null ? ` · opens in ${Math.ceil(p.session.reopensInMs / 1000)} s` : p.playing || p.follow ? '' : ' · paused'}</span>
             {!p.follow && <TimerSwitch on={p.timer} onChange={p.onTimer} />}
             {!p.follow && <button className="btn primary" onClick={p.onOpenNow}>Open now</button>}
@@ -548,6 +550,7 @@ export function ChartPanel(p: Props) {
           <span className="spacer" />
           {([['percent', '%', 'Percent scale: change since the first candle on the screen'], ['log', 'log', 'Logarithmic scale']] as const).map(([m, l, t]) => <button key={m} className={lookOf(p.chart.look).scale === m ? 'on' : ''} aria-pressed={lookOf(p.chart.look).scale === m} title={t} onClick={() => p.onChart({ look: { ...p.chart.look, scale: lookOf(p.chart.look).scale === m ? 'linear' : m } })}>{l}</button>)}
           <button aria-label="Automatic price scale" title="Automatic price scale: all candles on the screen are in sight (double-click the price axis)" onClick={() => charts.current[act]?.autoScale()}>auto</button>
+          <ZoneMenu at={p.src.mk.utc(p.src.mk.S.cursor)} onPick={p.onZone} />
         </div>)}
       {p.replay.state !== 'off' && <ReplayBar r={p.replay} tf={viewOf(act).tf} live={p.behind} narrow={narrow} marks={p.marks} />}
     </section>

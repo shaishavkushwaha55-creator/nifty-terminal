@@ -2,6 +2,7 @@
 // A replay is its own session: a moment in the past, a practice account and its own drawings. The live market goes on
 // behind it. Time never goes back past a trade inside one session (that would make the test false): an earlier start is a
 // new session, and the old one stays saved with its trades.
+import { WD, shownZone, wallOf } from '../core/time';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { SimSource, ClosedTrade } from '../core/data/SimSource';
 import { ReplaySource, type ReplayUnit } from '../core/data/ReplaySource';
@@ -38,8 +39,8 @@ export interface ReplayCtl {
   openSaved: (id: string) => boolean;
   /** Live sync: a replay changed on another device. */
   applyRemote: (path: string, doc: ReplayDoc | null) => boolean;
-  /** The days a replay can start on (YYYY-MM-DD). */
-  range: { first: string; last: string };
+  /** The days a replay can start on (YYYY-MM-DD), and when a session opens and closes, in the player's time zone. */
+  range: { first: string; last: string; open: string; close: string };
   /** The active chart's timeframe, set by the chart panel. */
   tf: React.MutableRefObject<TF>;
   toggle: () => void; close: () => void;
@@ -49,7 +50,6 @@ export interface ReplayCtl {
   step: () => void; back: () => void; playPause: () => void; setRate: (n: number) => void; setUnit: (u: ReplayUnit) => void;
 }
 
-const dk = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const hasNothing = (d: ReplayDoc) => { const p = d.paper as { orders?: unknown[]; trades?: unknown[] } | null; return !d.trades && !d.drawings.length && !(p?.orders?.length) && !(p?.trades?.length); };
 
 export function useReplay(o: { src: SimSource; store: Store; wk: string; capital: number; charges: boolean; onSwitch: () => void }): ReplayCtl {
@@ -120,7 +120,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     rs.tf = () => tf.current as ReplayTf;
     rs.onExit = (t: ClosedTrade[]) => {
       const net = t.reduce((a, x) => a + netOf(x, opt.current.charges), 0);
-      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${t[0].closedAt.slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.`, trade: t[0].id });
+      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${s.src.shown(t[0].closedAt, t[0].at1).slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.`, trade: t[0].id });
     };
     rs.onEnd = () => setNote({ good: false, text: 'This is the latest finished candle. Exit to go on with the live market.' });
     rs.onPaper = () => { bump(); if (!quiet.current) soon(400); };                 // an order or an exit while paused: the patches and the chart follow at once
@@ -171,25 +171,24 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     const s = curRef.current; if (s) { s.src.pause(); void write(s); }
     curRef.current = null; setCur(null); setPicking(false); setNote(null); setAsk(null); if (s) o.onSwitch();
   };
-  const mk = o.src.mk, L = probe.last(), dayOf = (j: number) => mk.days[mk.M[j].d] as Date;
-  const range = useMemo(() => ({ first: dk(dayOf(probe.FIRST)), last: dk(dayOf(L)) }), [probe, mk.M[L].d]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mk = o.src.mk, L = probe.last();
+  const range = useMemo(() => ({ first: mk.dayOf(mk.M[probe.FIRST].g), last: mk.dayOf(mk.M[L].g), open: mk.clock(mk.M[L].d * mk.DAY), close: mk.clock(mk.M[L].d * mk.DAY + mk.DAY - 1, 60) }), [probe, mk.M[L].d, shownZone()]); // eslint-disable-line react-hooks/exhaustive-deps
   return {
     state: cur ? (picking ? 'pick' : 'on') : picking ? 'pick' : 'off',
     src: cur?.src ?? null, ds: cur?.ds ?? null, id: cur?.id ?? '', key,
-    started: cur ? (() => { const j = mk.idxOfG(cur.startG), d = dayOf(j); return `${mk.dlabel(mk.M[j].d)} '${String(d.getFullYear()).slice(2)} · ${mk.hhmm(mk.M[j].m + 1)}`; })() : '', note, ask, clearAsk: () => setAsk(null), saved, range, tf,
+    started: cur ? (() => { const g = mk.M[mk.idxOfG(cur.startG)].g; return `${mk.date(g, true)} · ${mk.clock(g, 60)}`; })() : '', note, ask, clearAsk: () => setAsk(null), saved, range, tf,
     book, created: cur?.created ?? '', openSaved, applyRemote,
     toggle: () => { if (cur) close(); else { setNote(null); setPicking(p => !p); } },
     close, cancelPick: () => { setPicking(false); setNote(null); },
     startAt: g => {
-      if (g < (mk.M[0].g as number)) { setNote({ good: false, text: `A replay needs 1-minute candles. They start on ${dayOf(probe.FIRST).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}: choose a later candle.` }); return; }
+      if (g < (mk.M[0].g as number)) { setNote({ good: false, text: `A replay needs 1-minute candles. They start on ${mk.date(mk.M[probe.FIRST].g, true)}: choose a later candle.` }); return; }
       go(candle(mk.idxOfG(g)));
     },
     goTo: (date, time) => {
-      const [h, mi] = time.split(':').map(Number), m = Math.max(0, Math.min(mk.DAY, (h || 0) * 60 + (mi || 0) - 555));
-      let d = mk.INTRA0; const end = mk.M[L].d as number; while (d < end && dk(mk.days[d]) < date) d++;     // a holiday or a weekend: the next trading day
-      // the clock stands at exactly the time that was asked for (0.34.0): 11:15 shows everything up to 11:15 on every timeframe, and a longer candle is unfinished
-      const j = Math.max(probe.FIRST, Math.min(L, mk.idxOfG(d * mk.DAY) + m - 1)); go(j);
-      if (m === 0 && j < L && mk.M[j].d === d - 1) setNote({ good: true, text: `${mk.WD[mk.days[d].getDay()]} ${mk.dlabel(d)} opens at 09:15 with the next candle.` });
+      // the clock stands at exactly the time that was asked for (0.34.0): 11:15 shows everything up to 11:15 on every timeframe, and a longer candle is unfinished.
+      // The date and the time are the player's (0.39.0); a holiday or a weekend: the same time on the next trading day.
+      const g = mk.minuteFrom(date, time), j = Math.max(probe.FIRST, Math.min(L, mk.idxOfG(g - 1))); go(j);
+      if (g % mk.DAY === 0 && j < L && mk.dayOf(g) !== mk.dayOf(g - 1) && mk.dayOf(g - 1) !== date) setNote({ good: true, text: `${WD[wallOf(shownZone(), mk.utc(g)).wd]} ${mk.date(g)} opens at ${mk.clock(g)} with the next candle.` });
     },
     random: () => { const d0 = mk.INTRA0 + 20, d1 = Math.max(d0, (mk.M[L].d as number) - 1), d = d0 + Math.floor(Math.random() * (d1 - d0 + 1)); go(candle(mk.idxOfG(d * mk.DAY + Math.floor(Math.random() * 330)))); },
     firstDay: () => go(probe.FIRST),

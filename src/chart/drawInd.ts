@@ -41,7 +41,7 @@ function periods(E: IndEnv, tf: 'D' | 'W' | 'M', d: number): { before: FeedBar |
 }
 /** High and low of the first minutes of day d. */
 function openingRange(E: IndEnv, d: number, minutes: number): { h: number; l: number } | null {
-  const M = E.feed.bars(1); let lo = 0, hi = M.n; while (lo < hi) { const m = (lo + hi) >> 1; if (M.bars[m].g < d * 375) lo = m + 1; else hi = m; }
+  const M = E.feed.bars(1); let lo = 0, hi = M.n; while (lo < hi) { const m = (lo + hi) >> 1; if (M.bars[m].g < d * E.feed.DAY) lo = m + 1; else hi = m; }
   let h = -Infinity, l = Infinity; for (let i = lo; i < M.n && M.bars[i].d === d && M.bars[i].m < minutes; i++) { h = Math.max(h, M.bars[i].h); l = Math.min(l, M.bars[i].l); } return h >= l ? { h, l } : null;
 }
 export interface Lvl { k: string; name: string; v: number }

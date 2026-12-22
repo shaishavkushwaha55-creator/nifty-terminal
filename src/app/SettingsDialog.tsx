@@ -145,10 +145,10 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
             {tab === 'sounds' && <SoundsTab prefs={soundPrefsOf(settings.sounds, settings.alerts)} onChange={s => onChange({ ...settings, sounds: s })} />}
             {tab === 'simulation' && (<>
               <h3>SIM market hours</h3>
-              <p className="note">Like NIFTY: each session runs 09:15 to 15:30 on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
+              <p className="note">Like NIFTY: each session runs 09:15 to 15:30 Indian time on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
               <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { ...settings.sim, breakSec: Number(breakSec) } }))}>
                 <label className="check"><input type="checkbox" checked={!!settings.sim.timer} onChange={e => onChange({ ...settings, sim: { ...settings.sim, timer: e.target.checked } })} /> Timer between sessions</label>
-                <p className="note">{settings.sim.timer ? 'After 15:30 the market is closed, a countdown runs, then the next session opens at 09:15.' : 'Off: after 15:30 the next session opens at once, and the market runs until you press Pause.'}</p>
+                <p className="note">{settings.sim.timer ? 'After the close a countdown runs, then the next session opens.' : 'Off: after the close the next session opens at once, and the market runs until you press Pause.'}</p>
                 {settings.sim.timer && <label className="field">Seconds the market stays closed
                   <input inputMode="numeric" value={breakSec} onChange={e => setBreakSec(e.target.value.replace(/\D/g, ''))} aria-invalid={!breakOk} />
                 </label>}

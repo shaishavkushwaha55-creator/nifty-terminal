@@ -15,8 +15,10 @@ export interface PaperMarket {
   quote(inst: any): { ltp: number; bid: number; ask: number };
   /** Time to an expiry day in years (≤ 0: expired). */
   T(exp: number): number;
-  /** 'dd Mon HH:MM' now. */
+  /** 'dd Mon HH:MM' now, in the market's own time. */
   stamp(): string;
+  /** The moment of that stamp in UTC (ms), kept with every trade (0.39.0): the stamp has no year and belongs to one time zone. */
+  utc?(): number;
   /** The minute now (global), kept with a position for the chart. */
   cursor(): number;
   iname(inst: any): string;
@@ -45,22 +47,22 @@ function trim(A: any, k: string) {
 }
 
 export function fill(A: any, m: PaperMarket, inst: any, side: number, qty: number, px: number, why?: string) {
-  const spot = () => m.spot(), stamp = () => m.stamp();
+  const spot = () => m.spot(), stamp = () => m.stamp(), at = m.utc?.();
   const k = ikey(inst), p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0 }), q = p.q;
   const open = () => { A.pn = (A.pn || 0) + 1; p.n = A.pn; };                   // every position has its own number (0.30.0): the chart tells two trades in one contract apart
-  if (q === 0 || Math.sign(q) === side) { if (q === 0) { open(); p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
+  if (q === 0 || Math.sign(q) === side) { if (q === 0) { open(); p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); } else p.sAvg = ((p.sAvg ?? p.s0 ?? spot()) * Math.abs(q) + spot() * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
   else {
     const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), r = (px - p.avg) * cl * dir; p.real += r; A.real += r;
     A.closed.unshift({ id: A.cid++, name: m.iname(inst), inst, dir, qty: cl, lots: cl / A.lot, entry: Math.round(p.avg * 100) / 100, exit: px,
       pts: Math.round((px - p.avg) * dir * 100) / 100, gross: Math.round(r * 100) / 100, charges: closeCharges(inst, dir, p.avg, px, cl),
-      openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot(), ...(p.n ? { pn: p.n } : {}) });
+      openedAt: p.t0 || '', closedAt: stamp(), entryWhy: p.why0 || '', exitWhy: why || '', spotIn: p.s0 ?? null, spotOut: spot(), ...(p.n ? { pn: p.n } : {}), ...(at != null ? { at0: p.at0, at1: at } : {}) });
     A.ch = Math.round(((A.ch || 0) + A.closed[0].charges) * 100) / 100;
     if (A.closed.length > 5000) A.closed.pop();
-    if (qty > Math.abs(q)) { open(); p.avg = px; p.t0 = stamp(); p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
+    if (qty > Math.abs(q)) { open(); p.avg = px; p.t0 = stamp(); p.at0 = at; p.why0 = why || ''; p.s0 = spot(); p.g0 = m.cursor(); p.sAvg = spot(); }
   }
   p.q += side * qty; if (p.q === 0) p.avg = 0;
   A.ver++;
-  A.trades.unshift({ t: stamp(), name: m.iname(inst), side, qty, px, why: why || '' }); if (A.trades.length > 200) A.trades.pop();
+  A.trades.unshift({ t: stamp(), name: m.iname(inst), side, qty, px, why: why || '', ...(at != null ? { at } : {}) }); if (A.trades.length > 200) A.trades.pop();
   if (A.orders.some((o: any) => o.exit && ikey(o.inst) === k)) trim(A, k);
 }
 

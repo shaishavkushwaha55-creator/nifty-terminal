@@ -60,6 +60,7 @@ import { changedSince, openWorkspace, takeWorkspace } from '../core/workspaces';
 import { READY_TEMPLATES } from '../chart/look';
 import { AlertBell, AlertToasts, sticky, type AlertItem } from './Alerts';
 import { soundPrefsOf } from '../core/sounds';
+import { HOME_ZONE, showZone } from '../core/time';
 import { notifyDesktop, setSounds, sound, unlockAudioOnFirstGesture } from './sound';
 import { useCupSounds, useMarginWarning, useScreenSounds, useTradeSounds } from './useSounds';
 import type { TicketPreset } from './TradePanel';
@@ -293,6 +294,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [src, setSrc] = useState(boot.src);
   const [world, setWorld] = useState(boot.world);
   const [settings, setSettings] = useState(boot.settings);
+  useMemo(() => showZone(settings.zone), [settings.zone]);      // before anything is drawn: every time on the screen is written in this zone (0.39.0)
   const [ticketFut, setTicketFut] = useState(false);                                      // the order ticket stands on FUT: a new Long or Short patch plans futures (0.35.0)
   const [picked, setPicked] = useState<{ type: 'CE' | 'PE'; K: number } | null>(null);   // last contract clicked in the chain (patch links to it)
   const [tick, setTick] = useState<Tick>(() => boot.src.tick());
@@ -559,6 +561,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [unread, setUnread] = useState(0);
   useEffect(() => { unlockAudioOnFirstGesture(); }, []);
   useEffect(() => { alertNow.current = null; setToasts([]); }, [src]);
+  useEffect(() => { const m = src.patchMarket(), again = (l: AlertItem[]) => l.map(a => ({ ...a, when: whenText(m, a.g, m.now) })); setAlertLog(again); setToasts(again); setTick(src.tick()); }, [settings.zone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!dsReady) return;
     const m = src.patchMarket(), now = m.now, from = alertNow.current ?? now;
@@ -798,7 +801,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
-        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
+        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}
@@ -843,7 +846,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {toast && createPortal(<div className="toast" role="status"><span>{toast.text}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
       {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
       {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
-      {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
+      {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} open={view.mk.clock(view.mk.now().d * view.mk.DAY)} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onHello={h => onHello?.(h)} onOpenArena={openArena} />}
       {showModes && <ModeDialog mode={mode} multi={multiStatus} onMode={(m, older) => onMode?.(m, older)} onComp={() => { setShowModes(false); setShowComp(true); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} onClose={() => setShowComp(false)} />}
