@@ -1,7 +1,7 @@
 // Side panel › Trade (R4): paper order ticket, positions, open orders and closed trades. SIM only.
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { marginOf } from '../core/arena/margin';
-import { Depth } from './Arena';
+import { Depth, myPrices } from './Arena';
 import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
 import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import { useEffect, useMemo, useState } from 'react';
@@ -60,7 +60,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
   const [bmode0, setBmode] = useState<'premium' | 'nifty'>('premium');
   const [tgt, setTgt] = useState('');
   const [stop, setStop] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; /** the card with the button that was pressed (0.30.1); without it the order ticket */ at?: 'pos' | 'ord' } | null>(null);
   const [patchEnd, setPatchEnd] = useState<number | null>(null);       // the patch's end, when the ticket came from a patch
 
   // an expiry that has passed drops out of the list: fall back to the nearest one
@@ -217,7 +217,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
-          {arena && kind === 'FUT' && <Depth dep={arena.view.dep} />}
+          {arena && kind === 'FUT' && <Depth dep={arena.view.dep} mine={myPrices(arena)} />}
           <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : arena && need > 0 ? <>Margin about <b className="mono">{inr(need)}</b> · </> : ''}Available {inr(bal)}{arena?.bal?.take != null && <> · at market up to {arena.bal.take} futures lots now</>}</p>
           {day.on && (
             <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">
@@ -235,7 +235,7 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             </div>)}
           <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} disabled={sending} onClick={() => place()}>{sending ? 'Sending… ' : ''}{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>
-        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+        {msg && !msg.at && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
       <section className="card" aria-label="Open positions">
@@ -245,10 +245,11 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
             <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small></div>
             <div className="t-right"><span className={'mono ' + pnlClass(pnlOf(p))}>{inr(pnlOf(p))}</span><br /><small className={'mono ' + pnlClass(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
             <button className="btn small" disabled={!canTrade || sending} onClick={() => {
-              if (src.multi) { if (sending) return; setSending(true); setMsg({ ok: true, text: 'Closing…' }); void src.exitRemote(p.key).then(r => { setSending(false); setMsg(r.ok ? { ok: true, text: arena && r.message ? `${p.name}: ${r.message}` : `${p.name} closed at market.` } : { ok: false, text: r.message || 'Not closed.' }); }); return; }
-              const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why } : { ok: true, text: `${p.name} closed at market.` }); }}>Exit</button>
+              if (src.multi) { if (sending) return; setSending(true); setMsg({ ok: true, text: 'Closing…', at: 'pos' }); void src.exitRemote(p.key).then(r => { setSending(false); setMsg(r.ok ? { ok: true, text: arena && r.message ? `${p.name}: ${r.message}` : `${p.name} closed at market.`, at: 'pos' } : { ok: false, text: r.message || 'Not closed.', at: 'pos' }); }); return; }
+              const why = src.exitPosition(p.key); setMsg(why ? { ok: false, text: why, at: 'pos' } : { ok: true, text: `${p.name} closed at market.`, at: 'pos' }); }}>Exit</button>
           </div>
         ))}
+        {msg?.at === 'pos' && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
       <section className="card" aria-label="Open orders">
@@ -257,9 +258,10 @@ export function TradePanel({ src, tickKey, canTrade, chargesInPnl, onCharges, pr
           <div className="t-row" key={o.id}>
             <div><b>{o.exit ? 'Exit' : sideWord(o.side)} {lotsWord(o.qty / src.lotSize)}</b> <span className="muted">{o.name}</span><br />
               <small className="muted mono">{o.type === 'LMT' ? `${o.exit ? 'Target' : 'Limit'} ${f2(o.price!)}` : o.type === 'SL' ? `Stop ${f2(o.trigger!)}` : `At NIFTY ${f2(o.level!)}`}{o.exit ? ' · bracket' : ''}</small></div>
-            <button className="btn small" disabled={!canTrade} onClick={() => { if (src.multi) void src.cancelRemote(o.id).then(r => { if (!r.ok) setMsg({ ok: false, text: r.message || 'Not cancelled.' }); }); else src.cancelOrder(o.id); }}>Cancel</button>
+            <button className="btn small" disabled={!canTrade} onClick={() => { if (src.multi) void src.cancelRemote(o.id).then(r => { if (!r.ok) setMsg({ ok: false, text: r.message || 'Not cancelled.', at: 'ord' }); }); else src.cancelOrder(o.id); }}>Cancel</button>
           </div>
         ))}
+        {msg?.at === 'ord' && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
       <section className="card" aria-label="Closed trades">

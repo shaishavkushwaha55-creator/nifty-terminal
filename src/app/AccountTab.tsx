@@ -27,6 +27,7 @@ export function AccountTab({ account }: { account: Account }) {
   const pwOk = pw.length >= 8 && pw === pw2 && oldPw.length > 0;
 
   return (<>
+    <div className="mc-top">{msg && <p className="note" role="status">{msg}</p>}</div>
     <h3>Signed in</h3>
     <p className="note">User ID <b>{account.id}</b>{v3 ? <> · {organizer ? 'organizer (Master Control is the shield button in the top bar)' : 'player'}</> : null}. This device keeps only its sign-in; your market and settings are in {organizer ? 'your' : "the organizer's"} Google Drive.</p>
     {v3 && (<>
@@ -72,6 +73,5 @@ export function AccountTab({ account }: { account: Account }) {
     <p className="note">{organizer
       ? <>Forgot it? In your Google Apps Script editor run <b>setup</b>, then use the new setup code on the sign-in page (Owner: first-time setup or forgotten password).</>
       : <>Forgot it? Ask the organizer: they can give you a temporary password.</>}</p>
-    {msg && <p className="note" role="status">{msg}</p>}
   </>);
 }

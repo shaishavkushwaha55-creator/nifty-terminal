@@ -1,6 +1,6 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.30.0)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.30.1)
 
-Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
+Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
 ## Upar ki patti (har screen par)
 
@@ -47,7 +47,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Market Lab (SIM) | Keep | Market ko thin, tez ya khabar wala banakar practice. |
 | **Status (SIM)** | **Remove?** | Date, time, open/closed sab neeche ki patti mein pehle se hai. Bacha hua (World seed, Engine steps) trader ke kaam ka nahi. |
 | Ranking (competition) | Improve ✓ | Pehle "Cup" likha tha. Apni jagah, news, paisa kahan gaya. |
-| Desk (special roles) | Keep | Program, Iceberg, Quotes, Market Lab: har role ko sirf uske apne auzaar. |
+| Desk (special roles) | Improve ✓ | Har role ko sirf uske apne auzaar: Program, Iceberg, Quotes, Market Lab. Jawab ab button ke paas hi aata hai, pehle upar aata tha. |
 
 ## Journal
 
@@ -76,7 +76,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 |---|---|---|
 | Account banana, sign in | Improve ✓ | 4 akshar + 4 ank, email, naam, password; galat ID turant batata hai. |
 | Competition ki window | Keep | Join, request, record, sab ek jagah. |
-| Master Control: Competition | Keep | Start, pause, speed, end, requests, roles, capital. |
+| Master Control: Competition | Improve ✓ | Start, pause, speed, end, requests, roles, capital. "Remove?" jaisa sawaal ab screen par hi rehta hai, chahe list kitni lambi ho. |
 | Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
 | **Purana Multiplayer (asli ghadi wala, 0.21)** | **Remove?** | Naya competition uska sab kaam karta hai. Abhi wala (22 Dec) khatam hone ke baad hataana behtar, warna do tarah ke competition uljhan denge. |
 

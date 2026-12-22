@@ -1,9 +1,9 @@
-# Test round of 0.30.0 (22 Dec 2026)
+# Test round of 0.30.0 and 0.30.1 (22 Dec 2026)
 
 The terminal was used like a person uses it, in a browser, on a test copy (own server, own accounts, no real user's data), as: a new player, a Retail trader, a Market Maker, a Hedge Fund, a Big Player, the three control roles and the Master; up to four signed-in people at the same time, with bots; on a laptop (1366×768), a large monitor (1920×1080) and two phones (412×915, 360×740; phone-size windows with touch, not real phones). Then what was found was changed, and the same test was done again.
 
 Severity: **A** wrong money or prices, or data in danger; **B** something could not be done; **C** confusing; **D** looks.
-Found and changed: 49. A: 13, B: 5, C: 24, D: 7.
+Found and changed: 52. A: 13, B: 6, C: 25, D: 8.
 
 | # | Where, as whom | Problem | Severity | Change | Tested again |
 |---|---|---|---|---|---|
@@ -56,11 +56,14 @@ Found and changed: 49. A: 13, B: 5, C: 24, D: 7.
 | 47 | Two competitions at once (the older kind and a new one) | after a new one started, MULTI opened it on a reload although the player had trades in the older one, and nothing said how to get back | C | the device stays where the player was; a click on MULTI opens the choice | oldv4 ok |
 | 48 | Position numbers, two devices with different versions | an older version drops the counter; two trades could get the same number | C | goes on after the highest number | paper.test |
 | 49 | Alerts, several trades closed quickly | up to five popups covered half the chart | D | at most three; the bell keeps all | pop, alerts ok |
+| 50 | Desk of a special role; Master Control; Settings › Account; Exit and Cancel | the answer to a button ("Close your positions first", "Player removed") or the question ("Remove…?") stood at the other end of the page: with ten players or on a phone nothing seemed to happen | B | next to the button, or fixed at the top of the window | say ok (0.30.1) |
+| 51 | Refusals everywhere | looked like an ordinary grey remark | D | red | seen (0.30.1) |
+| 52 | Order book | own waiting orders were not marked | C | underlined | arena8 ok (0.30.1) |
 
 ## What the test names mean
 
 - Names ending in `.test`: automatic tests in `tests/` (they run with every release).
-- arena1 to arena7, sim1, pop, cap, cross, rail, flow, reg, oldv4, layout: tests that click, type and trade in a real browser and compare the screen with numbers worked out separately. They need Google Chrome and a stand-in for Google's server, and are kept outside this folder.
+- arena1 to arena8, sim1, pop, cap, cross, rail, flow, reg, oldv4, say, layout: tests that click, type and trade in a real browser and compare the screen with numbers worked out separately. They need Google Chrome and a stand-in for Google's server, and are kept outside this folder.
 
 ## What was measured
 

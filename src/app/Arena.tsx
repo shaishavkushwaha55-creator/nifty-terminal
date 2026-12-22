@@ -1,6 +1,6 @@
 // Competitions (0.30.0), what a player sees: the small sign in the top bar, the window to join one, the line under the top bar, and
 // the two side-panel tabs Ranking (with news, where the money went) and Desk (the tools of institutional and control roles).
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
 import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row } from '../core/arena/host';
@@ -144,11 +144,13 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
 }
 
 // ================================================================ side panel: Desk (tools of the roles)
+/** The prices at which this player's own futures orders wait: marked in the order book (0.30.1). */
+export const myPrices = (feed: ArenaFeed): number[] => { const a = feed.acct, ice = a?.tool?.ice; if (!a) return []; const o = (a.state.orders as { inst: { type: string }; type: string; px?: number }[]).filter(x => x.inst.type === 'FUT' && x.type === 'LMT' && x.px).map(x => Math.round(x.px!)); return ice?.on ? [...o, Math.round(ice.px)] : o; };
 export function Depth({ dep, mine = [] }: { dep: { b: number[][]; a: number[][] }; mine?: number[] }) {
   const max = Math.max(1, ...dep.b.map(x => x[1]), ...dep.a.map(x => x[1]));
   return (
     <table className="depth" aria-label="Order book, lots"><thead><tr><th scope="col">Lots</th><th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Lots</th></tr></thead><tbody>
-      {Array.from({ length: Math.max(dep.b.length, dep.a.length) }, (_, i) => { const b = dep.b[i], a = dep.a[i]; return <tr key={i}><td className="mono"><i className="p" style={{ width: `${(b?.[1] ?? 0) / max * 100}%` }} />{b?.[1] ?? ''}</td><td className={'mono up' + (b && mine.includes(b[0]) ? ' own' : '')}>{b ? inr(b[0]).slice(1) : ''}</td><td className={'mono dn' + (a && mine.includes(a[0]) ? ' own' : '')}>{a ? inr(a[0]).slice(1) : ''}</td><td className="mono"><i className="l" style={{ width: `${(a?.[1] ?? 0) / max * 100}%` }} />{a?.[1] ?? ''}</td></tr>; })}
+      {Array.from({ length: Math.max(dep.b.length, dep.a.length) }, (_, i) => { const b = dep.b[i], a = dep.a[i]; return <tr key={i}><td className="mono"><i className="p" style={{ width: `${(b?.[1] ?? 0) / max * 100}%` }} />{b?.[1] ?? ''}</td><td className={'mono up' + (b && mine.includes(b[0]) ? ' own' : '')} title={b && mine.includes(b[0]) ? 'Your order waits here' : undefined}>{b ? inr(b[0]).slice(1) : ''}</td><td className={'mono dn' + (a && mine.includes(a[0]) ? ' own' : '')} title={a && mine.includes(a[0]) ? 'Your order waits here' : undefined}>{a ? inr(a[0]).slice(1) : ''}</td><td className="mono"><i className="l" style={{ width: `${(a?.[1] ?? 0) / max * 100}%` }} />{a?.[1] ?? ''}</td></tr>; })}
     </tbody></table>);
 }
 const Num = ({ label, value, set, min, max, hint }: { label: string; value: string; set: (v: string) => void; min: number; max: number; hint?: string }) => { const n = Number(value), bad = value !== '' && !(n >= min && n <= max); return (<label className="field">{label}<input inputMode="numeric" value={value} aria-invalid={bad || undefined} onChange={e => set(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} />{(hint || bad) && <small className={bad ? 'err' : 'muted'}>{bad ? `${min.toLocaleString('en-IN')} to ${max.toLocaleString('en-IN')}` : hint}</small>}</label>); };
@@ -156,13 +158,15 @@ const Side = ({ value, set }: { value: 1 | -1; set: (v: 1 | -1) => void }) => <d
 const Progress = ({ done, all, children }: { done: number; all: number; children: ReactNode }) => <div className="prog"><div className="prog-bar" role="progressbar" aria-valuemin={0} aria-valuemax={all} aria-valuenow={done}><i style={{ width: `${Math.min(100, done / all * 100)}%` }} /></div><p className="note tight">{children}</p></div>;
 
 export function DeskTab({ feed }: { feed: ArenaFeed }) {
-  const role = feed.hello?.me?.role, a = feed.acct, [busy, setBusy] = useState(''), [msg, setMsg] = useState<Reply | null>(null);
+  const role = feed.hello?.me?.role, a = feed.acct, [busy, setBusy] = useState(''), [msg, setMsg] = useState<(Reply & { k: string }) | null>(null), said = useRef<HTMLParagraphElement>(null);
   const [side, setSide] = useState<1 | -1>(1), [lots, setLots] = useState('100'), [mins, setMins] = useState('30'), [show, setShow] = useState('10'), [px, setPx] = useState('');
   const t = a?.tool ?? {}, mm = t.mm, [gap, setGap] = useState(String(mm?.gap ?? 4)), [size, setSize] = useState(String(mm?.size ?? 10)), [levels, setLevels] = useState(String(mm?.levels ?? 2)), [max, setMax] = useState(String(mm?.max ?? 100)), [lean, setLean] = useState(mm?.lean ?? true);
-  useEffect(() => { if (!msg?.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
+  useEffect(() => { if (!msg) return; said.current?.scrollIntoView({ block: 'nearest' }); if (!msg.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
+  /** The answer stands right below the button that was pressed (before, at the top of the panel: out of sight on a phone). */
+  const say = (k: string) => msg?.k === k && <p ref={said} className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>;
   if (!role || !ROLES[role].tools.length) return <section className="card"><p className="note">Your role has no tools of its own.</p></section>;
   const R = ROLES[role], v = feed.view, last = feed.src.tick().spot, fut = (a?.state.pos.FUT as { q: number; avg: number } | undefined), held = fut ? fut.q / feed.mp.lot : 0;
-  const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg(r); setBusy(''); };
+  const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg({ ...r, k: key }); setBusy(''); };
   const off = !feed.open, wait = (k: string, text: string) => (busy === k ? 'Sending…' : text), least = R.share ? Math.ceil(Number(lots || 0) / (R.share * 90)) : 0;
   const p = t.prog, ice = t.ice, has = (x: string) => (R.tools as string[]).includes(x), endAt = (s: number) => stepTime(s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
   return (<>
@@ -170,49 +174,48 @@ export function DeskTab({ feed }: { feed: ArenaFeed }) {
       <div className="head"><h2>{R.name}</h2><span className="pill sim multi">MULTI</span></div>
       <p className="note tight">{R.what}</p>
       <dl className="kv"><dt>Futures held</dt><dd className="mono">{held ? `${held > 0 ? 'long' : 'short'} ${Math.abs(held)} lots at ${f2(fut!.avg)}` : 'none'}</dd>{R.maxLots && <><dt>Limit</dt><dd className="mono">{R.maxLots} lots, options {R.maxLots * 2}</dd></>}{feed.bal?.take != null && <><dt title={`Your role may take ${Math.round(R.share! * 100)}% of what the market trades in 5 minutes`}>Market orders now</dt><dd className="mono">up to {feed.bal.take} lots</dd></>}</dl>
-      <Depth dep={v.dep} />
+      <Depth dep={v.dep} mine={myPrices(feed)} />
       {off && <p className="note warn-note">{feed.closedText}</p>}{feed.bal?.lock && <p className="note warn-note">{feed.bal.lock}</p>}
-      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
     </section>
 
     {has('program') && <section className="card" aria-label="Program"><div className="head"><h2>Program</h2>{p?.on && <span className="pill open">Running</span>}</div>
       {p?.on ? <><Progress done={p.done} all={p.lots}><b>{p.side > 0 ? 'Buying' : 'Selling'} {p.done} of {p.lots} lots</b>{p.done ? ` · average ${f2(p.val / p.done)}` : ''} · until {endAt(p.to)}</Progress><button className="btn danger" disabled={!!busy} onClick={() => void go({ t: 'program', stop: true }, 'prog')}>{wait('prog', 'Stop the program')}</button></>
         : <form className="desk-form" onSubmit={e => { e.preventDefault(); void go({ t: 'program', side, lots: Number(lots), mins: Number(mins) }, 'prog'); }}><p className="note tight">One large order in small pieces over time. It pays less than one big click, and others see it less.</p>
           <div className="t-grid"><Side value={side} set={setSide} /><Num label="Lots" value={lots} set={setLots} min={2} max={R.maxLots! * 2} /></div><div className="t-grid"><Num label="Over (market minutes)" value={mins} set={setMins} min={2} max={240} hint={least > 1 ? `at least ${least} for these lots` : undefined} /></div>
-          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} type="submit" disabled={off || !!busy}>{wait('prog', `${side > 0 ? 'Buy' : 'Sell'} ${lots || 0} lots over ${mins || 0} minutes`)}</button>{p?.why && <p className="note">{p.done} of {p.lots} lots done. {p.why}</p>}</form>}</section>}
+          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} type="submit" disabled={off || !!busy}>{wait('prog', `${side > 0 ? 'Buy' : 'Sell'} ${lots || 0} lots over ${mins || 0} minutes`)}</button>{p?.why && <p className="note">{p.done} of {p.lots} lots done. {p.why}</p>}</form>}{say('prog')}</section>}
 
     {has('iceberg') && <section className="card" aria-label="Iceberg"><div className="head"><h2>Iceberg</h2>{ice?.on && <span className="pill open">Waiting</span>}</div>
       {ice?.on ? <><Progress done={ice.done} all={ice.lots}><b>{ice.side > 0 ? 'Buying' : 'Selling'} at {f2(ice.px)}: {ice.done} of {ice.lots} lots</b> · showing {ice.show}</Progress><button className="btn danger" disabled={!!busy} onClick={() => void go({ t: 'iceberg', stop: true }, 'ice')}>{wait('ice', 'Withdraw the iceberg')}</button></>
         : <form className="desk-form" onSubmit={e => { e.preventDefault(); void go({ t: 'iceberg', side, lots: Number(lots), show: Number(show), px: Number(px) }, 'ice'); }}><p className="note tight">A large order that waits at one price and shows only a few lots at a time.</p>
           <div className="t-grid"><Side value={side} set={setSide} /><Num label="Lots" value={lots} set={setLots} min={2} max={R.maxLots! * 2} /></div><div className="t-grid"><label className="field">Price<input inputMode="decimal" value={px} placeholder={String(Math.round(last - side * 10))} onChange={e => setPx(e.target.value.replace(/[^\d.]/g, ''))} /></label><Num label="Show" value={show} set={setShow} min={1} max={50} /></div>
-          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} type="submit" disabled={off || !!busy || !px}>{wait('ice', `Place ${side > 0 ? 'buy' : 'sell'} iceberg`)}</button>{ice?.why && <p className="note">{ice.done} of {ice.lots} lots done. {ice.why}</p>}</form>}</section>}
+          <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} type="submit" disabled={off || !!busy || !px}>{wait('ice', `Place ${side > 0 ? 'buy' : 'sell'} iceberg`)}</button>{ice?.why && <p className="note">{ice.done} of {ice.lots} lots done. {ice.why}</p>}</form>}{say('ice')}</section>}
 
     {has('quotes') && <section className="card" aria-label="Quotes"><div className="head"><h2>Quotes</h2><span className={'pill ' + (mm?.on ? 'open' : 'closed')}>{mm?.on ? 'Quoting' : 'Off'}</span></div>
       <form className="desk-form" onSubmit={e => { e.preventDefault(); void go({ t: 'quotes', gap: Number(gap), size: Number(size), levels: Number(levels), max: Number(max), lean }, 'mm'); }}>
         <p className="note tight">You buy a little below and sell a little above the price, again and again. Close to the price: many fills, little each, and the market runs over you. Far: few fills.</p>
         <div className="t-grid"><Num label="Distance (points)" value={gap} set={setGap} min={1} max={25} /><Num label="Lots at each price" value={size} set={setSize} min={1} max={50} /></div><div className="t-grid"><Num label="Prices on each side" value={levels} set={setLevels} min={1} max={5} /><Num label="Most lots to hold" value={max} set={setMax} min={5} max={R.maxLots!} /></div>
         <label className="check"><input type="checkbox" checked={lean} onChange={e => setLean(e.target.checked)} /> Shift the prices against my inventory</label>
-        <div className="row-gap tight"><button className="btn primary" type="submit" disabled={off || !!busy}>{wait('mm', mm?.on ? 'Change the quotes' : 'Start quoting')}</button>{mm?.on && <button type="button" className="btn danger" disabled={!!busy} onClick={() => void go({ t: 'quotes', stop: true }, 'mm')}>Withdraw</button>}</div>{mm && !mm.on && mm.why && <p className="note">{mm.why}</p>}</form></section>}
+        <div className="row-gap tight"><button className="btn primary" type="submit" disabled={off || !!busy}>{wait('mm', mm?.on ? 'Change the quotes' : 'Start quoting')}</button>{mm?.on && <button type="button" className="btn danger" disabled={!!busy} onClick={() => void go({ t: 'quotes', stop: true }, 'mm')}>Withdraw</button>}</div>{mm && !mm.on && mm.why && <p className="note">{mm.why}</p>}</form>{say('mm')}</section>}
 
     {has('vol') && <section className="card" aria-label="Volatility"><div className="head"><h2>Background volatility</h2></div><p className="note tight">How much NIFTY moves without news. One change in 15 market minutes; everybody is told 2 minutes before.</p>
-      <div className="desk-row">{(Object.keys(VOL_LEVELS) as VolLevel[]).map(l => <button key={l} className={'btn' + ((t.vol?.level ?? 'normal') === l ? ' primary' : '')} disabled={off || !!busy || !!feed.bal?.lock} onClick={() => void go({ t: 'vol', level: l }, 'vol')}>{l[0].toUpperCase() + l.slice(1)}</button>)}</div></section>}
+      <div className="desk-row">{(Object.keys(VOL_LEVELS) as VolLevel[]).map(l => <button key={l} className={'btn' + ((t.vol?.level ?? 'normal') === l ? ' primary' : '')} disabled={off || !!busy || !!feed.bal?.lock} onClick={() => void go({ t: 'vol', level: l }, 'vol')}>{l[0].toUpperCase() + l.slice(1)}</button>)}</div>{say('vol')}</section>}
 
     {has('event') && <section className="card" aria-label="Events"><div className="head"><h2>Events</h2><span className="muted small">{t.ev && t.ev.day === Math.floor(v.G / (DAY * SPC)) ? t.ev.n : 0} of {EVENTS_A_DAY} today</span></div><p className="note tight">You choose what and when. Everybody is told 2 market minutes before, and nobody (you included) knows the direction.</p>
-      <div className="desk-row">{([['news', 'Minor news'], ['bigNews', 'Big news'], ['flash', 'Sudden move']] as [EventKind, string][]).map(([k, n]) => <button key={k} className="btn" disabled={off || !!busy || !!feed.bal?.lock} onClick={() => void go({ t: 'event', ev: k }, 'event')}>{n}</button>)}</div></section>}
+      <div className="desk-row">{([['news', 'Minor news'], ['bigNews', 'Big news'], ['flash', 'Sudden move']] as [EventKind, string][]).map(([k, n]) => <button key={k} className="btn" disabled={off || !!busy || !!feed.bal?.lock} onClick={() => void go({ t: 'event', ev: k }, 'event')}>{n}</button>)}</div>{say('event')}</section>}
 
-    {has('lab') && <LabDesk feed={feed} off={off || !!feed.bal?.lock} busy={!!busy} go={go} />}
+    {has('lab') && <LabDesk feed={feed} off={off || !!feed.bal?.lock} busy={!!busy} go={go} say={say} />}
   </>);
 }
 const KNOBS: [string, string, string, number][] = [['bp', 'Big institutions', 'Large orders over an hour or more; they make trends', 0], ['hfAgg', 'Hedge funds', 'Stop hunts, traps, following large flow', 0], ['mm', 'Market makers', 'Less: thinner book, larger jumps', 0.3], ['fomo', 'Retail crowd', 'Chasing moves and breakouts', 0], ['vol', 'Background volatility', 'Small moves without news', 0.3], ['news', 'News', 'How often news comes', 0], ['events', 'Sudden moves', 'How often they come', 0]];
-function LabDesk({ feed, off, busy, go }: { feed: ArenaFeed; off: boolean; busy: boolean; go: (m: Record<string, unknown>, k: string) => Promise<void> }) {
+function LabDesk({ feed, off, busy, go, say }: { feed: ArenaFeed; off: boolean; busy: boolean; go: (m: Record<string, unknown>, k: string) => Promise<void>; say: (k: string) => ReactNode }) {
   const c = feed.acct?.ctl as unknown as Record<string, number | boolean> | undefined, now = (k: string) => (c ? (k === 'hfAgg' && c.hfOn === false ? 0 : Number(c[k])) : 1), [set, setSet] = useState<Record<string, number>>({}), changed = Object.keys(set).filter(k => Math.abs(set[k] - now(k)) > 0.001);
   return (<>
     <section className="card lab" aria-label="Market Lab"><div className="head"><h2>Market Lab</h2></div>
       {KNOBS.map(([k, n, h, min]) => { const val = set[k] ?? now(k); return (<div className="lab-row" key={k}><label htmlFor={'desk-' + k}><b>{n}</b><span className="mono">{Math.round(val * 100)}%</span></label><input id={'desk-' + k} type="range" min={min * 100} max={200} step={10} value={Math.round(val * 100)} onChange={e => setSet(s => ({ ...s, [k]: Number(e.target.value) / 100 }))} /><small className="muted">{h}</small></div>); })}
       <div className="row-gap tight"><button className="btn primary" disabled={off || busy || !changed.length} onClick={() => void go({ t: 'lab', ctl: Object.fromEntries(changed.map(k => [k, set[k]])) }, 'lab').then(() => setSet({}))}>Announce the change</button><button className="btn" disabled={off || busy} onClick={() => void go({ t: 'lab', ctl: { reset: 1 } }, 'lab').then(() => setSet({}))}>Everything normal</button></div>
-      <p className="note">Everybody reads it at once; it happens 2 market minutes later.</p></section>
+      {say('lab')}<p className="note">Everybody reads it at once; it happens 2 market minutes later.</p></section>
     <section className="card" aria-label="Make it happen"><div className="head"><h2>Make it happen</h2></div><p className="note tight">You choose the direction, so you must hold no position and no order, and you can trade again 1 minute after it. The others are told that it comes, not where it goes.</p>
-      <div className="lab-actions">{([['bigNews', 'Big news'], ['news', 'Minor news'], ['flash', 'Sudden move'], ['program', 'Big institution'], ['hunt', 'Stop hunt']] as [string, string][]).flatMap(([k, n]) => [1, -1].map(d => <button key={k + d} className="btn" disabled={off || busy} onClick={() => void go({ t: 'lab', ev: k, dir: d }, 'lab')}>{n} {d > 0 ? '↑' : '↓'}</button>))}</div></section>
+      <div className="lab-actions">{([['bigNews', 'Big news'], ['news', 'Minor news'], ['flash', 'Sudden move'], ['program', 'Big institution'], ['hunt', 'Stop hunt']] as [string, string][]).flatMap(([k, n]) => [1, -1].map(d => <button key={k + d} className="btn" disabled={off || busy} onClick={() => void go({ t: 'lab', ev: k, dir: d }, 'labev')}>{n} {d > 0 ? '↑' : '↓'}</button>))}</div>{say('labev')}</section>
   </>);
 }
 

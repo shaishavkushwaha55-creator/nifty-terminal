@@ -24,14 +24,18 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
   useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null; const loop = async () => { try { take(await askArena(gate, { cur: CUR }) as never); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); setHello(h => h ?? null); } if (alive.current) t = setTimeout(loop, 4000); }; void loop(); return () => { alive.current = false; if (t) clearTimeout(t); }; }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR }); take(r as never); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
 
+  useEffect(() => { if (!msg?.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
   if (hello === undefined) return <p className="note">Loading…</p>;
   const h = hello, on = !!h && h.st !== 'ended', site = location.origin + location.pathname;
   const share = m && h ? `Join "${h.name}" on MAARG, a trading competition with simulated money: ${site}  Open the link, choose "Create an account" and enter the code ${m.code}. Have an account already? Sign in, press the competition's name at the top and enter the code.` : '';
   const known = new Set(m?.players.filter(p => !p.out).map(p => p.uid) ?? []);
   return (
-    <div className="ac">
+    <>
+    <div className="mc-top">
       {ask && <div className="mc-ask" role="alertdialog" aria-label="Confirm"><span>{ask.text}</span><button className="btn danger" onClick={() => { const a = ask; setAsk(null); a.run(); }}>{ask.yes}</button><button className="btn" onClick={() => setAsk(null)}>Cancel</button></div>}
       {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
+    </div>
+    <div className="ac">
       {(!on || make) ? <Create busy={busy} onCreate={async b => { const ok = await act({ a: 'create', ...b }); if (ok) setMake(false); }} /> : h && m && (<>
         <section className="ac-now">
           <div className="ac-line"><h3>{h.name}</h3><span className={'pill ' + (h.st === 'live' ? 'open' : 'closed')}>{STATE[h.st]}</span><span className="muted small">{h.players} player{h.players === 1 ? '' : 's'} · {h.day ? `market day ${h.day}${h.days ? ' of ' + h.days : ''}` : 'day 1 begins at the start'}</span></div>
@@ -56,7 +60,8 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
         <section><h3>Where the money went</h3><Flows flows={flows} /></section>
       </>)}
       {!on && h && rows.length > 0 && <section><h3>Last ranking: {h.name}</h3><Ranking rows={rows} /></section>}
-    </div>);
+    </div>
+    </>);
 }
 
 function RoleSelect({ value, onChange, label }: { value: Role; onChange: (r: Role) => void; label: string }) { return <select aria-label={label} value={value} onChange={e => onChange(e.target.value as Role)}>{ROLE_LIST.map(r => <option key={r} value={r}>{ROLES[r].name}</option>)}</select>; }

@@ -74,12 +74,13 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setTab(id); setMsg(null); setAsk(null); }}>{label}</button>)}
           </nav>
           <div className="tab-body">
-            {ask && (
+            <div className="mc-top">{ask && (
               <div className="mc-ask" role="alertdialog" aria-label="Confirm">
                 <span>{ask.text}</span>
                 <button className="btn danger" onClick={() => { const a = ask; setAsk(null); void a.run(); }}>{ask.yes}</button>
                 <button className="btn" onClick={() => setAsk(null)}>Cancel</button>
               </div>)}
+              {msg && <p className="note" role="status" aria-live="polite">{msg}</p>}</div>
             {temp && (
               <div className="mc-temp" role="status">
                 <span>New temporary password for <b>{temp.name}</b>: <code className="mono">{temp.password}</code></span>
@@ -229,7 +230,6 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
               </form>
               <p className="note">Real Indian clock: Mon–Fri 09:15–15:30 IST, closed on NSE holidays, at real speed. Every player gets {inr(500000)} and the same market; the gatekeeper makes each day from a secret number and sends only what has already happened, so nobody (you included) sees a price before it comes. If the first day is today, the market opens at 09:15 (or at once, when it is already later).</p>
             </>)}
-            <p className="note" role="status" aria-live="polite">{msg}</p>
           </div>
         </div>
       </div>

@@ -223,7 +223,7 @@ tr.atm { background: var(--iris-soft); }
 .btn.place.buy { background: var(--profit); } .btn.place.sell { background: var(--loss); }
 .btn.small { min-height: 26px; padding: 0 9px; font-size: 11.5px; }
 .note.tight { margin: 0; }
-.note.ok-note { color: var(--profit); }
+.note.ok-note { color: var(--profit); } .note.err { color: var(--loss); }     /* a refusal looked like an ordinary remark (0.30.1) */
 .note.warn-note { color: var(--real); margin: 0 0 8px; }
 .t-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; }
 .t-row:first-of-type { border-top: 0; }
@@ -861,3 +861,8 @@ kbd { font: 600 11px 'JetBrains Mono', Consolas, monospace; padding: 2px 6px; bo
 /* Every drawing tool fits in the height of the chart, whatever lies above or below it (0.30.0; --h comes from DrawingToolbar): before, Undo, Redo, Hide and Delete lay below the edge on a laptop, reachable only by a scroll nobody could see */
 .draw-bar > * { flex-shrink: 0; }
 @media (min-width: 1001px) { .draw-bar { gap: 0; padding: 4px 3px; } .draw-bar .db { height: var(--h, 32px); } .draw-bar .db-sep { margin: 3px 0; } }
+/* Questions ("Delete…?") and answers of a window stay at its top while it scrolls: with ten players they lay out of sight, and a button seemed to do nothing (0.30.1) */
+.mc-top { position: sticky; top: 0; z-index: 6; margin-bottom: 0; background: var(--panel); border-radius: 0 0 10px 10px; }
+.tab-body:has(> .mc-top) { padding-top: 0; } .tab-body > .mc-top { padding-top: 14px; }
+.mc-top .mc-ask { margin-bottom: 8px; box-shadow: var(--shadow); } .mc-top > .note { margin: 0 0 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line2); background: var(--raised); color: var(--text); } .mc-top > .note.ok-note { color: var(--profit); } .mc-top > .note.err { color: var(--loss); }
+.card .desk-form + .note[role=status], .card .desk-row + .note[role=status], .card .lab-actions + .note[role=status] { margin: 10px 0 0; }
