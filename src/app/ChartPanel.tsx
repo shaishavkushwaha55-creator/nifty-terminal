@@ -108,8 +108,8 @@ export function ChartPanel(p: Props) {
   const act: 0 | 1 = two ? activeIdx : 0;
   const [away, setAway] = useState<[boolean, boolean]>([false, false]);
   const [solo, setSolo] = useState(false), alone = two && solo;          // Alt+Enter: the active one of two charts takes the whole space, and back (0.29.0)
-  // Footprint and X-ray need the simulator's own bots; a shared market has neither (0.30.0: they were offered there and showed nothing)
-  const flow = !p.multi;
+  // Footprint needs who bought and who sold at each price: SIM has it, a competition since 0.36.0. X-ray needs the simulator's own bots.
+  const flow = p.src.hasFlow, bots = !p.multi;
   const viewOf = (i: 0 | 1, c = p.chart) => (i === 0 ? { tf: c.tf, type: (flow || c.type !== 'flow' ? c.type : 'candle') as ChartType } : { tf: c.tf2 ?? 240, type: (flow || c.type2 !== 'flow' ? c.type2 ?? 'candle' : 'candle') as ChartType });
   const tfList = toolbarTfs(p.chart.tfs), setTf = (t: TF) => p.onChart(act === 1 ? { tf2: t } : { tf: t });
   const viewOfRef = useRef(viewOf); viewOfRef.current = viewOf;
@@ -225,7 +225,7 @@ export function ChartPanel(p: Props) {
       trades: () => tradeMarks(tradesNow()), onTrade: a => { void tradeAct(tradesNow(), a, (text, bad) => { cbs.current.onNote?.(text); void bad; }, redrawAll); }, onTradeNote: text => cbs.current.onNote?.(text)
     });
     const P = cbs.current;
-    c.set({ ...viewOf(i, P.chart), look: lookOf(P.chart.look), inds: readIndicators(P.chart.indicators), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray && !P.multi, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
+    c.set({ ...viewOf(i, P.chart), look: lookOf(P.chart.look), inds: readIndicators(P.chart.indicators), vol: P.chart.volume, vwap: P.chart.vwap, xray: P.chart.xray && !P.multi, heat: !!P.chart.heat && P.src.hasFlow, magnet: P.chart.magnet, magnetMode: magnetModeOf(P.chart) });
     c.style = P.drawStyle; c.toolDefaults = P.chart.toolDefaults ?? {}; c.stay = P.chart.stayDraw === true; c.showDrawings = P.chart.drawings !== false; c.setDrawings(P.ds); c.select(P.selected); if (P.tool) c.setTool(P.tool);
     c.patchFactory = (kind, at) => {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
@@ -381,7 +381,7 @@ export function ChartPanel(p: Props) {
 
   useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    const common = { look: lookOf(p.chart.look), inds, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray && flow, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
+    const common = { look: lookOf(p.chart.look), inds, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray && bots, heat: !!p.chart.heat && flow, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });
     charts.current[1]?.set({ ...viewOf(1), ...common });
     for (const c of allCharts()) { c.toolDefaults = p.chart.toolDefaults ?? {}; c.stay = p.chart.stayDraw === true; }
@@ -511,7 +511,7 @@ export function ChartPanel(p: Props) {
             defaults={p.chart.toolDefaults ?? {}} base={p.drawStyle} onDefaults={t => p.onChart({ toolDefaults: t })}
             onLevels={() => setLevelsFor(settingsFor.id)} onClose={() => setSettingsFor(null)} />
         )}
-        {indWin && <IndicatorsWindow chart={p.chart} onChart={p.onChart} flow={flow} onSettings={setIndFor} onClose={() => setIndWin(false)} />}
+        {indWin && <IndicatorsWindow chart={p.chart} onChart={p.onChart} flow={flow} bots={bots} onSettings={setIndFor} onClose={() => setIndWin(false)} />}
         {indFor && inds.some(x => x.id === indFor) && <IndicatorSettings key={indFor} ind={inds.find(x => x.id === indFor)!} chart={p.chart} onChart={p.onChart} onClose={() => setIndFor(null)} />}
         {levelsFor && p.ds.items[levelsFor] && <LevelsDialog d={p.ds.items[levelsFor]} onCancel={() => setLevelsFor(null)} onSave={patch => { p.ds.update(levelsFor, patch); setLevelsFor(null); }} />}
         {textReq && ('group' in textReq

@@ -83,6 +83,12 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control: Competition | Improve ✓ | Start, pause, speed, end, requests, roles, capital. "Remove?" jaisa sawaal ab screen par hi rehta hai, chahe list kitni lambi ho. |
 | Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
 | Settings: Invite friends (0.33.0) | Naya ✓ | Code jab chaho, link mein code saath jata hai; sirf aapko dikhta hai. |
+| Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
+| Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |
+| Exit: poora, hissa, sab (0.36.0) | Naya ✓ | Ek click = poora exit. Teer se hissa. "Exit all" ek sawaal ke baad. |
+| Order poora hone tak bharta hai (0.36.0) | Naya ✓ | "40 of 100 lots", average, aur Cancel rest: patch, chart line aur panel teeno par. |
+| Order history (0.36.0) | Naya ✓ | Ek order = ek line; andar uske fills. |
+| Ranking mein role aur capital (0.36.0) | Remove ✓ | Roles chhupe rehne chahiye (aapka rule); end hone par sab dikhta hai. Master ko hamesha dikhta hai. |
 | SIM: Timer on / off (0.35.1) | Naya ✓ | Off: agla session khud khulta hai, market Pause tak chalta hai. On: countdown. |
 | Trade ki entry line: TP, SL, × (0.35.0) | Naya ✓ | Target aur stop chart par hi drag hote hain; panel, patch aur line par hamesha wahi number. |
 | Futures ka patch (0.35.0) | Improve ✓ | Strike, premium, Greeks hata diye; long/short, lots, points, ₹, margin. |

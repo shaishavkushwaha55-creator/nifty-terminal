@@ -153,6 +153,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     }
     C.ci = ci; return C.bars;
   }
+  /** Minutes from index i on were filled in later (a competition's order flow): bars that hold them are made again. */
+  function touched(i: number) { for (const k in cache) { const b = cache[k].bars; let n = b.length; while (n && (b[n - 1].i1 as number) >= i) n--; if (n === b.length) continue; cache[k].bars = b.slice(0, n); if (!n) cache[k].gen = -1; else cache[k].ci = b[n - 1].i1 as number; } }      // a new list: a chart still holds the old one until it draws again
   function daily(): Bar[] {
     const lastFull = Math.floor((S.cursor + 1) / DAY) - 1;
     const hist = hDaily.slice(0, Math.max(0, Math.min(HD, lastFull + 1)));
@@ -248,7 +250,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     paperCheck(A, view, hi, lo);
   }
   const cancelOrder = (id: number) => paperCancel(A, id);
-  const closePos = (k: string) => paperClose(A, view, k);
+  const closePos = (k: string, qty?: number) => paperClose(A, view, k, qty);
   const setExits = (k: string, e: ExitChange) => paperExits(A, view, k, e), moveOrder = (id: number, e: ExitChange & { price?: number }) => paperMove(A, view, id, e);
   const mtm = () => paperMtm(A, view);
   const busy = () => Object.values(A.pos).some((p: any) => p.q) || A.orders.length > 0;
@@ -258,7 +260,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const tidyPaper = () => tidy(A);
 
   S.gen = 0;
-  return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
+  return { histInfo, S, M, days, DAY, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
     bsFull, expiries, T, minsLeft, iv, ivAtm, quote, chain, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

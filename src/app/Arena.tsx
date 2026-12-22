@@ -43,7 +43,7 @@ function MarketSwitch({ feed }: { feed: ArenaFeed }) {
 }
 /** master: this is the owner's screen. */
 export function ArenaStrip({ feed, master, onOpen, onResults }: { feed: ArenaFeed; master?: boolean; onOpen: () => void; onResults: () => void }) {
-  const v = feed.view, me = feed.rows.find(r => r.uid === feed.uid), g: Group = me?.group ?? 'retail', top = feed.rows.filter(r => r.group === g && r.n > 0).slice(0, 3), role = feed.hello?.me?.role;
+  const v = feed.view, me = feed.rows.find(r => r.uid === feed.uid), g: Group = me?.group ?? 'retail', hidden = feed.rows.some(r => !r.group), top = feed.rows.filter(r => (hidden || r.group === g) && r.n > 0).slice(0, 3), role = feed.hello?.me?.role;
   return (
     <div className="mp-strip" role="region" aria-label="Competition">
       <span className="mp-tag">MULTIPLAYER</span><button type="button" className="mp-name link-btn" onClick={onOpen} title="About this competition">{v.name}</button>
@@ -124,12 +124,14 @@ function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClos
 
 // ================================================================ side panel: Ranking
 export function Ranking({ rows, me }: { rows: Row[]; me?: string }) {
+  const line = (r: Row, no: number, role: boolean) => (
+    <li key={r.uid} className={r.uid === me ? 'me' : ''}><span className="mono muted">{r.n ? no : '–'}</span><span className="cr-name">{r.name}{r.uid === me ? ' (you)' : ''}{role && r.role && <small className="muted">{ROLES[r.role].name}</small>}{r.out && <small className="muted">{r.out}</small>}</span><span className="mono muted">{r.eq == null ? '' : inrWords(r.eq)}</span><b className={'mono ' + cls(r.ret)}>{r.n ? ret(r.ret) : 'no trade'}</b></li>);
+  if (rows.some(r => !r.group)) return <div className="cup-group"><ol className="cup-rank">{rows.map((r, i) => line(r, r.place ?? i + 1, r.uid === me))}</ol><p className="note">Who has which role stays hidden until the end.</p></div>;
   const groups = (['retail', 'inst', 'control'] as Group[]).filter(g => rows.some(r => r.group === g));
   if (!groups.length) return <p className="note">No players yet.</p>;
   return (<>{groups.map(g => (
     <div key={g} className="cup-group"><h3>{GROUPS[g]}</h3>
-      <ol className="cup-rank">{rows.filter(r => r.group === g).map(r => (
-        <li key={r.uid} className={r.uid === me ? 'me' : ''}><span className="mono muted">{r.n ? r.rank : '–'}</span><span className="cr-name">{r.name}{r.uid === me ? ' (you)' : ''}{g !== 'retail' && <small className="muted">{ROLES[r.role].name}</small>}{r.out && <small className="muted">{r.out}</small>}</span><span className="mono muted">{inrWords(r.eq)}</span><b className={'mono ' + cls(r.ret)}>{r.n ? ret(r.ret) : 'no trade'}</b></li>))}</ol></div>))}</>);
+      <ol className="cup-rank">{rows.filter(r => r.group === g).map(r => line(r, r.rank, g !== 'retail'))}</ol></div>))}</>);
 }
 export function Flows({ flows }: { flows: { k: string; name: string; v: number }[] }) {
   const max = Math.max(1, ...flows.map(f => Math.abs(f.v)));
@@ -183,13 +185,13 @@ export function DeskTab({ feed }: { feed: ArenaFeed }) {
   if (!role || !ROLES[role].tools.length) return <section className="card"><p className="note">Your role has no tools of its own.</p></section>;
   const R = ROLES[role], v = feed.view, last = feed.src.tick().spot, fut = (a?.state.pos.FUT as { q: number; avg: number } | undefined), held = fut ? fut.q / feed.mp.lot : 0;
   const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg({ ...r, k: key }); setBusy(''); };
-  const off = !feed.open, wait = (k: string, text: string) => (busy === k ? 'Sending…' : text), least = R.share ? Math.ceil(Number(lots || 0) / (R.share * 90)) : 0;
+  const off = !feed.open, wait = (k: string, text: string) => (busy === k ? 'Sending…' : text), least = R.pace ? Math.ceil(Number(lots || 0) / (R.pace * 60)) : 0;
   const p = t.prog, ice = t.ice, has = (x: string) => (R.tools as string[]).includes(x), endAt = (s: number) => stepTime(s, Math.floor(Math.max(0, v.G - 1) / (DAY * SPC)));
   return (<>
     <section className="card" aria-label="My desk">
       <div className="head"><h2>{R.name}</h2><span className="pill sim multi">MULTI</span></div>
       <p className="note tight">{R.what}</p>
-      <dl className="kv"><dt>Futures held</dt><dd className="mono">{held ? `${held > 0 ? 'long' : 'short'} ${Math.abs(held)} lots at ${f2(fut!.avg)}` : 'none'}</dd>{R.maxLots && <><dt>Limit</dt><dd className="mono">{R.maxLots} lots, options {R.maxLots * 2}</dd></>}{feed.bal?.take != null && <><dt title={`Your role may take ${Math.round(R.share! * 100)}% of what the market trades in 5 minutes`}>Market orders now</dt><dd className="mono">up to {feed.bal.take} lots</dd></>}</dl>
+      <dl className="kv"><dt>Futures held</dt><dd className="mono">{held ? `${held > 0 ? 'long' : 'short'} ${Math.abs(held)} lots at ${f2(fut!.avg)}` : 'none'}</dd>{R.maxLots && <><dt>Limit</dt><dd className="mono">{R.maxLots} lots, options {R.maxLots * 2}</dd></>}{feed.bal?.take != null && <><dt title="A larger order is not refused: it only fills more slowly">Fast lots now</dt><dd className="mono">{feed.bal.take} of {R.burst}, +{R.pace} a second</dd></>}</dl>
       <Depth dep={v.dep} mine={myPrices(feed)} />
       {off && <p className="note warn-note">{feed.closedText}</p>}{feed.bal?.lock && <p className="note warn-note">{feed.bal.lock}</p>}
     </section>

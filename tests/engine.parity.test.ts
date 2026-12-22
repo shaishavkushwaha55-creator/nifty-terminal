@@ -9,13 +9,16 @@ const { makeSim: makeSimV2 } = require('./v2/engine.js');
 (globalThis as any).makeSim = makeSimV2; // v2 ka market.js global makeSim maangta hai
 const { makeMarket: makeMarketV2 } = require('./v2/market.js');
 
+/** Since 0.36.0 every minute of v3 also keeps a picture of the order book for the heatmap (ht). Taking it changes nothing in the market: all else must still be equal. */
+const still = (k: string, v: unknown) => (k === 'ht' ? undefined : v);
 function snapSim(S: any) {
   return JSON.stringify({
     step: S.step, last: S.last, fair: S.fair, prevClose: S.prevClose, iv: S.iv, volEW: S.volEW, liq: S.liq, liqLow: S.liqLow, liqT: S.liqT,
     flow: S.flow, nid: S.nid, hf: S.hf, hfPnl0: S.hfPnl0, P: S.P, you: S.you, dayN: S.dayN, day0: S.day0, pending: S.pending,
-    candles: S.candles, log: S.log.map((l: any) => [l.t, l.time, l.k]), prints: S.prints,   // v3 messages are in English; kind and time must match stops: S.stops, rtPos: S.rtPos, bidPx: S.bidPx, askPx: S.askPx,
+    candles: S.candles, log: S.log.map((l: any) => [l.t, l.time, l.k]), prints: S.prints,   // v3 messages are in English; kind and time must match
+    stops: S.stops, rtPos: S.rtPos, bidPx: S.bidPx, askPx: S.askPx,
     book: Array.from(S.byId.values())
-  });
+  }, still);
 }
 
 // Beech mein Sharks ke commands aur sliders, taaki engine ki har shaakh chale.
@@ -72,7 +75,7 @@ function snapMarket(mk: any, legacy = true) {
     // Since 0.15.1 v3 prices options with an IV that does not depend on how often it is read, and checks paper orders
     // after every step: option prices, the chain and paper fills are v3's own (tests/paper.test.ts), the rest still matches v2.
     ...(legacy ? {} : { ch, ivAtm: mk.ivAtm(), A: legacyAccount(mk.A), mtm: mk.mtm() })
-  });
+  }, still);
 }
 function runMarket(make: any, seed: number) {
   const mk = make(seed);

@@ -1,4 +1,5 @@
 // SimSource: the v2 market (now TypeScript) exposed as a DataSource.
+import { HEAT_REACH, type Heat } from '../arena/flow';
 import { makeMarket, NIGHT_MIN, type Market } from '../sim/market';
 import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
@@ -80,7 +81,7 @@ export class SimSource implements DataSource {
     const tick: Tick = { spot: this.mk.spot(), time: this.mk.hhmm(n.m), date: this.mk.dlabel(n.d), live: this.mk.isLive() };
     if (tick.live) {
       // each engine step is 3 seconds; a completed minute shows as the next minute's :00
-      const inMin = this.mk.eng.step % this.stepsPerTick, secs = (inMin === 0 ? this.stepsPerTick : inMin) * (60 / this.stepsPerTick);
+      const inMin = this.inMinute, secs = inMin * (60 / this.stepsPerTick);
       const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
       tick.clock = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
       tick.market = this.atClose ? 'closed' : 'open';
@@ -88,10 +89,12 @@ export class SimSource implements DataSource {
     return tick;
   }
 
+  /** Steps done in the minute on the chart: 1 to 20; 0 when its candle is there and its first step is not (a competition, 0.36.0). */
+  private get inMinute() { const r = this.mk.eng.step % this.stepsPerTick; return r || ((this.mk.eng as { early?: boolean }).early ? 0 : this.stepsPerTick); }
   /** Seconds since 09:15 of the live session (for the candle countdown); null when the market is closed or the chart shows history. */
   sessionSeconds(): number | null {
     if (!this.mk.isLive() || this.atClose) return null;
-    const n = this.mk.now(), inMin = this.mk.eng.step % this.stepsPerTick, secs = (inMin === 0 ? this.stepsPerTick : inMin) * (60 / this.stepsPerTick);
+    const n = this.mk.now(), inMin = this.inMinute, secs = inMin * (60 / this.stepsPerTick);
     return n.m * 60 + secs;
   }
 
@@ -154,12 +157,14 @@ export class SimSource implements DataSource {
     const n = this.mk.now();
     if (!this.mk.isLive()) return this.mk.hhmm(n.m) + ':00';
     if (this.atClose) return '15:30:00';
-    const inMin = this.mk.eng.step % this.stepsPerTick;
+    const inMin = this.inMinute;
     const part = this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : this.acc;
-    const secs = Math.floor(((inMin === 0 ? this.stepsPerTick : inMin) + part) * (60 / this.stepsPerTick));
+    const secs = Math.floor((inMin + part) * (60 / this.stepsPerTick));
     const t = 555 + n.m + Math.floor(secs / 60), sec = secs % 60;
     return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
   }
+  /** Something changed between two steps (a competition's price): the screens look again. */
+  refresh() { this.mk.liveSteps(0); this.emit(); }
   protected emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }
   /** The trading day as the account's stamps write it ("22 Dec"; a replay adds the year). */
   dayStamp(): string { return this.mk.dlabel(this.mk.now().d); }
@@ -235,8 +240,13 @@ export class SimSource implements DataSource {
       TF: mk.TF, days: mk.days, MON: mk.MON, WD: mk.WD, label: this.multi ? 'NIFTY MULTI' : 'NIFTY SIM',
       bars: (tf: TF) => mk.bars(tf) as ReturnType<ChartFeed['bars']>,
       hhmm: mk.hhmm, dlabel: mk.dlabel, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
-      stops: () => mk.eng.stops
+      stops: () => mk.eng.stops, book: () => this.bookNow()
     };
+  }
+  /** What stands in the book at this moment, 40 points around the price (0.36.0): the simulator's own, or what the competition's server sent. */
+  bookNow(): Heat | null {
+    const e = this.mk.eng; if (!this.mk.isLive()) return null; if ('book' in e) return (e as { book: Heat | null }).book; const n = 2 * HEAT_REACH + 1, lo = Math.round(e.last) - HEAT_REACH, q = new Array<number>(n).fill(0);
+    for (const [m, px] of [[e.bids, e.bidPx], [e.asks, e.askPx]] as [Map<number, { q: number }[]>, number[]][]) for (const p of px) { const i = p - lo; if (i >= 0 && i < n) for (const r of m.get(p) ?? []) q[i] += r.q; } return { lo, q };
   }
   pause() {
     if (this.timer) {
@@ -260,7 +270,7 @@ export class SimSource implements DataSource {
 
   // ----- Multiplayer (0.21.1): the gatekeeper keeps the account and fills the orders -----
   /** Set by MultiFeed: sends orders, cancels and exits to the gatekeeper and puts its answer into this account. */
-  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string): Promise<OrderResult>; /** 0.35.0; absent on a server that cannot do it yet */ exits?(key: string, e: ExitChange): Promise<OrderResult>; move?(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> } | null = null;
+  remote: { place(o: any): Promise<OrderResult>; cancel(id: number): Promise<OrderResult>; exit(key: string, lots?: number): Promise<OrderResult>; /** 0.36.0: a part of a position, everything at once, and orders that fill until they are done */ exitAll?(cancel: boolean): Promise<OrderResult>; /** 0.35.0; absent on a server that cannot do it yet */ exits?(key: string, e: ExitChange): Promise<OrderResult>; move?(id: number, e: ExitChange & { price?: number }): Promise<OrderResult> } | null = null;
   /** The account as the gatekeeper has it (day numbers already in this market's numbering). */
   applyRemote(state: unknown, lot: number, cash0: number) {
     this.mk.A.lot = lot; this.mk.A.cash0 = cash0;
@@ -281,7 +291,20 @@ export class SimSource implements DataSource {
       tgt: b.target ?? null, sl: b.stop ?? null, ulTP: b.niftyTarget ?? null, ulSL: b.niftyStop ?? null });
   }
   cancelRemote(id: number) { return this.remote ? this.remote.cancel(id) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
-  exitRemote(key: string) { return this.remote ? this.remote.exit(key) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
+  exitRemote(key: string, lots?: number) { return this.remote ? this.remote.exit(key, lots) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
+  /** Exit of a part, and Exit all with the waiting orders (0.36.0), wherever the account lives. */
+  /** What was bought and sold at each price is known (0.36.0: also in a competition, from its server). */
+  get hasFlow() { return this.multi ? !!this.remote?.exitAll : true; }
+  /** Most lots in one order: in a competition large orders fill part by part (0.36.0). */
+  get maxLots() { return this.multi && this.remote?.exitAll ? 1000 : 200; }
+  get canExitPart() { return this.multi ? !!this.remote?.exitAll : true; }
+  async exitLots(key: string, lots?: number): Promise<OrderResult> { if (this.multi) return this.exitRemote(key, lots); const why = this.exitPosition(key, lots); return { ok: why === null, message: why }; }
+  async exitAll(cancel: boolean): Promise<OrderResult> {
+    if (this.multi) return this.remote?.exitAll ? this.remote.exitAll(cancel) : { ok: false, message: 'The server of this Multiplayer market cannot close everything at once yet.' };
+    if (!this.mk.isLive() || this.atClose) return { ok: false, message: 'Positions can be closed while the live market is open.' };
+    const A = this.mk.A; if (cancel) for (const o of (A.orders as any[]).filter(x => !x.exit)) this.mk.cancelOrder(o.id);
+    for (const k of Object.keys(A.pos)) if (A.pos[k].q) this.mk.closePos(k); this.paperChanged(); this.emit(); return { ok: true, message: 'All positions closed at market.' };
+  }
 
   // ----- Paper trading (R4) -----
   /** Called after anything in the paper account changed (an order, a fill, a cancel), so the terminal saves. */
@@ -315,9 +338,9 @@ export class SimSource implements DataSource {
     return { ok: msg === null, message: msg };
   }
   cancelOrder(id: number) { this.mk.cancelOrder(id); this.paperChanged(); }
-  exitPosition(key: string) {
+  exitPosition(key: string, lots?: number) {
     if (!this.mk.isLive() || this.atClose) return 'Positions can be closed while the live market is open.';
-    this.mk.closePos(key); this.paperChanged(); return null;
+    this.mk.closePos(key, lots == null ? undefined : lots * this.mk.A.lot); this.paperChanged(); return null;
   }
   /** The market's price step: a competition's futures trade in whole points. */
   priceStep = 0.05;
@@ -344,14 +367,19 @@ export class SimSource implements DataSource {
     return (this.mk.A.orders as any[]).map(o => ({ id: o.id as number, name: this.mk.iname(o.inst), side: o.side as number, qty: o.qty as number, type: o.type as string,
       price: o.px as number | undefined, trigger: o.trig as number | undefined, level: o.lvl as number | undefined, exit: !!o.exit, why: (o.why || '') as string, placed: o.t as string,
       /** for the chart (0.35.0): what it is an order for, and the target and stop it brings along */
+      /** An order that is filling now (0.36.0): sent for `all` lots, `done` are filled at `avg`; qty is what is missing. key: its contract. */
+      working: o.type === 'MKT' || !!o.hot, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number, avg: (o.done ? o.val / o.done : null) as number | null, key: this.mk.ikey(o.inst) as string,
       inst: o.inst.type as string, tgt: (o.tgt ?? o.ulTP ?? null) as number | null, stop: (o.sl ?? o.ulSL ?? null) as number | null }));
   }
+  /** The orders that got something, newest first, each with its single fills [time, quantity, price] (0.36.0). */
+  orderHistory(limit = 40) { return (this.mk.A.trades as any[]).slice(0, limit).map(t => ({ t: t.t as string, name: t.name as string, side: t.side as number, qty: t.qty as number, px: t.px as number, why: (t.why || '') as string, fills: (t.fills ?? [[t.t, t.qty, t.px]]) as [string, number, number][] })); }
   positionsDetailed() {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
       const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
-      return { key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
+      const at = (A.orders as any[]).filter(o => (o.type === 'MKT' || o.hot) && this.mk.ikey(o.inst) === k), part = (o: any) => (o ? { id: o.id as number, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number } : null);
+      return { /** what is still being bought or sold for it, and what is being closed (0.36.0) */ coming: part(at.find(o => !o.exit && o.side === Math.sign(p.q))), leaving: part(at.find(o => o.exit)), key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
         pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
         /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,

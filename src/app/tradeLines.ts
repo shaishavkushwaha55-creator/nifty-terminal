@@ -38,17 +38,17 @@ function suggest(t: Trades, kind: ExitKind, x: Pos): number {
 export function tradeMarks(t: Trades): TradeMark[] {
   const { src } = t, step = src.priceStep, out: TradeMark[] = [], can = t.can && src.canSetExits;
   for (const x of src.positionsDetailed()) {
-    if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
+    if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, of = more ? ` of ${n + more}` : '', out2 = x.leaving ? ` · exiting ${x.leaving.done} of ${x.leaving.all}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
     const show = (kind: ExitKind) => { const mine = x[kind], level = q && q[kind] !== undefined ? q[kind]! : levelOf(t, x, mine); return level == null ? null : exitMark(t, x, kind, level, mine?.prem && q?.[kind] === undefined ? `₹${mine.v.toFixed(2)}` : undefined); };
     out.push({
       key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
-      title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${lotsWord(n)}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${n} @${x.avg.toFixed(2)}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${n}` : `${name} ×${n}`,
+      title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${n}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${n}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${n}${of}` : `${name} ×${n}${of}`,
       pnl: `${fut ? '' : 'NIFTY '}${sgn(move)}${fut ? ' pts' : ''} · ${signedRupees(rs)}`, pnlShort: signedRupees(rs),
       at: (kind, level) => ({ ...exitMark(t, x, kind, level), bad: crossed(kind, level, now, x.up, f) })
     });
   }
   for (const o of src.openOrders()) {
-    if (o.exit || o.inst !== 'FUT') continue; const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(kind, level, (level - price) * dir, (level - price) * dir * o.qty);
+    if (o.exit || o.working || o.inst !== 'FUT') continue;  /* an order that is filling shows on the position it makes */ const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(kind, level, (level - price) * dir, (level - price) * dir * o.qty);
     const show = (kind: ExitKind) => { const v = q && q[kind] !== undefined ? q[kind]! : kind === 'tp' ? o.tgt : o.stop; return v == null ? null : at(kind, v); };
     out.push({ key, kind: 'order', dir, level: price, g0: null, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: null, pnl: '', pnlShort: '', title: `${o.side > 0 ? 'BUY' : 'SELL'} ${o.type === 'SL' ? 'STOP' : 'LIMIT'} ${lotsWord(o.qty / src.lotSize)} @ ${f(price)}`, short: `${o.side > 0 ? 'BUY' : 'SELL'} ${o.qty / src.lotSize} @ ${f(price)}`, at: (kind, level) => ({ ...at(kind, level), bad: wrongSide(kind, level, price, dir > 0, f) }) });
   }

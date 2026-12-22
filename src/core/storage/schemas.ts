@@ -18,7 +18,7 @@ export interface SettingsV2 {
   theme: ThemeName;
   customColors: Partial<ChartColors> | null;   // user overrides on top of the theme
   chart: {
-    tf: Timeframe; type: ChartType; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean;
+    tf: Timeframe; type: ChartType; volume: boolean; vwap: boolean; xray: boolean; magnet: boolean; /** liquidity heatmap (0.36.0) */ heat?: boolean;
     /** Drawing tools (0.9.0+): show drawings; magnet off/weak/strong (0.10.0; old magnet:true = strong); favourites bar. */
     drawings?: boolean; magnetMode?: MagnetMode; favorites?: string[]; favBar?: boolean; favPos?: { x: number; y: number };
     /** Where the bar of the selected drawing floats (0.29.0). */

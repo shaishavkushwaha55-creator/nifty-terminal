@@ -47,7 +47,8 @@ export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26) 
 }
 export type FakeSheet = ReturnType<typeof makeSheet>;
 
-export function loadGatekeeper(startRows: string[][] = [], /** another version of the file, e.g. the one that is live now */ file = fileURLToPath(new URL('../server/Code.gs', import.meta.url))) {
+export function loadGatekeeper(startRows: string[][] = [], /** another version of the file, e.g. the one that is live now */ file = fileURLToPath(new URL('../server/Code.gs', import.meta.url)), /** the same chance in every run: a competition made with it has the same market each time */ seed?: number) {
+  let r = seed ?? 0; const next = () => { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; return r.toString(16).padStart(8, '0'); };
   const props = new Map<string, string>();
   const cache = new Map<string, string>();
   const grid: Cell[][] = startRows.map(r => [...r]);
@@ -72,7 +73,7 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
   const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); return ss; } };
   const toSigned = (b: number) => (b > 127 ? b - 256 : b);
   const Utilities = {
-    getUuid: () => randomUUID(),
+    getUuid: () => { if (seed == null) return randomUUID(); const h = next() + next() + next() + next(); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20)}`; },
     computeDigest: (_alg: string, s: string) => Array.from(createHash('sha256').update(s, 'utf8').digest()).map(toSigned),
     base64Encode: (bytes: number[]) => Buffer.from(bytes.map(b => (b < 0 ? b + 256 : b))).toString('base64'),
     DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' }

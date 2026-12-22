@@ -8,6 +8,8 @@ export type Owner = 'mm' | 'hf' | 'rt' | 'nz' | 'you' | 'bp';
 export type Side = 1 | -1;
 export type OwnerMap = Partial<Record<Owner, number>>;
 
+import { HEAT_REACH, type Heat } from '../arena/flow';
+
 export interface Candle {
   t: number; m: number; day: number; time: string;
   o: number; h: number; l: number; c: number; v: number;
@@ -15,6 +17,8 @@ export interface Candle {
   fp: Record<number, [number, number]>;
   agg: OwnerMap; pas: OwnerMap; stopV: number; ev: string[];
   d?: number; g?: number; hist?: boolean;
+  /** The book of the minute, for the heatmap (0.36.0). */
+  ht?: Heat | null;
 }
 
 export interface BookOrder { id: number; o: Owner; s: number; p: number; q: number; exp?: number; tag?: string }
@@ -487,7 +491,13 @@ export function makeSim(seed: number, opts?: { start?: number }): SimState {
     S.volEW = 0.94 * S.volEW + 0.06 * Math.abs(S.last - prev);
     S.flow *= 0.9;
     S.step++;
+    if (S.step % 5 === 0) lookAtBook();
     if (S.step % S.SPC === 0) candleClose();
+  }
+  /** Four times a minute: the lots that stand within 40 points of the price, for the heatmap (0.36.0). Looking changes nothing in the market. */
+  function lookAtBook() {
+    const c = S.cur!, n = 2 * HEAT_REACH + 1, h = c.ht ?? (c.ht = { lo: S.last - HEAT_REACH, q: new Uint16Array(n), n: 0 }); h.n!++;
+    for (const [m, px] of [[S.bids, S.bidPx], [S.asks, S.askPx]] as const) for (const p of px) { const i = p - h.lo; if (i < 0 || i >= n) { if (Math.abs(p - S.last) > 2 * n) break; continue; } let q = 0; for (const r of m.get(p)!) q += r.q; h.q[i] = Math.min(65535, h.q[i] + q); }
   }
   function N(x: number) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2); const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; }
   function bs(Sp: number, K: number, T: number, iv: number, type: 'CE' | 'PE') {

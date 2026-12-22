@@ -7,7 +7,8 @@ import { SimSource } from '../data/SimSource';
 import { TapeEngine } from '../mp/TapeEngine';
 import { accountToLocal, instToServer, type FeedStatus } from '../mp/MultiFeed';
 import { decodeSteps } from '../mp/tape';
-import { DAY_STEPS } from './engine';
+import { DAY, DAY_STEPS } from './engine';
+import { openHeat } from './flow';
 import { historyEnd } from './history';
 import type { Closed, Feed, Order, Reply, Row, Status, Tools } from './host';
 import type { Role } from './rules';
@@ -17,10 +18,10 @@ export interface Hello { id: string; name: string; st: Status; ended: number | n
 export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number }
 export interface Balance { cash: number; free: number; need: number; equity: number; /** futures lots a large role may still take at market (null: no limit) */ take: number | null; /** a control role that has not traded: why its controls are locked */ lock: string | null }
 export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
-export interface MasterView { code: string; codeOn: boolean; ask: boolean; days: number; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
+export interface MasterView { code: string; codeOn: boolean; ask: boolean; days: number; /** 0.36.0: prices a market order takes at once; a minute's break between two market days */ range?: number; timer?: boolean; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
 interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
 interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
-export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
+export interface View { id: string; name: string; st: Status; now: number; G: number; speed: number; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; /** points around the price within which a market order takes lots (0.36.0) */ range?: number; /** the step in progress: last price, high, low, lots */ part?: number[]; /** order flow and the book of the minutes from `from` on, of the one in progress, and the book now (0.36.0) */ flow?: { k: number; from: number; f: string[]; h: string[]; now: string; book: string }; until: number | null; ivx: number; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
 
 /** The server speaks of a pause; on the screens it is the market that closes and opens (0.33.1). One place for the words. */
@@ -56,14 +57,15 @@ export class ArenaFeed {
   onNews: (text: string, kind: 'mine' | 'bad' | 'all') => void = () => undefined;
   /** The competition has just ended while this screen was open. */
   onEnd: () => void = () => undefined;
-  private cur = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
+  private cur = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
   private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private busy = false; private per = 0; private due = 0;
 
   constructor(private gate: Gateway, readonly eng: TapeEngine, readonly src: SimSource, readonly mp: ArenaPublic, readonly device: string, /** this person's own id in the ranking */ readonly uid: string, first: Answer) {
     this.view = first.view!; src.priceStep = 1;
-    src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: key => this.order({ a: 'exit', key: this.serverKey(key) }) };
+    src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: (key, lots) => this.order({ a: 'exit', key: this.serverKey(key), ...(lots ? { lots } : {}) }) };
+    if ((this.view.can ?? 0) >= 6) src.remote.exitAll = cancel => this.order({ a: 'exitAll', cancel });
     if ((this.view.can ?? 0) >= 5) { src.remote.exits = (key, e) => this.order({ a: 'exits', key: this.serverKey(key), ...e }); src.remote.move = (id, e) => this.order({ a: 'move', id, ...e }); }
-    this.take(first, true);
+    this.take(first, true); this.latest();
   }
   /** Loads the whole market of the competition this person is in. */
   static async open(gate: Gateway, device: string, uid: string): Promise<ArenaFeed | null> {
@@ -87,12 +89,13 @@ export class ArenaFeed {
   private take(r: Answer, first = false) {
     if (r.hello !== undefined) this.hello = r.hello; const v = r.view; if (!v) return;
     if (v.again) { this.onRebuild(); return; }
-    const { feed, board, flows, acct, bal, master, days, today, ...pub } = v, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, ...pub } as View; this.skew = v.now - Date.now();
+    const { feed, board, flows, acct, bal, master, days, today, flow, ...rest } = v, pub = { ...rest, part: v.part }, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, ...pub } as View; this.skew = v.now - Date.now();
     if (days) for (const d of days) { const s = decodeSteps(d.open, d.bars); this.eng.addBars(d.k, s.last.map((c, i) => [i ? s.last[i - 1] : d.open, s.hi[i], s.lo[i], c, s.v[i]])); }
     if (today) { this.eng.addBars(today.k, today.bars); if (today.steps) this.eng.addSteps(today.k, today.from, today.open, today.steps); }
     const n = this.eng.next; if (v.steps && v.k != null && v.k * DAY_STEPS + (v.from ?? 0) === n.day * DAY_STEPS + n.step) this.eng.addSteps(v.k, v.from ?? 0, v.open ?? 0, v.steps);
     this.eng.ivx = v.ivx; this.eng.touch = v.touch[0] != null && v.touch[1] != null ? [v.touch[0], v.touch[1]] : null;
     if (first) this.src.advance(this.eng.waiting);
+    if (flow) { const b = flow.k * DAY + flow.from; flow.f.forEach((t, i) => this.eng.setFlow(b + i, t, flow.h[i])); this.cur.F = b + flow.f.length; this.eng.flowNow = { at: this.cur.F, foot: flow.now }; this.eng.book = openHeat(flow.book); }
     const at = this.eng.next; this.cur.G = at.day * DAY_STEPS + at.step;
     if (feed?.length) { this.cur.fn = feed[feed.length - 1].n; this.feed = [...this.feed, ...feed].slice(-200); if (!first) for (const f of feed.slice(-3)) if (f.k === 'ctl' || f.k === 'comp' || f.k === 'margin') this.onNews(f.text, 'all'); }
     if (board) { this.cur.bn = v.bn!; this.rows = board; } if (flows) this.flows = flows; if (master) this.master = master;
@@ -104,7 +107,9 @@ export class ArenaFeed {
     }
     if (over) this.onEnd();
   }
-  private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; }
+  private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; this.latest(); }
+  /** Everything that has arrived was played: now the price of the step in progress. */
+  private latest() { const p = this.view.part; if (this.eng.waiting) return; if (p && this.view.G === this.src.steps) this.eng.setPart(p); this.src.refresh(); const i = this.eng.applyFlow(); if (i != null) { this.src.mk.touched(this.src.mk.idxOfG(this.src.mk.LIVE0 * DAY + i)); this.src.refresh(); } }
   async poll() {
     if (this.busy) return; this.busy = true;
     try {
@@ -114,13 +119,15 @@ export class ArenaFeed {
     } catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); return; } this.status = 'error'; this.onUpdate(); }
     finally { this.busy = false; }
   }
-  private pace() { if (!this.per || !this.eng.waiting) return; const now = performance.now(); let n = 0; while (this.due <= now && n < this.eng.waiting) { this.due += this.per; n++; } if (n) { this.src.advance(n); if (!this.eng.waiting) this.per = 0; } }
+  private pace() { if (!this.per || !this.eng.waiting) return; const now = performance.now(); let n = 0; while (this.due <= now && n < this.eng.waiting) { this.due += this.per; n++; } if (n) { this.src.advance(n); if (!this.eng.waiting) { this.per = 0; this.latest(); } } }
 
   start(visibleMs = 2500, hiddenMs = 15_000) {
     if (!this.stopped) return; this.stopped = false; this.pacer = setInterval(() => this.pace(), 60);
-    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
+    const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : this.filling ? 400 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
     document.addEventListener('visibilitychange', this.wake); this.timer = setTimeout(loop, 600);
   }
+  /** An order is filling now: the screen looks again soon, so its progress moves. */
+  private get filling() { return this.view.st === 'live' && !!this.acct?.state.orders.some(o => o.type === 'MKT' || o.hot); }
   /** Back on this screen: look at once. */
   private wake = () => { if (document.visibilityState === 'visible' && !this.stopped) void this.poll(); };
   stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }

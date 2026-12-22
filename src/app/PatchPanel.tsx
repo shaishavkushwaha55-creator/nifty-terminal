@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { NumBox } from './inputs';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { ExitBoxes } from './ExitBoxes';
+import { Filling } from './Exits';
 import type { Pos, Trades } from './tradeLines';
 import { futuresCharges } from '../core/calc/charges';
 import { contractText, futuresContract, geoOf, minutesText, planPatch, pts, rupees, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
@@ -107,6 +108,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
           <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c)}, NIFTY target ${pts(geo.tp)}, stop ${pts(geo.sl)}.${far >= 1 ? ` NIFTY is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>
       ); })()}
 
+      {trade && (trade.x.coming || trade.x.leaving) && <div className="pp-exits"><Filling t={trade.t} x={trade.x} onSay={trade.onSay} onChanged={trade.onChanged} /></div>}
       {trade && <div className="pp-exits"><ExitBoxes key={trade.x.key + (trade.x.n ?? '')} t={trade.t} x={trade.x} onSay={trade.onSay} onChanged={trade.onChanged} /></div>}
       <div className="pp-grid">
         <div className="pp-col">

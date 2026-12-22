@@ -1,6 +1,8 @@
 // Canvas chart: TypeScript port of v2's chart.js (pan, zoom, axis scaling, pinch, crosshair,
 // volume, VWAP, footprint, X-ray) plus drawing tools (Stage 1, app 0.9.0; model in drawings.ts).
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
+import { HeatMap, type HeatShown, type HeatView } from './heat';
+import type { Heat } from '../core/arena/flow';
 import { tfMinutes, tfName, type TF } from './timeframes';
 import { INDS, IndCache, showsOn, titleOf, type Indicator } from './indicators';
 import { drawOnPrice, drawPane, lineNear, paneRange, valuesAt, type IndEnv, type LowPane } from './drawInd';
@@ -27,6 +29,8 @@ export interface ChartFeed {
   hhmm(m: number): string; dlabel(d: number): string;
   spot(): number; isLive(): boolean; vwapAt(i: number): number;
   stops(): { trig: number; s: number; q: number }[] | null;
+  /** the order book of this moment (0.36.0) */
+  book?(): Heat | null;
   label: string;
 }
 export interface Overlay { p: number; color?: string; dash?: number[]; label?: string }
@@ -87,7 +91,7 @@ export interface ChartData { when: string; bar: { o: number; h: number; l: numbe
  *  follow = the last bar is on screen, so the view moves with new bars keeping `off` bars of space on the right. */
 interface View { bw: number; end: number | null; follow: boolean; off: number; autoY: boolean; ymin: number; ymax: number }
 
-export interface ChartState { tf: TF; type: ChartType; /** what the chart shows and how it measures (0.32.0) */ look: FullLook & LookColors; /** indicators (0.32.0) */ inds: Indicator[]; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode; /** Space for a bar at the top of the chart (px, 0.30.0): on a phone the favourites bar lies there, and the candles stay below it. */ topPad?: number }
+export interface ChartState { /** liquidity heatmap (0.36.0) */ heat?: boolean; tf: TF; type: ChartType; /** what the chart shows and how it measures (0.32.0) */ look: FullLook & LookColors; /** indicators (0.32.0) */ inds: Indicator[]; vol: boolean; vwap: boolean; xray: boolean; magnet: boolean; magnetMode: MagnetMode; /** Space for a bar at the top of the chart (px, 0.30.0): on a phone the favourites bar lies there, and the candles stay below it. */ topPad?: number }
 
 export class Chart {
   readonly st: ChartState & { views: Record<string, View>; cross: { x: number; y: number } | null; ext: { g: number; p: number } | null } = {
@@ -177,7 +181,7 @@ export class Chart {
   }
   /** Where a drawing is on screen as a share of the plot width (0 = left edge), for placing panels beside it. */
   drawingSpan(id: string): { x0: number; x1: number } | null {
-    const d = this.ds?.items[id]; if (!d || !this.G) return null;
+    const d = this.ds?.items[id]; if (!d || !this.G || !this.NB || !this.B[this.NB - 1]) return null;
     const e = this.extent(d); return { x0: e.x0 / this.G.pw, x1: e.x1 / this.G.pw };
   }
   /** Esc: a drawing that is being made is dropped; one that is being dragged goes back to where it was (0.29.0). */
@@ -358,8 +362,9 @@ export class Chart {
       }
       ctx.globalAlpha = 1;
     }
+    const heat = st.heat && typeof st.tf === 'number' ? this.drawHeat(i0, i1) : null;
     const over = shown.filter(x => !INDS[x.kind].lower); drawOnPrice(E, over, true);
-    if (st.type === 'flow') this.drawFlow(i0, i1); else this.drawCandles(i0, i1);
+    if (st.type === 'flow') this.drawFlow(i0, i1, !!heat); else this.drawCandles(i0, i1);
     drawOnPrice(E, over, false);
     if (st.vwap && typeof st.tf === 'number') {
       ctx.strokeStyle = C.vwap; ctx.lineWidth = 1.5; ctx.beginPath(); let started = false, lastD: number | null = null;
@@ -434,6 +439,7 @@ export class Chart {
       if (!ext && here && bi >= 0 && bi < NB) { const s = magnetPrice(B[bi], this.pOfY(y), this.magnetNow(), this.ppp()); if (s != null) y = this.yOfP(s); }
       ctx.strokeStyle = K.crossColor ?? C.cross; ctx.lineWidth = K.crossWidth; ctx.setLineDash(dashFor(K.cross, K.crossWidth)); ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, 0); ctx.lineTo(Math.round(cx) + 0.5, ax); if (Number.isFinite(y)) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(pw, Math.round(y) + 0.5); } ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
       if (pane) this.axisTag(0, C.lbl, this.fmtP(pane.v(y)), true, y); else if (here) this.axisTag(this.pOfY(y), C.lbl, this.axisText(this.pOfY(y)), true);
+      if (heat && here && !ext && !this.drag && !this.tool) this.heatNote(heat);
       if (K.plus && here && !ext && !this.tool && !this.drag && !this.pointerTouch) this.drawPlus(y);
       if (bi >= 0 && bi < NB) {
         const b = B[bi], dt = feed.days[b.d], yr = " '" + String(dt.getFullYear()).slice(2);
@@ -444,7 +450,7 @@ export class Chart {
       }
     }
     this.drawTradeLines();
-    const ci = this.legend(); this.drawIndNames(E, shown, ci); this.sayData(E, shown, ci);
+    const ci = this.legend(); this.drawIndNames(E, shown, ci, heat); this.sayData(E, shown, ci);
     const lx = NB ? this.xOfI(NB - 1) : 0, away = NB > 0 && (lx > pw + view.bw / 2 || lx < 0); if (away !== this.away) { this.away = away; this.cb.onAway?.(away); }
   }
   /** The selected drawing on both axes (0.29.0, like TradingView): the price and time it covers, and the time of its ends. */
@@ -573,7 +579,18 @@ export class Chart {
   private drawPlus(y: number) {
     const { ctx, G, C } = this, x = G.pw - 11; ctx.save(); ctx.fillStyle = C.lbl; ctx.beginPath(); ctx.roundRect(x - 9, y - 9, 20, 18, 3); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.moveTo(x - 2.8, y); ctx.lineTo(x + 2.8, y); ctx.moveTo(x, y - 2.8); ctx.lineTo(x, y + 2.8); ctx.stroke(); ctx.restore();
   }
-  private drawFlow(i0: number, i1: number) {
+  private heatMap = new HeatMap();
+  private drawHeat(i0: number, i1: number): HeatShown | null {
+    const { ctx, B, G, view, feed, st } = this, M = feed.bars(1).bars as unknown as { d: number; m: number }[], bg = this.C.bg, rgb = /^#([0-9a-f]{6})/i.exec(bg)?.[1], dark = !rgb || parseInt(rgb.slice(0, 2), 16) + parseInt(rgb.slice(2, 4), 16) + parseInt(rgb.slice(4, 6), 16) < 384;
+    const v: HeatView = { bars: B as unknown as HeatView['bars'], minutes: M, i0: Math.max(0, i0), i1, per: st.tf as number, bw: view.bw, lo: G.ymin, hi: G.ymax, w: G.pw, h: G.bot - G.top, x: i => this.xOfI(i), y: p => this.yOfP(p), p: y => this.pOfY(y), dark, shift: st.type === 'flow' ? 0.5 : 0, tick: Math.round(feed.spot() * 20) + (feed.bars(1).n << 8) };
+    const got = this.heatMap.draw(ctx, v), book = got && feed.isLive() ? feed.book?.() ?? null : null; if (book) this.heatMap.book(ctx, v, book, feed.spot(), got!.max, { up: this.C.up, dn: this.C.dn }); return got;
+  }
+  /** At the crosshair: how many lots stood there. */
+  private heatNote(h: HeatShown) {
+    const c = this.st.cross, { ctx, C, G } = this; if (!c || c.x > G.pw || c.y > G.ph) return; const at = h.at(c.x, c.y); if (!at) return; const p = (v: number) => v.toLocaleString('en-IN'), t = `${at.price === at.to ? '' : 'up to '}${at.lots} lot${at.lots === 1 ? '' : 's'} at ${at.price === at.to ? p(at.price) : `one price, ${p(at.price)} to ${p(at.to)}`}`;
+    ctx.save(); ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle'; const w = ctx.measureText(t).width + 14, x = c.x + 14 + w < G.pw ? c.x + 14 : c.x - 14 - w, y = Math.max(12, c.y - 18); ctx.globalAlpha = 0.92; ctx.fillStyle = C.lbl; ctx.beginPath(); ctx.roundRect(x, y - 10, w, 20, 5); ctx.fill(); ctx.globalAlpha = 1; ctx.fillStyle = '#fff'; ctx.fillText(t, x + 7, y + 0.5); ctx.restore();
+  }
+  private drawFlow(i0: number, i1: number, overHeat = false) {
     const { ctx, B, C, G, view } = this;
     const ppp = this.ppp();
     let row = 1; for (const s of [1, 2, 5, 10, 20, 25, 50, 100, 250, 500]) { row = s; if (s * ppp >= 15) break; }
@@ -591,15 +608,18 @@ export class Chart {
       const cx0 = x0 + 9, cw = Math.max(2, view.bw - 12);
       for (const k in rows) {
         const p = +k, r = rows[k], yTop = Math.min(this.yOfP(p + row), this.yOfP(p)), yb = Math.max(this.yOfP(p), this.yOfP(p + row)), hh = Math.max(1, yb - yTop - 1), t = r[0] + r[1];
+        if (overHeat) { ctx.fillStyle = C.bg; ctx.fillRect(cx0, yTop + 0.5, cw * (numbers ? 1 : t / mx), hh); }      // the numbers stay readable on the heatmap
         ctx.fillStyle = r[0] >= r[1] ? C.up : C.dn; ctx.globalAlpha = 0.12 + 0.5 * t / mx; ctx.fillRect(cx0, yTop + 0.5, cw * (numbers ? 1 : t / mx), hh); ctx.globalAlpha = 1;
         if (p === poc) { ctx.strokeStyle = C.poc; ctx.lineWidth = 1.2; ctx.strokeRect(cx0 + 0.5, yTop + 0.5, cw - 1, hh); }
         if (numbers) {
           const below = rows[p - row], above = rows[p + row];
           const buyImb = below && r[0] >= 3 * Math.max(1, below[1]) && r[0] >= 5, sellImb = above && r[1] >= 3 * Math.max(1, above[0]) && r[1] >= 5;
           const ym = yTop + hh / 2 + 0.5, mid = cx0 + cw / 2;
-          ctx.textAlign = 'right'; ctx.fillStyle = sellImb ? C.dn : C.text; ctx.fillText(String(r[1]), mid - 6, ym);
+          // three times as many as the other side: that half is filled, and its number stands out
+          if (sellImb) { ctx.fillStyle = C.dn; ctx.fillRect(cx0 + 1, yTop + 1.5, cw / 2 - 6, hh - 2); } if (buyImb) { ctx.fillStyle = C.up; ctx.fillRect(mid + 5, yTop + 1.5, cw / 2 - 6, hh - 2); }
+          ctx.textAlign = 'right'; ctx.fillStyle = sellImb ? inkOn(C.dn) : C.text; ctx.fillText(String(r[1]), mid - 8, ym);
           ctx.textAlign = 'center'; ctx.fillStyle = C.text; ctx.fillText('×', mid, ym);
-          ctx.textAlign = 'left'; ctx.fillStyle = buyImb ? C.up : C.text; ctx.fillText(String(r[0]), mid + 6, ym);
+          ctx.textAlign = 'left'; ctx.fillStyle = buyImb ? inkOn(C.up) : C.text; ctx.fillText(String(r[0]), mid + 8, ym);
         }
       }
       ctx.textAlign = 'center';
@@ -710,8 +730,9 @@ export class Chart {
       memo: <T,>(key: string, make: () => T): T => { if (key.startsWith('vp|')) { const m = this.lastMemo.get('vp'); if (m?.key === key) return m.val as T; const val = make(); this.lastMemo.set('vp', { key, val }); return val; } if (this.frame.has(key)) return this.frame.get(key) as T; const v = make(); this.frame.set(key, v); return v; } };
   }
   /** The names of the indicators with their values at the crosshair, under the first line and at the top of each pane. Its buttons are in the app. */
-  private drawIndNames(E: IndEnv, shown: Indicator[], ci: number) {
+  private drawIndNames(E: IndEnv, shown: Indicator[], ci: number, heat: HeatShown | null) {
     const { ctx, G, C, st } = this, rows: { id: string; y: number }[] = []; let y = 30 + (st.topPad ? st.topPad + 9 : 0); ctx.save(); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    if (heat) { ctx.font = '600 11.5px Manrope, Inter, sans-serif'; ctx.fillStyle = C.text; ctx.globalAlpha = 0.95; ctx.fillText('Heatmap', 8, y); let x = 16 + ctx.measureText('Heatmap').width; HeatMap.strip(ctx, x, y - 4, 60, 8, heat.dark); x += 66; ctx.font = '11.5px "JetBrains Mono", Consolas, monospace'; ctx.fillText(`${heat.max}+ lots`, x, y); ctx.globalAlpha = 1; y += 18; }
     const names = [...st.inds.filter(x => !INDS[x.kind].lower && (x.hidden || showsOn(x, st.tf))).map(ind => ({ ind, y: 0, low: false })), ...this.panes.map(q => ({ ind: q.ind, y: q.top + 13, low: true }))];
     for (const r of names) {
       const at = r.low ? r.y : y; if (!r.low) { y += 18; if (at > G.ph - 12) continue; } rows.push({ id: r.ind.id, y: at }); const off = r.ind.hidden || !shown.includes(r.ind);

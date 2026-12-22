@@ -82,6 +82,7 @@ export function ModeDialog({ mode, multi, onMode, onComp, onMaster, onClose }: P
             <div className="mode-head"><b>REAL</b><span className="pill closed">Not connected</span></div>
             <p>Live NIFTY and your real orders. It opens here once your Zerodha Kite Connect subscription is linked.</p>
             <p className="muted small"><b>Replay:</b> real NIFTY candles from Kite. Option prices in a replay will come from the pricing model, because Zerodha gives no price history for expired options.</p>
+            <p className="muted small"><b>Order flow candles and heatmap:</b> from the moment Kite is connected. Kite sends the 5 best bids and asks and no list of single trades, so in REAL both will be marked as estimates.</p>
           </section>
         </div>
       </div>

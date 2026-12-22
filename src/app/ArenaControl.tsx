@@ -50,6 +50,8 @@ export function ArenaControl({ gate, users, me, onHello, onOpen, onCopy }: Props
           <div className="ac-speed"><span>Speed</span><div className="seg" role="group" aria-label="Speed">{SPEEDS.map(x => <button key={x} className={h.speed === x ? 'on' : ''} aria-pressed={h.speed === x} disabled={busy} onClick={() => void act({ a: 'speed', x })}>{x}x</button>)}</div><small className="muted">one market day takes {daysTake(h.speed)}{h.speed >= 5 ? '; prices move between a click and its fill' : ''}</small></div>
           <p className="note tight">Open and Close work for all players in the same moment. While it is closed, positions, orders and the clock wait.</p>
           <div className="ac-limit"><EndRule key={h.id + h.days} start={h.days} onChange={setLimit} />{limit !== undefined && limit !== h.days && <button className="btn small primary" disabled={busy || limit == null} onClick={() => void act({ a: 'conf', days: limit }).then(ok => { if (ok) setLimit(undefined); })}>Save the end</button>}{limit === null && <small className="err">1 to 250 market days.</small>}</div>
+          {m.timer != null && <label className="check"><input type="checkbox" checked={m.timer} disabled={busy} onChange={e => void act({ a: 'conf', timer: e.target.checked })} /> Timer between market days: closed for one minute after 15:30. Without it the next day opens at once</label>}
+          {m.range != null && <OrderRange key={m.range} start={m.range} busy={busy} onSave={range => void act({ a: 'conf', range })} />}
         </section>
         <section><h3>How players get in</h3>
           <div className="ac-code"><span>Code <code className="mono big">{m.code}</code></span><button className="btn small" onClick={() => onCopy(share, 'Message with the link and the code copied.')}>Copy message</button></div>
@@ -103,6 +105,11 @@ function AddPlayer({ users, me, caps, busy, act }: { users: Person[]; me: { uid:
 }
 
 /** When it ends (0.33.1): after so many market days, or never by itself. Gives null while the number is not possible. */
+/** How deep a market order reaches into the book at once (0.36.0). It never stops an order: the rest follows a moment later. */
+function OrderRange({ start, busy, onSave }: { start: number; busy: boolean; onSave: (n: number) => void }) {
+  const [v, setV] = useState(String(start)), n = Number(v), ok = v !== '' && n >= 1 && n <= 100;
+  return (<form className="ac-range" onSubmit={e => { e.preventDefault(); if (ok) onSave(n); }}><label>A market order takes the best <input className="mono" inputMode="numeric" value={v} aria-label="Prices a market order takes at once" onChange={e => setV(e.target.value.replace(/\D/g, '').slice(0, 3))} /> price{n === 1 ? '' : 's'} at once, the rest a moment later</label>{ok && n !== start && <button className="btn small primary" type="submit" disabled={busy}>Save</button>}{!ok && <small className="err">1 to 100.</small>}</form>);
+}
 function EndRule({ start, onChange }: { start: number; onChange: (days: number | null) => void }) {
   const [limit, setLimit] = useState(start > 0), [text, setText] = useState(String(start || 5)), name = useId();
   const n = Number(text), ok = Number.isInteger(n) && n >= 1 && n <= 250, say = (l: boolean, t: string) => { const x = Number(t); onChange(!l ? 0 : Number.isInteger(x) && x >= 1 && x <= 250 ? x : null); };

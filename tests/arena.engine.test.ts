@@ -44,13 +44,13 @@ describe('the market of a competition', () => {
 
   it('an order moves the price by its size, and buying first to sell higher afterwards does not pay', () => {
     const move: Record<number, number[]> = { 5: [], 100: [] }, pump: number[] = [];
-    for (const seed of [3, 4, 5, 6, 7, 8]) {
+    for (let seed = 3; seed < 43; seed++) {
       const base = new ArenaEngine(opts(seed)); for (let i = 0; i < 1500; i++) base.step(); const snap = JSON.stringify(base.dump());
       for (const q of [5, 100]) { const E = new ArenaEngine(JSON.parse(snap)), F = new ArenaEngine(JSON.parse(snap)); E.market('@x', 1, q); for (let i = 0; i < 20; i++) { E.step(); F.step(); } move[q].push(E.d.last - F.d.last); }
-      const E = new ArenaEngine(JSON.parse(snap)), a = E.market('@x', 1, 120); for (let i = 0; i < 100; i++) E.step(); const b = E.market('@x', -1, 120); pump.push(b.val / b.f - a.val / a.f);
+      for (const s of [1, -1] as const) { const E = new ArenaEngine(JSON.parse(snap)), a = E.market('@x', s, 120); for (let i = 0; i < 30; i++) E.step(); const b = E.market('@x', -s as 1 | -1, 120); pump.push((b.val / b.f - a.val / a.f) * s); }      // both ways: where the market was going anyway cancels out
     }
     const avg = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-    expect(avg(move[100])).toBeGreaterThan(avg(move[5]) + 2); expect(avg(move[100])).toBeLessThan(40); expect(avg(pump)).toBeLessThan(3);
+    expect(avg(move[100])).toBeGreaterThan(avg(move[5]) + 2); expect(avg(move[100])).toBeLessThan(40); expect(avg(pump)).toBeLessThan(1.5);
   });
 
   it('an order never trades with the same player\'s own waiting order', () => {

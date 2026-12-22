@@ -1,27 +1,11 @@
 // A competition (0.30.0): accounts, money worked out by hand, roles, tools, the Master, and many players doing senseless things.
 import { describe, expect, it } from 'vitest';
-import { ArenaHost, type Acct, type Conf, type Who } from '../src/core/arena/host';
+import { ArenaHost, type Who } from '../src/core/arena/host';
+import { FUT, at, boss, buy, ce, cup, futCh, key, optCh, sell, who } from './arenaCup';
 import { DAY_STEPS } from '../src/core/arena/engine';
-import { ROLES, ROLE_LIST, type Role } from '../src/core/arena/rules';
+import { ROLES, ROLE_LIST } from '../src/core/arena/rules';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const caps = Object.fromEntries(ROLE_LIST.map(x => [x, ROLES[x].capital])) as Record<Role, number>;
-const before = Array.from({ length: 130 }, (_, i) => { const p = 24000 + Math.round(Math.sin(i / 9) * 25); return [p, p + 6, p - 6, i === 129 ? 24000 : p + 1, 90, -1]; });
-const boss: Who = { uid: 'admin', name: 'Boss', lid: 'SHAI0412', admin: true }, who = (n: number): Who => ({ uid: 'u' + n, name: 'Player ' + n, lid: 'ABCD000' + n, admin: false });
-/** A running competition with a clock that the test moves: go(steps). */
-function cup(seed = 1, x: Partial<Conf> = {}) {
-  const conf: Conf = { id: 'c1', name: 'Test Cup', seed: 4242 + seed, hseed: 7, start: '2026-12-22', price0: 24000, lot: 65, caps, code: 'TEST-1', codeOn: true, ask: true, breakMs: 60_000, days: 0, created: 0, by: 'admin', ...x };
-  const c = { now: 1_000_000, h: null as unknown as ArenaHost, ask(w: Who, m: any) { return c.h.req(w, m, c.now); }, go(steps: number) { c.now += steps * 3000 / c.h.s.clock.speed; c.h.tick(c.now); }, A: (n: number) => c.h.s.accts['u' + n] as Acct,
-    join(n: number, role: Role = 'retail') { return role === 'retail' ? c.ask(who(n), { a: 'join', code: 'test-1' }) : c.ask(boss, { a: 'assign', uid: 'u' + n, name: 'Player ' + n, lid: 'ABCD000' + n, role }); } };
-  c.h = ArenaHost.create({ conf, before, now: c.now }); c.ask(boss, { a: 'start' }); c.go(100); return c;
-}
-const ce = (c: ReturnType<typeof cup>, K = Math.round(c.h.E.d.last / 50) * 50, type: 'CE' | 'PE' = 'CE') => ({ type, K, exp: c.h.P.expiries()[0].d }), key = (i: any) => (i.type === 'FUT' ? 'FUT' : `${i.exp}|${i.K}|${i.type}`), FUT = { type: 'FUT' as const };
-const buy = (inst: any, lots: number, more = {}) => ({ a: 'order', o: { inst, side: 1, lots, type: 'MKT', ...more } }), sell = (inst: any, lots: number, more = {}) => ({ a: 'order', o: { inst, side: -1, lots, type: 'MKT', ...more } });
-const at = (r: any) => { expect(r.ok, r.msg).toBe(true); return Number(/at (\d+\.\d\d)/.exec(r.msg)![1]); };
-// Zerodha's rates, written here a second time on purpose
-const optCh = (b: number, s: number, q: number) => { const v = (b + s) * q, br = 40, ex = v * 0.0003553, se = v / 1e6; return br + Math.round(s * q * 0.0015) + ex + se + 0.18 * (br + ex + se) + b * q * 0.00003; };
-const futCh = (b: number, s: number, q: number) => { const v = (b + s) * q, br = Math.min(20, b * q * 0.0003) + Math.min(20, s * q * 0.0003), ex = v * 0.0000183, se = v / 1e6; return br + Math.round(s * q * 0.0005) + ex + se + 0.18 * (br + ex + se) + b * q * 0.00002; };
-
 describe('money, worked out by hand', () => {
   it('options: average price of two buys, a part sold, the rest sold; cash after each step', () => {
     const c = cup(1); c.join(1); const i = ce(c), p1 = at(c.ask(who(1), buy(i, 3))); expect(c.h.money(c.A(1)).cash).toBeCloseTo(500000 - p1 * 195, 1);
@@ -74,8 +58,8 @@ describe('roles, tools and their limits', () => {
     expect(c.A(0).cap).toBe(500000); const T: Record<string, any> = { program: { side: 1, lots: 20, mins: 10 }, iceberg: { side: 1, lots: 20, show: 5, px: c.h.E.d.last - 40 }, quotes: { gap: 4, size: 5, levels: 1, max: 50 }, vol: { level: 'active' }, event: { ev: 'news' }, lab: { ctl: { mm: 0.5 } } };
     for (const [n, r] of ROLE_LIST.entries()) for (const t of Object.keys(T)) { const x = c.ask(who(n), { a: 'tool', t, ...T[t] }) as any, may = (ROLES[r].tools as string[]).includes(t); if (!may) expect(x.msg, `${r} ${t}`).toMatch(/does not have this tool/); else if (!(r === 'hedge' && t === 'iceberg')) expect(x.ok, `${r} ${t} ${x.msg}`).toBe(true); }
   });
-  it('a big player may take only his share of the market at once, and hold at most 500 lots', () => {
-    const c = cup(12); c.join(1, 'big'); c.go(200); const left = c.h.takeLeft(c.A(1))!; expect(left).toBeGreaterThanOrEqual(15); if (left < 200) expect((c.ask(who(1), buy(FUT, left + 1)) as any).msg).toMatch(/too large for the market now.*Use a program/); at(c.ask(who(1), buy(FUT, 10))); expect(c.h.takeLeft(c.A(1))).toBeLessThanOrEqual(left - 8);      // his own 10 lots are part of the volume too
+  it('a large order of a big player is never refused for its size: 150 lots fill at once, more follow at 5 a second; he holds at most 500', () => {
+    const c = cup(12); c.join(1, 'big'); c.go(200); expect(c.h.takeLeft(c.A(1))).toBe(150); const r = c.ask(who(1), buy(FUT, 260)) as any; expect(r.ok).toBe(true); expect(r.msg).toMatch(/^\d+ of 260 lots filled at [\d.]+ so far\. The rest follows\.$/); c.go(2); const six = c.A(1).pos.FUT.q / 65; expect(six).toBeGreaterThanOrEqual(150); expect(six).toBeLessThanOrEqual(181); c.go(18); expect(c.A(1).pos.FUT.q / 65).toBe(260); expect(c.A(1).orders).toHaveLength(0); expect(c.A(1).note!.text).toMatch(/^Buy NIFTY FUT: all 260 lots filled at [\d.]+ on average\.$/);
     expect((c.ask(who(1), { a: 'tool', t: 'program', side: 1, lots: 495, mins: 200 }) as any).msg).toMatch(/at most 500 lots/);
   });
   it('a program buys its lots over its time, close to the plan, and tells when it is finished', () => {
@@ -86,10 +70,10 @@ describe('roles, tools and their limits', () => {
   });
   it('the market maker\'s quotes stay inside his inventory limit and pay no charges; his other orders do', () => {
     const c = cup(15); c.join(1, 'maker'); c.ask(who(1), { a: 'tool', t: 'quotes', gap: 1, size: 10, levels: 2, max: 40, lean: true }); let most = 0; for (let i = 0; i < 1500; i++) { c.go(1); most = Math.max(most, Math.abs(c.h.E.lots('@u1'))); } expect(most).toBeGreaterThan(0); expect(most).toBeLessThanOrEqual(40); expect(c.A(1).closed.length).toBeGreaterThan(0); expect(c.A(1).ch).toBe(0);
-    expect((c.ask(who(1), { a: 'exit', key: 'FUT' }) as any).msg).toMatch(/Stop your tool first|already closed/); c.ask(who(1), { a: 'tool', t: 'quotes', stop: true }); at(c.ask(who(1), buy(ce(c), 1))); c.go(5); c.ask(who(1), { a: 'exitAll' }); expect(c.A(1).ch).toBeGreaterThan(0);
+    const had = !!c.A(1).pos.FUT; expect((c.ask(who(1), { a: 'exit', key: 'FUT' }) as any).msg).toMatch(had ? /Closed at market/ : /already closed/); expect(c.A(1).pos.FUT).toBeUndefined(); if (had) expect(c.A(1).tool.mm!.on).toBe(false); c.ask(who(1), { a: 'tool', t: 'quotes', stop: true }); at(c.ask(who(1), buy(ce(c), 1))); c.go(5); c.ask(who(1), { a: 'exitAll' }); expect(c.A(1).ch).toBeGreaterThan(0);
   });
   it('changes by the control roles are announced to everybody two market minutes before they happen; without a trade in 60 minutes the controls lock', () => {
-    const c = cup(16); c.join(1, 'vol'); c.join(2, 'event'); expect(c.ask(who(1), { a: 'tool', t: 'vol', level: 'active' }).ok).toBe(true); expect(c.h.s.feed.at(-1)!.text).toMatch(/background volatility goes to active at 09:2/); c.go(38); expect(c.h.E.d.ctl.vol).toBe(1); c.go(4); expect(c.h.E.d.ctl.vol).toBe(1.6);
+    const c = cup(16); c.join(1, 'vol'); c.join(2, 'event'); expect(c.ask(who(1), { a: 'tool', t: 'vol', level: 'active' }).ok).toBe(true); expect(c.h.s.feed.at(-1)!.text).toMatch(/Background volatility goes to active at 09:2/); c.go(38); expect(c.h.E.d.ctl.vol).toBe(1); c.go(4); expect(c.h.E.d.ctl.vol).toBe(1.6);
     expect((c.ask(who(1), { a: 'tool', t: 'vol', level: 'calm' }) as any).msg).toMatch(/One change in 15 market minutes/); expect(c.ask(who(2), { a: 'tool', t: 'event', ev: 'bigNews' }).ok).toBe(true); expect(c.h.s.feed.at(-1)!.text).toMatch(/The direction is not known/);
     c.go(1300); expect((c.ask(who(1), { a: 'tool', t: 'vol', level: 'calm' }) as any).msg).toMatch(/controls are locked/); at(c.ask(who(1), buy(ce(c), 1))); expect(c.ask(who(1), { a: 'tool', t: 'vol', level: 'calm' }).ok).toBe(true);
   });

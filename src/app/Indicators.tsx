@@ -22,14 +22,15 @@ export function IndRows({ rows, inds, onChange, onSettings }: { rows: { id: stri
     </div>); })}</>;
 }
 
-const BUILT_IN: { k: 'volume' | 'vwap' | 'xray'; name: string; hint: string }[] = [
-  { k: 'volume', name: 'Volume', hint: 'Bars under the candles' }, { k: 'vwap', name: 'VWAP', hint: 'Average price of the session by volume' }, { k: 'xray', name: 'X-ray', hint: 'Hidden stop orders and large players (simulator only)' }
+const BUILT_IN: { k: 'volume' | 'vwap' | 'heat' | 'xray'; name: string; hint: string }[] = [
+  { k: 'volume', name: 'Volume', hint: 'Bars under the candles' }, { k: 'vwap', name: 'VWAP', hint: 'Average price of the session by volume' }, { k: 'heat', name: 'Liquidity heatmap', hint: 'Lots waiting in the order book at each price, minute by minute; levels where many wait are bright' }, { k: 'xray', name: 'X-ray', hint: 'Hidden stop orders and large players (simulator only)' }
 ];
 /** Search, add, and everything that is on the chart now. */
-export function IndicatorsWindow({ chart, onChart, flow, onSettings, onClose }: { chart: ChartPrefs; onChart: (p: Partial<ChartPrefs>) => void; flow: boolean; onSettings: (id: string) => void; onClose: () => void }) {
+/** flow: the order flow of this market is known (footprint, heatmap); bots: it is the private simulator (X-ray). */
+export function IndicatorsWindow({ chart, onChart, flow, bots, onSettings, onClose }: { chart: ChartPrefs; onChart: (p: Partial<ChartPrefs>) => void; flow: boolean; bots: boolean; onSettings: (id: string) => void; onClose: () => void }) {
   const [q, setQ] = useState(''), [name, setName] = useState<string | null>(null), box = useDialog(onClose), list = readIndicators(chart.indicators), sets = chart.indSets ?? [];
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean), hit = (s: string) => words.every(w => s.toLowerCase().includes(w));
-  const found = CATALOG.filter(c => hit(`${c.name} ${c.hint} ${c.group} ${c.words ?? ''}`)), base = BUILT_IN.filter(b => (flow || b.k !== 'xray') && hit(`${b.name} ${b.hint}`)), put = (l: Indicator[]) => onChart({ indicators: l });
+  const found = CATALOG.filter(c => hit(`${c.name} ${c.hint} ${c.group} ${c.words ?? ''}`)), can = (k: string) => (k === 'xray' ? bots : k === 'heat' ? flow : true), base = BUILT_IN.filter(b => can(b.k) && hit(`${b.name} ${b.hint}`)), put = (l: Indicator[]) => onChart({ indicators: l });
   const add = (c: (typeof CATALOG)[number]) => put([...list, newIndicator(c, list, chart.indDefaults)]);
   const n = (k: IndKind, type?: Val) => list.filter(x => x.kind === k && (type == null || x.p.type === type)).length;
   return (
@@ -39,12 +40,12 @@ export function IndicatorsWindow({ chart, onChart, flow, onSettings, onClose }: 
         <div className="ind-find"><input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Search: EMA, RSI, pivots, volume…" aria-label="Search indicators" /></div>
         <div className="ind-body">
           <section aria-label="On the chart"><h3>On the chart</h3>
-            {BUILT_IN.filter(b => flow || b.k !== 'xray').map(b => chart[b.k] ? <div key={b.k} className="ind-on"><b>{b.name}</b><span className="spacer" /><button aria-label={`Remove ${b.name}`} title="Remove" onClick={() => onChart({ [b.k]: false })}>{BIN}</button></div> : null)}
+            {BUILT_IN.filter(b => can(b.k)).map(b => chart[b.k] ? <div key={b.k} className="ind-on"><b>{b.name}</b><span className="spacer" /><button aria-label={`Remove ${b.name}`} title="Remove" onClick={() => onChart({ [b.k]: false })}>{BIN}</button></div> : null)}
             {list.map(x => { const t = titleOf(x), s = INDS[x.kind].lines[0]; return <div key={x.id} className={'ind-on' + (x.hidden ? ' off' : '')}><i style={{ background: styleOf(x, s.k).c }} /><b>{t}</b><span className="spacer" />
               <button aria-label={`${x.hidden ? 'Show' : 'Hide'} ${t}`} title={x.hidden ? 'Show' : 'Hide'} onClick={() => put(list.map(y => (y.id === x.id ? { ...y, hidden: !y.hidden || undefined } : y)))}>{x.hidden ? EYE_OFF : EYE}</button>
               <button aria-label={`Settings of ${t}`} title="Settings" onClick={() => { onClose(); onSettings(x.id); }}>{GEAR}</button><button aria-label={`Copy ${t}`} title="One more like this" onClick={() => put([...list, { ...JSON.parse(JSON.stringify(x)), id: newIndicator({ kind: x.kind }, []).id }])}>{COPY}</button>
               <button aria-label={`Remove ${t}`} title="Remove" onClick={() => put(list.filter(y => y.id !== x.id))}>{BIN}</button></div>; })}
-            {!list.length && !chart.volume && !chart.vwap && !(chart.xray && flow) && <p className="note">Nothing yet. Pick one on the right.</p>}
+            {!list.length && !chart.volume && !chart.vwap && !(chart.xray && bots) && !(chart.heat && flow) && <p className="note">Nothing yet. Pick one on the right.</p>}
             <h3>Sets</h3>
             {sets.map(t => <div key={t.id} className="ind-on"><button className="ind-set" title={t.list.map(titleOf).join(', ')} onClick={() => put(JSON.parse(JSON.stringify(readIndicators(t.list))).map((x: Indicator) => ({ ...x, id: newIndicator({ kind: x.kind }, []).id })))}>{t.name}</button><span className="spacer" /><button aria-label={`Delete the set ${t.name}`} title="Delete this set" onClick={() => onChart({ indSets: sets.filter(y => y.id !== t.id) })}>{BIN}</button></div>)}
             {name == null ? <button className="btn" disabled={!list.length} onClick={() => setName('')}>Save these as a set…</button>

@@ -147,7 +147,8 @@ export function check(A: any, m: PaperMarket, hi: number, lo: number) {
   }
 }
 export function cancelOrder(A: any, id: number) { const o = A.orders.find((x: any) => x.id === id); if (!o) return; A.orders = A.orders.filter((x: any) => x !== o); A.ver++; }      // only this one (0.35.0): a target without a stop is allowed, and the other way round
-export function closePos(A: any, m: PaperMarket, k: string) { const p = A.pos[k]; if (!p || !p.q) return; const q = m.quote(p.inst); A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k)); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
+/** Closes a position at market, or `qty` of it: its target and stop stay for the rest (0.36.0). */
+export function closePos(A: any, m: PaperMarket, k: string, qty = Infinity) { const p = A.pos[k]; if (!p || !p.q) return; const q = m.quote(p.inst), n = Math.min(qty, Math.abs(p.q)); if (n >= Math.abs(p.q)) A.orders = A.orders.filter((o: any) => !(o.exit && ikey(o.inst) === k)); fill(A, m, p.inst, -Math.sign(p.q), n, p.q > 0 ? q.bid : q.ask, 'Manual exit'); }
 export function mtm(A: any, m: PaperMarket) { let u = 0; for (const k in A.pos) { const p = A.pos[k]; if (p.q) { const q = m.quote(p.inst); u += (q.ltp - p.avg) * p.q; } } return { real: A.real, unreal: u, total: A.real + u }; }
 /** The account as plain data, and putting it back. */
 export function stateOf(A: any) { return JSON.parse(JSON.stringify({ real: A.real, ch: A.ch || 0, pn: A.pn || 0, pos: A.pos, orders: A.orders, trades: A.trades, closed: A.closed, nid: A.nid, cid: A.cid })); }

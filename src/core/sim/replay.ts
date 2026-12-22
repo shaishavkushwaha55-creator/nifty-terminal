@@ -235,7 +235,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     place: (x: any): string | null => lock(() => place(A, view, x)),
     check: () => lock(() => check(A, view, spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),
-    closePos: (k: string) => lock(() => closePos(A, view, k)),
+    closePos: (k: string, qty?: number) => lock(() => closePos(A, view, k, qty)),
     setExits: (k: string, e: ExitChange) => lock(() => setExits(A, view, k, e)), moveOrder: (id: number, e: ExitChange & { price?: number }) => lock(() => moveOrder(A, view, id, e)),
     mtm: () => mtm(A, view), busy,
     paperState: () => stateOf(A), setPaperState: (st: any) => setState(A, st),

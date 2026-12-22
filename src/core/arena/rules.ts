@@ -10,8 +10,9 @@ export interface RoleRule {
   name: string; capital: number; group: Group; tools: Tool[];
   /** Most futures lots held at once (net). Options: twice as many lots. null: only the capital limits it. */
   maxLots: number | null;
-  /** Most lots taken with market orders in 5 market minutes, as a share of what the whole market traded in them. null: no limit. */
-  share: number | null;
+  /** How fast it may build a position with orders that take lots: `burst` lots at once, then `pace` more a second. An order is never refused for
+   *  it, its rest only fills more slowly; getting out has no such limit (0.36.0). null: no limit. */
+  burst: number | null; pace: number;
   /** Pays Zerodha's charges. The market maker's quotes pay none (like an exchange's liquidity scheme): with 0.05% STT, 12 points a
    *  round trip, nobody could quote a narrow spread. Its other orders pay like everybody's. */
   charges: boolean;
@@ -19,13 +20,13 @@ export interface RoleRule {
 }
 const L = 1e5, CR = 1e7;
 export const ROLES: Record<Role, RoleRule> = {
-  retail: { name: 'Retail trader', capital: 5 * L, group: 'retail', tools: [], maxLots: null, share: null, charges: true, what: 'Buy and sell options, or futures as far as the margin allows.' },
-  big: { name: 'Big Player', capital: 10 * CR, group: 'inst', tools: ['program'], maxLots: 500, share: 0.2, charges: true, what: 'Builds large positions. A program splits one large order into small ones over time.' },
-  hedge: { name: 'Hedge Fund', capital: 25 * CR, group: 'inst', tools: ['program', 'iceberg'], maxLots: 800, share: 0.15, charges: true, what: 'Programs and icebergs (only a part of the order shows), long, short and hedged.' },
-  maker: { name: 'Market Maker', capital: 10 * CR, group: 'inst', tools: ['quotes'], maxLots: 300, share: 0.1, charges: false, what: 'Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges.' },
-  vol: { name: 'Volatility Manager', capital: 2 * CR, group: 'control', tools: ['vol'], maxLots: 100, share: 0.1, charges: true, what: 'Sets how much the background moves: calm, normal or active.' },
-  event: { name: 'Event Manager', capital: 2 * CR, group: 'control', tools: ['event'], maxLots: 100, share: 0.1, charges: true, what: 'Decides when news and sudden moves come. The market decides their direction.' },
-  lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['lab'], maxLots: 100, share: 0.1, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
+  retail: { name: 'Retail trader', capital: 5 * L, group: 'retail', tools: [], maxLots: null, burst: null, pace: 0, charges: true, what: 'Buy and sell options, or futures as far as the margin allows.' },
+  big: { name: 'Big Player', capital: 10 * CR, group: 'inst', tools: ['program'], maxLots: 500, burst: 150, pace: 5, charges: true, what: 'Builds large positions. A program splits one large order into small ones over time.' },
+  hedge: { name: 'Hedge Fund', capital: 25 * CR, group: 'inst', tools: ['program', 'iceberg'], maxLots: 800, burst: 150, pace: 5, charges: true, what: 'Programs and icebergs (only a part of the order shows), long, short and hedged.' },
+  maker: { name: 'Market Maker', capital: 10 * CR, group: 'inst', tools: ['quotes'], maxLots: 300, burst: 100, pace: 4, charges: false, what: 'Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges.' },
+  vol: { name: 'Volatility Manager', capital: 2 * CR, group: 'control', tools: ['vol'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Sets how much the background moves: calm, normal or active.' },
+  event: { name: 'Event Manager', capital: 2 * CR, group: 'control', tools: ['event'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Decides when news and sudden moves come. The market decides their direction.' },
+  lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['lab'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
 };
 export const ROLE_LIST = Object.keys(ROLES) as Role[];
 export const GROUPS: Record<Group, string> = { retail: 'Retail', inst: 'Institutions', control: 'Market controls' };
@@ -42,7 +43,12 @@ export const CLOSE_OUT = 0.5;
 /** Option lots a minute that a player gets at the price shown. For more, the option market maker first covers itself in
  *  futures and passes on the price it got there. */
 export const FREE_LOTS = 20;
-export const MAX_ORDER_LOTS = 200;
+export const MAX_ORDER_LOTS = 1000;
+/** A market order takes the best price on the other side and the ones behind it, this many points in all; 0.2 seconds later, when the market
+ *  makers are back, it goes on. The Master may set another range for the competition. */
+export const RANGE = 3;
+/** Between two market days: closed for a minute with a countdown, or (timer off) the next day opens at once. */
+export const BREAK_MS = 60_000;
 /** Retail: most option lots held at once. */
 export const RETAIL_OPTION_LOTS = 500;
 /** Market minutes: a control role must trade at least this often, or its controls lock. */

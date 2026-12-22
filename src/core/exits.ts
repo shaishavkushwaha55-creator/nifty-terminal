@@ -13,8 +13,9 @@ export const isTarget = (o: { type: string; why?: string }) => o.type === 'LMT' 
 /** The trade gains when the chart goes up: long CE, long futures, short PE. */
 export const gainsUp = (type: string, q: number) => (type === 'PE') === (q < 0);
 const at = (o: Ord | undefined): ExitAt | null => (!o ? null : o.type === 'ULX' ? { v: o.lvl! } : { v: (o.type === 'LMT' ? o.px : o.trig)!, ...(o.inst.type === 'FUT' ? {} : { prem: true }) });
-/** The target and the stop among an account's exit orders of one position (an account from before 0.35.0 can have several: the newest). */
-export function exitsOf(exits: Ord[]): { tp: ExitAt | null; sl: ExitAt | null } { let tp: Ord | undefined, sl: Ord | undefined; for (const o of exits) if (isTarget(o)) tp = o; else sl = o; return { tp: at(tp), sl: at(sl) }; }
+/** The target and the stop among an account's exit orders of one position (an account from before 0.35.0 can have several: the newest).
+ *  An exit that is being filled at market now is neither. */
+export function exitsOf(exits: Ord[]): { tp: ExitAt | null; sl: ExitAt | null } { let tp: Ord | undefined, sl: Ord | undefined; for (const o of exits) if (o.type === 'MKT') continue; else if (isTarget(o)) tp = o; else sl = o; return { tp: at(tp), sl: at(sl) }; }
 
 const word = (k: ExitKind) => (k === 'tp' ? 'target' : 'stop');
 /** Why a target or stop cannot stand at this chart level now, or null. Only levels the price has already crossed are refused: a stop may

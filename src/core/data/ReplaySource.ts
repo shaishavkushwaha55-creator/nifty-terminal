@@ -47,7 +47,9 @@ export class ReplaySource extends SimSource {
   dayStamp() { return this.rm.dayStamp(); }
   /** "Thu 14 Mar '24 · 10:35". */
   label() { const n = this.rm.now(); return `${this.rm.WD[n.date.getDay()]} ${this.rm.dayStamp()} · ${this.playing || this.secs % 60 ? this.hms : this.hm}`; }
-  chartFeed(): ChartFeed { return { ...super.chartFeed(), label: this.parent.multi ? 'NIFTY MULTI' : 'NIFTY SIM', isLive: () => false, stops: () => null }; }
+  /** The replay of a competition shows its order flow too (0.36.0). */
+  get hasFlow() { return this.parent.hasFlow; }
+  chartFeed(): ChartFeed { return { ...super.chartFeed(), label: this.parent.multi ? 'NIFTY MULTI' : 'NIFTY SIM', isLive: () => false, stops: () => null, book: () => null }; }
 
   // ----- moving -----
   /** The chart follows every movement; everything else on the screen is told by emit(), ten times a second while it plays. */

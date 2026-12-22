@@ -7,7 +7,7 @@
 //  - Only one request at a time may change the market (`turn`). Screens that only look are answered from the quick copy.
 import { ArenaHost, type Closed, type Conf, type Cursor, type Reply, type Row, type State, type Who } from './host';
 import { arenaBefore } from './history';
-import { IDLE_MS, ROLES, ROLE_LIST, SPEEDS, type Role } from './rules';
+import { BREAK_MS, IDLE_MS, ROLES, ROLE_LIST, SPEEDS, type Role } from './rules';
 import { istNow, tradingOnOrAfter } from '../mp/tape';
 
 export interface Disk {
@@ -130,7 +130,7 @@ export class Keeper {
       const old = this.load(); if (old && old.s.st !== 'ended') return no(`${old.s.conf.name} is still ${old.s.st === 'lobby' ? 'waiting to start' : old.s.st}. End it first.`);
       const LET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let code = ''; for (let i = 0; i < 6; i++) code += LET[this.d.random() % LET.length];
       const hseed = (this.d.random() % 2_000_000_000) + 1, start = tradingOnOrAfter(istNow(now).key);
-      const conf: Conf = { id: 'a' + this.d.id(), name, seed: this.d.random() || 1, hseed, start, price0: price, lot: 65, caps, code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: 60_000, days, created: now, by: w.uid };
+      const conf: Conf = { id: 'a' + this.d.id(), name, seed: this.d.random() || 1, hseed, start, price0: price, lot: 65, caps, code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : BREAK_MS, days, created: now, by: w.uid };
       const h = ArenaHost.create({ conf, before: arenaBefore(hseed, start, price), now }); h.s.clock.speed = speed; h.spill = (uid, x) => this.spill(conf.id, uid, x);
       const role = m.myRole; if (role && role !== 'none') { const a = h.req(w, { a: 'assign', uid: w.uid, name: w.name, lid: w.lid, role }, now); if (!a.ok) return a; }
       if (m.go) h.req(w, { a: 'start' }, now);
