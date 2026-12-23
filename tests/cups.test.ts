@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadGatekeeper } from './gasMock';
 import { Gateway } from '../src/core/storage/Gateway';
 import { ArenaFeed, askArena, sendArena, type Hello } from '../src/core/arena/ArenaFeed';
-import { canOpen, isNews, pickCup } from '../src/core/arena/cups';
+import { canOpen, isNews, pickCup, runsFirst } from '../src/core/arena/cups';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
@@ -11,6 +11,10 @@ const NOW = Date.UTC(2026, 11, 23, 9), cup = (id: string, x: Partial<Hello> = {}
 
 describe('which competition a screen is about', () => {
   const pick = (l: Hello[], id: string | null = null) => pickCup(l, id, NOW)?.id ?? null;
+  it('the sign in the top bar: what runs comes before what is over, else the order stays (0.49.2)', () => {
+    const l = [{ id: 'dec', st: 'ended' }, { id: 'nas', st: 'live' }, { id: 'old', st: 'ended' }, { id: 'nif', st: 'paused' }, { id: 'new', st: 'lobby' }] as Hello[];
+    expect([...l].sort(runsFirst).map(h => h.id)).toEqual(['nas', 'nif', 'new', 'dec', 'old']); expect([...l].reverse().sort(runsFirst).map(h => h.id)).toEqual(['new', 'nif', 'nas', 'old', 'dec']);
+  });
   it('the chosen one while it runs; else one he plays in, asked for, left, could join; a finished one last', () => {
     const l = [cup('a'), cup('b', { me: ME }), cup('c', { asked: 'big' }), cup('d', { out: 'left' })]; expect(pick(l, 'a')).toBe('a'); expect(pick(l)).toBe('b'); expect(pick(l, 'gone')).toBe('b'); expect(pick(l.filter(h => h.id !== 'b'))).toBe('c'); expect(pick([cup('a'), cup('d', { out: 'left' })])).toBe('d'); expect(pick([])).toBeNull();
     const over = cup('e', { st: 'ended', ended: NOW - 1000, me: ME }); expect(pick([over, cup('a')], 'e')).toBe('a'); expect(pick([over], 'e')).toBe('e'); expect(pick([{ ...over, ended: NOW - 86_400_001 }])).toBeNull(); expect(pick([cup('a'), cup('b')])).toBe('a');

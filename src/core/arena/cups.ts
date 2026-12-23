@@ -4,6 +4,8 @@ import type { Hello } from './ArenaFeed';
 const DAY_MS = 86_400_000, KEY = 'maarg-cup';
 /** It runs, or it ended less than a day ago (its results are news until then). */
 export const isNews = (h: Hello, now = Date.now()) => h.st !== 'ended' || now - (h.ended ?? 0) < DAY_MS;
+/** For sorting: what runs comes before what is over (0.49.2). */
+export const runsFirst = (a: Hello, b: Hello) => Number(a.st === 'ended') - Number(b.st === 'ended');
 /** Its market can be opened: by a player (also one who left), and by the Master. */
 export const canOpen = (h: Hello | null | undefined, admin: boolean, now = Date.now()) => !!h && (!!h.me || !!h.out || admin) && isNews(h, now);
 /** The chosen competition while it runs; else one that this person plays in, asked for, left, or could join; a finished one comes last. */

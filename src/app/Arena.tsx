@@ -2,7 +2,7 @@
 // the two side-panel tabs Ranking (with news, where the money went) and Desk (the tools of institutional and control roles).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
-import { isNews } from '../core/arena/cups';
+import { isNews, runsFirst } from '../core/arena/cups';
 import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row, Tools } from '../core/arena/host';
 import { BOT_NAMES, EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, rolesOf, scaled, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
@@ -27,7 +27,7 @@ const day = dayYear, span = (a: number, b: number) => (day(a) === day(b) ? day(a
 /** The sign in the top bar: there is a competition. A click opens the window to join it (or its results). With several of them (0.47.0) it is about the one that needs
  *  something first: a request that waits for the Master, one to join, else the chosen one; "+1" stands for the others. */
 export function ArenaPill({ cups, first, inside, onClick }: { cups: Hello[]; first?: string; /** the one whose market is on this screen: the line under the top bar says all about it */ inside: string | null; onClick: (h: Hello | null) => void }) {
-  const all = cups.filter(h => isNews(h) && (h.id !== inside || (h.asks ?? 0) > 0)), rest = all.length - 1; if (!all.length) return null;
+  const all = cups.filter(h => isNews(h) && (h.id !== inside || (h.asks ?? 0) > 0)).sort(runsFirst), rest = all.length - 1; if (!all.length) return null;
   const hello = all.find(h => (h.asks ?? 0) > 0) ?? (inside ? all.find(h => h.st !== 'ended' && !h.me && h.asks == null) : null) ?? all.find(h => h.id === first) ?? all[0], n = all.reduce((a, h) => a + (h.asks ?? 0), 0), act = hello.st === 'ended' ? 'Results' : hello.me || hello.asks != null ? '' : hello.asked ? 'Asked' : 'Join';
   return (
     <button type="button" className={'comp-pill ' + (hello.st === 'live' && stateWord(hello) !== 'LIVE' ? 'paused' : hello.st)} onClick={() => onClick(hello)} title={`${all.map(h => `${h.name}: ${stateWord(h).toLowerCase()}`).join('. ')}. Click for details.`}>

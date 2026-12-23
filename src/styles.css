@@ -329,7 +329,7 @@ tr.atm { background: var(--iris-soft); }
 .tpl-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-ico { display: inline-flex; color: var(--muted); }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
-.fav-bar { position: absolute; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 3px 4px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line2); box-shadow: var(--shadow); max-width: calc(100% - 50px); overflow-x: auto; scrollbar-width: none; }
+.fav-bar { position: absolute; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 3px 4px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line2); box-shadow: var(--shadow); max-width: calc(100% - 124px); overflow-x: auto; scrollbar-width: none; }     /* the free area of useFloat: a long bar scrolls, it does not cover the tools (0.49.2) */
 .fav-grip { cursor: grab; color: var(--muted); padding: 0 4px; font-size: 12px; letter-spacing: -2px; user-select: none; touch-action: none; }
 .fav-grip:active { cursor: grabbing; }
 .fav-bar .db { width: auto; min-width: 30px; height: 30px; padding: 0 5px; gap: 4px; flex: none; }
@@ -496,9 +496,15 @@ tr.atm { background: var(--iris-soft); }
 /* Layout and density (0.16.0): one-row chart toolbar, a top bar that never wraps, a phone layout with the chart first */
 .topbar .row { flex-wrap: nowrap; min-width: 0; }
 .topbar .row > * { flex: none; }
-.topbar .tick { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* What gives way when the window gets narrower (0.49.2), in this order: the words at the save sign, the name in the sign of a competition, the brand's name, the balance. The price is always whole, and nothing sticks out. Up to 760 px it is the phone's bar. */
+.topbar .comp-pill, .topbar .chip.save { flex: 0 1 auto; min-width: 0; overflow: hidden; } .topbar .comp-pill { flex-shrink: 6; } .topbar .comp-pill > :not(.cp-name) { flex: none; } .topbar .comp-pill .cp-name { min-width: 0; } .topbar .save-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .topbar .chip.save .dot { flex: none; }
 @media (max-width: 1500px) { .topbar .brand-tag { display: none; } }
 @media (max-width: 1360px) { .topbar .chip.save:not(.waits):not(.warn) .save-text { display: none; } .topbar .chip.save { padding: 0 9px; } }
+@media (max-width: 1240px) { .topbar .chip.save.waits .save-text { display: none; } }
+@media (max-width: 1100px) { .topbar .brand-name { display: none; } }
+@media (max-width: 960px) { .topbar .chip.paper .muted, .topbar .comp-pill .cp-name { display: none; } }
+@media (max-width: 880px) { .topbar .chip.paper { display: none; } }
+@media (max-width: 800px) { .topbar .brand { display: none; } }
 button.chip.save { font: inherit; font-size: 11.5px; cursor: pointer; } button.chip.save:hover { border-color: var(--line2); }
 @media (max-width: 1180px) { .topbar .tick-name { display: none; } .topbar .row { gap: 7px; } }
 .chart-tools { flex-wrap: wrap; row-gap: 5px; gap: 4px; }
@@ -515,11 +521,13 @@ button.chip.save { font: inherit; font-size: 11.5px; cursor: pointer; } button.c
 .ct-type { height: 30px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--text); padding: 0 4px; font-size: 12.5px; }
 .chart-tools .run-state { padding: 0 7px; gap: 5px; letter-spacing: 0; font-size: 11.5px; }
 .chart-tools .sim-ctl select { padding: 0 3px; }
-@media (max-width: 640px) {
-  .topbar .row { gap: 6px; padding: 6px 8px; }
+@media (max-width: 760px) {
+  .topbar .row { gap: 6px; padding: 6px 8px; } .topbar .brand { display: flex; } .topbar .tick { flex: 0 1 auto; min-width: 0; }
   .topbar .brand-name, .topbar .mode, .topbar .chip.paper, .topbar .chip.save, .topbar .tick-name, .topbar .sym-btn { display: none; } .topbar .tick.with { margin-left: auto; }
   .topbar .chip.save.waits, .topbar .chip.save.warn { display: inline-flex; padding: 0 9px; } .topbar .chip.save .save-text { display: none; }      /* on a phone the sign shows only when something is not in Google Drive yet */
   .topbar .tabs button { padding: 0 8px; }
+}
+@media (max-width: 640px) {
   .chart-card { height: clamp(440px, 74svh, 680px); }
   .banner { margin: 6px 6px 0; padding: 6px 6px 6px 10px; font-size: 12px; gap: 8px; }
   .banner > span, .banner > p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -676,12 +684,12 @@ button.chip.save { font: inherit; font-size: 11.5px; cursor: pointer; } button.c
 }
 .mm-r { display: none; }
 @media (max-width: 400px) { .mm-live, .mm-or { display: none; } .mm-r { display: inline; } }   /* small phones: the monitor header fits on one line */
-@media (max-width: 400px) { .topbar .brand { display: none; } .topbar .icon-btn { width: 30px; height: 30px; } .topbar .tabs button { padding: 0 6px; } .topbar .tick { font-size: 11.5px; } }   /* small phones: the NIFTY change % stays readable */
+@media (max-width: 400px) { .topbar .row { gap: 3px; padding: 6px; } .topbar .brand { display: none; } .topbar .icon-btn { width: 30px; height: 30px; } .topbar .chip.save.waits, .topbar .chip.save.warn { padding: 0 5px; } .topbar .tabs button { padding: 0 6px; } .topbar .tick { font-size: 11.5px; } }   /* small phones: the NIFTY change % stays readable */
 
 /* Markets (0.26.1): REAL / SIM / MULTI always visible; a phone opens the Markets window from the price */
 .mode button.off { opacity: 0.55; }
 .mode button.off:hover { opacity: 1; color: var(--text); }
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .topbar .tick { display: grid; justify-items: end; gap: 1px; line-height: 1.15; overflow: visible; min-height: 32px; align-content: center; }
   .topbar .tick-mode { display: block; font-family: Manrope, Inter, sans-serif; font-size: 10.5px; font-weight: 800; color: var(--iris); letter-spacing: 0.02em; }
   .topbar .tick-mode.multi { color: var(--real); }
@@ -834,7 +842,7 @@ kbd { font: 600 11px 'JetBrains Mono', Consolas, monospace; padding: 2px 6px; bo
 [data-theme='graphite'] .cp-act, [data-theme='midnight'] .cp-act, [data-theme='contrast'] .cp-act { color: #a99fff; }
 .cp-n { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--loss); color: #fff; font-size: 11px; font-weight: 800; }
 @media (max-width: 1240px) { .comp-pill { max-width: 210px; } }
-@media (max-width: 640px) { .comp-pill { min-height: 32px; padding: 0 9px; gap: 6px; } .comp-pill .cp-name { display: none; } .comp-pill:has(.cp-act) b, .comp-pill:has(.cp-n) b { display: none; } .mp-strip .mp-tag { display: none; } }     /* the NIFTY price keeps its place */
+@media (max-width: 640px) { .comp-pill { min-height: 32px; padding: 0 9px; gap: 6px; } .comp-pill .cp-name { display: none; } .comp-pill:has(.cp-n) .cp-act { display: none; } .comp-pill:has(.cp-act) b, .comp-pill:has(.cp-n) b { display: none; } .mp-strip .mp-tag { display: none; } }     /* the NIFTY price keeps its place */
 @media (max-width: 560px) { .toast { left: 12px; right: 12px; transform: none; max-width: none; justify-content: space-between; } }
 
 .mp-role { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line2); }
@@ -975,7 +983,7 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 .cs-t { display: flex; align-items: center; } .cs-t > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; } .cs-t i { display: inline-flex; gap: 2px; align-items: center; justify-content: center; width: 24px; height: 18px; border-radius: 4px; border: 1px solid var(--line2); } .cs-t i b { width: 5px; height: 10px; border-radius: 1px; }
 .tb.ct-type { display: inline-flex; align-items: center; gap: 4px; }
 .lay-item svg { flex: none; } .db-menu .lay-item { display: flex; align-items: center; gap: 9px; }
-.range-bar { display: flex; align-items: center; gap: 1px; padding: 2px 8px; border-top: 1px solid var(--line); } .range-bar button { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; } .range-bar button:hover { background: var(--raised); color: var(--text); } .range-bar button.on { color: var(--iris); }
+.range-bar { container: ranges / inline-size; display: flex; align-items: center; gap: 1px; padding: 2px 8px; border-top: 1px solid var(--line); } .range-bar > * { flex: none; } .range-bar > .spacer { flex: 1 1 0; } .range-bar button { min-height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; } .range-bar button:hover { background: var(--raised); color: var(--text); } .range-bar button.on { color: var(--iris); }
 .db-sep.v { width: 1px; height: 16px; margin: 0 4px; }
 @media (max-width: 640px) { .cs-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .cs-tabs { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; } .cs-tabs button { padding: 7px 9px; font-size: 12.5px; } .cs-row .seg { flex-wrap: wrap; } }
 
@@ -1013,7 +1021,7 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 .keys-dialog { display: flex; flex-direction: column; } .keys-dialog .is-tabs { padding: 0 0 10px; margin-bottom: 6px; } .keys-mine { list-style: none; margin: 0 0 8px; padding: 0; } .keys-mine li { display: flex; align-items: center; gap: 6px; min-height: 34px; border-bottom: 1px solid var(--line); font-size: 12.5px; } .keys-mine li > span { flex: 1; min-width: 0; } .keys-mine li.wait { background: var(--iris-soft); }
 .km-key { min-width: 86px; min-height: 26px; padding: 2px 6px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text); text-align: right; font-size: 12px; } .km-key:hover, .keys-mine li.wait .km-key { border-color: var(--iris); } .km-key small { color: var(--muted); } .km-key.own kbd { border-color: var(--iris); color: var(--iris); } .km-x { width: 22px; min-height: 22px; padding: 0; border: 0; background: transparent; color: var(--muted); } .keys-mine li > i { width: 22px; }
 .seg button.tf-more { padding: 0 6px; color: var(--muted); } .tf-menu { width: 224px; } .tf-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 6px; } .tf-grid .lay-row > button:first-child { flex: 1; } .tf-menu .rm-star { width: 26px; height: 26px; } .tf-menu .ind-save input { min-width: 0; }
-.range-bar .rb-buy { gap: 7px; margin: 0 3px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--profit) 45%, transparent); color: var(--text); font-weight: 600; } .range-bar .rb-buy b { color: var(--profit); } .range-bar .rb-buy.down { border-color: color-mix(in srgb, var(--loss) 45%, transparent); } .range-bar .rb-buy.down b { color: var(--loss); } .range-bar .rb-buy:hover { background: var(--raised); }
+.range-bar .rb-buy { gap: 7px; white-space: nowrap; margin: 0 3px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--profit) 45%, transparent); color: var(--text); font-weight: 600; } .range-bar .rb-buy b { color: var(--profit); } .range-bar .rb-buy.down { border-color: color-mix(in srgb, var(--loss) 45%, transparent); } .range-bar .rb-buy.down b { color: var(--loss); } .range-bar .rb-buy:hover { background: var(--raised); }
 
 /* The panel of players with a role (0.37.0): price ladder, order form, one list of all orders. It is measured by its own width, not the window's. */
 .dock:has(.desk-pro) { container: desk / inline-size; } .desk-pro { display: grid; gap: 12px; } @container desk (min-width: 600px) { .desk-pro { grid-template-columns: minmax(280px, 0.85fr) minmax(320px, 1.15fr); align-items: start; } }
@@ -1062,6 +1070,13 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 @media (max-width: 640px) { .snd-set { flex-direction: column; align-items: flex-start; gap: 6px; } .snd-head { grid-template-columns: minmax(0, 1fr) 40px; } .snd-head .check { grid-column: 1 / -1; } }
 .net { width: min(460px, 100%); } .net pre { white-space: pre-wrap; margin: 10px 0 0; }
 /* The time zone selector (0.39.0) */
+/* the bar under a chart that is not wide (0.49.2): one line always. The words go first, then the ranges in between, then what the chart settings and the price axis can do too; the two prices to buy at and the time zone stay. */
+@container ranges (max-width: 870px) { .range-bar .rb-w { display: none; } }
+@container ranges (max-width: 810px) { .range-bar .rb-utc { display: none; } }
+@container ranges (max-width: 740px) { .range-bar [data-r='3M'], .range-bar [data-r='6M'], .range-bar [data-r='YTD'] { display: none; } }
+@container ranges (max-width: 640px) { .range-bar .rb-sc, .range-bar .rb-auto { display: none; } }
+@container ranges (max-width: 545px) { .range-bar [data-r='5D'], .range-bar [data-r='5Y'] { display: none; } }
+@container ranges (max-width: 485px) { .range-bar .db-sep, .range-bar .rb-go, .range-bar [data-r='All'] { display: none; } }
 .range-bar .rb-zone { gap: 5px; margin-left: 8px; padding: 0 8px; color: var(--text); font-weight: 600; white-space: nowrap; }
 .zone-corner { position: absolute; right: 0; bottom: 0; z-index: 3; height: 24px; min-width: 58px; padding: 0 4px; border: 0; background: transparent; color: var(--muted); font-size: 10.5px; text-align: center; cursor: pointer; } .zone-corner:hover { color: var(--text); }
 .zone-menu { position: fixed; z-index: 70; min-width: 210px; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); display: grid; gap: 2px; } .zone-menu button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: 13px; cursor: pointer; } .zone-menu button:hover, .zone-menu button:focus-visible { background: var(--raised); } .zone-menu button.on { background: var(--iris-soft); color: var(--text); font-weight: 700; } .zone-menu p { margin: 4px 10px 6px; font-size: 11.5px; color: var(--muted); }
