@@ -20,11 +20,11 @@ type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 const when = (ms: number) => (ms ? dayTime(ms) : '–');
 const dayOf = (ms: number) => (ms ? dayYear(ms) : '–');
 
-export function MasterControl({ account, onClose, start = 'players', onHello, onOpenArena, fx }: { account: Account; onClose: () => void; start?: Tab;
+export function MasterControl({ account, onClose, start = 'players', onCups, cup = null, onOpenArena, fx }: { account: Account; onClose: () => void; start?: Tab;
   /** The numbers of the markets in dollars (0.43.0): what a new market or competition starts with, and using them in the SIM market on the screen. */
   fx: { saved: Partial<Record<MarketId, Partial<FxPrefs>>>; save: (m: MarketId, v: FxPrefs) => void; now: { id: MarketId; use: (v: FxPrefs) => string | null } | null };
   /** Competitions with a live market (0.30.0): news about it for the top bar, and opening its market. */
-  onHello: (h: Hello | null) => void; onOpenArena: () => void }) {
+  onCups: (l: Hello[]) => void; onOpenArena: (id: string) => void; /** the competition it shows first */ cup?: string | null }) {
   const v4 = account.profile.version >= 4, [gone, setGone] = useState<{ user: User; typed: string } | null>(null);     // an account to be deleted
   const [tab, setTab] = useState<Tab>(start);
   const [users, setUsers] = useState<User[] | null>(null);
@@ -150,7 +150,7 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
               <FxEditor def={d} value={fxPrefsOf(fx.saved[d.id], d)} save="Save" onSave={v => fx.save(d.id, v)} note="A new SIM market and a new competition start with these numbers. One that is running keeps its own: the rate and the rules never change in the middle of a trade."
                 also={fx.now?.id === d.id ? { label: 'Use in my SIM market now', run: v => { fx.save(d.id, v); return fx.now!.use(v); } } : undefined} /></section>))}
             {tab === 'markets' && <p className="note">NIFTY has its own settings: charges and size in the competition, size in the Lab tab of SIM.</p>}
-            {tab === 'multi' && v4 && <ArenaControl gate={gate} version={account.profile.version} fx={fx.saved} onMarkets={() => setTab('markets')} users={users || []} me={{ uid: account.profile.uid, name: account.profile.name }} onHello={onHello} onOpen={onOpenArena} onCopy={(t, d) => void copy(t, d)} />}
+            {tab === 'multi' && v4 && <ArenaControl gate={gate} version={account.profile.version} fx={fx.saved} onMarkets={() => setTab('markets')} users={users || []} me={{ uid: account.profile.uid, name: account.profile.name }} onCups={onCups} cup={cup} onOpen={onOpenArena} onCopy={(t, d) => void copy(t, d)} />}
             {tab === 'multi' && v4 && mp?.mp?.on && (
               <section className="ac-old"><h3>Older competition: {mp.mp.name || 'no name'}</h3><p className="note tight">Made before 0.30.0: real clock, Mon–Fri 09:15–15:30, prices made in advance; trades do not move them. It runs next to the new kind and is opened from the Markets window (click REAL).</p>
                 {mp.standings && mp.standings.length > 0 && <ol className="cup-rank">{mp.standings.map((x, i) => <li key={x.uid}><span className="mono muted">{i + 1}</span><span className="cr-name">{x.name}</span><span className="mono muted">{x.trades} orders</span><b className="mono">{inr(x.equity)}</b></li>)}</ol>}

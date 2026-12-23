@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 10 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 11 (23 Dec 2026).
+ *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
+ *        documents no longer holds up the competitions, and the safe copy of a market is written while the others go on.
  *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
  *        roles. One that is running goes on exactly as it began.
  *   v5 to v9: orders that fill until they are done, exits, the advanced panel, charges once per order, the volume of the real market, NAS100
@@ -36,7 +38,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 10;
+var GATE_VERSION = 11;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -57,6 +59,7 @@ var MAX_DEVICES = 5;              // per player; the owner may have 30
 var MAX_INVITES = 50;
 var MAX_NEW_A_DAY = 30;           // registrations in 24 hours (the website is public)
 var MAX_PLAYER_ROWS = 3000;       // documents per player (drawings count one each): one player cannot fill the spreadsheet
+var TURN_MS = 390000;             // after this a turn that never came back is free again (Google stops a script after 6 minutes)
 var ACT_TAB = '_activity';
 var ACT_MAX = 5000;               // activity rows kept
 var CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -78,6 +81,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  T0_ = now_();
   var req;
   try { req = JSON.parse(e && e.postData && e.postData.contents || ''); }
   catch (x) { return out_({ ok: false, code: 'bad_request' }); }
@@ -88,7 +92,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || !!arCode_(), open: open }; }
+    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }; }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -103,8 +107,8 @@ function handle_(req) {
       return { ok: true, docs: docs };
     }
     case 'changes': return changes_(s.uid, Number(req.since), req.seen == null ? null : Number(req.seen));
-    case 'put': return withLock_(function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
-    case 'remove': return withLock_(function () { return removeDocs_(s.uid, Array.isArray(req.paths) ? req.paths : [req.path]); });      // paths: many at once (app 0.33.0)
+    case 'put': return ownTurn_('doc:' + s.uid, function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
+    case 'remove': return ownTurn_('doc:' + s.uid, function () { return removeDocs_(s.uid, Array.isArray(req.paths) ? req.paths : [req.path]); });      // paths: many at once (app 0.33.0)
     case 'devices': return { ok: true, devices: listSessions_(s) };
     case 'logout': return withLock_(function () { dropSessions_(function (x) { return x.key === s.key; }); activity_(s, 'Signed out', s.label); return { ok: true }; });
     case 'logoutAll': return withLock_(function () { dropSessions_(function (x) { return x.uid === s.uid; }); activity_(s, 'Signed out all devices', ''); return { ok: true }; });
@@ -280,7 +284,7 @@ function signup_(req) {
   var until = lockedOut_('@signup');
   if (until) return { ok: false, code: 'locked', until: until };
   // with a code from the organizer (an invite code, or the code of the competition that runs now), or without one while registration is open
-  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCode_() === code;
+  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCodes_().indexOf(code) >= 0;
   if (code ? !(it || cup) : !regOpen_()) return code ? failed_('@signup', 'bad_invite') : { ok: false, code: 'invite_needed' };
   if (!newId_(req.id)) return { ok: false, code: 'bad_new_id' };
   var id = req.id.toUpperCase(), lid = id.toLowerCase();
@@ -787,17 +791,23 @@ function mpStop_(s) {
 // ---------------------------------------------------------------- competitions (v4)
 // The market, the accounts and the rules are in MAARG_MP.Keeper (generated from src/core/arena, at the end of this file).
 // Here are only the places where it keeps things: a quick copy in the cache, a safe copy in the tab "_arena" about once a
-// minute, and the requests since then in the Script Property "arlog". The secret seed is in the safe copy, never in an answer.
+// minute, and the requests since then in the Script Property "arlog" (of the second and third competition: "arlog2", "arlog3"). The secret seed is in the safe copy, never in an answer.
 var AR_TAB = '_arena';
 function arena_(s, req) {
   if (req.m && JSON.stringify(req.m).length > 3000) return { ok: false, code: 'bad_request' };
   var who = who_(s);
   if (!who) return { ok: false, code: 'signed_out' };
   MAARG_MP.zoneSource(zoneOffset_);
-  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined });
-  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : r.r.msg || '').slice(0, 90));      // the answer names the player, the role and the capital
+  var W = TIMES_ = { start: now_() - T0_, wait: 0, held: 0, busy: 0, read: 0, write: 0, props: 0, sheet: 0 };
+  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
+  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
+  W.all = now_() - T0_;
+  if (Math.random() < 0.05) console.log('ar ' + (req.m ? 'request' : req.cur === undefined ? 'list' : 'look') + ' ' + JSON.stringify(W));      // where the time goes, in ms, for about every 20th request: numbers only
   return r;
 }
+var T0_ = 0, TIMES_ = {};
+/** Runs f and adds its milliseconds to one of the numbers in the log line. */
+function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
 var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
@@ -807,8 +817,8 @@ function who_(s) {
   if (!v) { var a = accountOf_(s); if (!a) return null; v = { name: a.name || a.id, id: a.id }; c.put('who:' + s.uid, JSON.stringify(v), 21600); }
   return v;
 }
-/** The code of the competition that runs now (null: none, or its code is switched off): it also opens the registration, so a friend needs one code only. */
-function arCode_() { try { var c = new MAARG_MP.Keeper(arDisk_()).code(); return c ? normCode_(c) : null; } catch (x) { return null; } }
+/** The codes of the competitions that run now (none: no competition, or its code is switched off): each also opens the registration, so a friend needs one code only. */
+function arCodes_() { try { return new MAARG_MP.Keeper(arDisk_()).codes().map(normCode_); } catch (x) { return []; } }
 function arTab_() {
   var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
   if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
@@ -822,20 +832,24 @@ function arDisk_() {
     id: function () { return Utilities.getUuid().replace(/-/g, '').slice(0, 7); },
     cacheGet: function (k) { return c.get(k); },
     cachePut: function (k, v) { c.put(k, v, 21600); },
-    cacheAll: function (keys) { return c.getAll(keys); },
-    cachePutAll: function (o) { c.putAll(o, 21600); },
-    rowGet: function (path) {
+    cacheAll: function (keys) { return timed_('read', function () { return c.getAll(keys); }); },
+    cachePutAll: function (o) { timed_('write', function () { c.putAll(o, 21600); }); },
+    rowGet: function (path) { return timed_('sheet', function () {
       var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
       return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
-    },
-    rowPut: function (path, json) {
+    }); },
+    rowPut: function (path, json) { timed_('sheet', function () {
       var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
       var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
       writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
-    },
-    logGet: function () { return props_().getProperty('arlog'); },
-    logPut: function (v) { if (v == null) props_().deleteProperty('arlog'); else props_().setProperty('arlog', v); },
-    turn: function (wait, f) { var l = LockService.getScriptLock(); if (!l.tryLock(wait)) return null; try { return f(); } finally { l.releaseLock(); } }
+    }); },
+    logGet: function (at) { return timed_('props', function () { return props_().getProperty('arlog' + at); }); },
+    logPut: function (at, v) { timed_('props', function () { if (v == null) props_().deleteProperty('arlog' + at); else props_().setProperty('arlog' + at, v); }); },
+    turn: function (wait, f) {
+      var l = LockService.getScriptLock(), got = timed_('wait', function () { return l.tryLock(wait); });
+      if (!got) { TIMES_.busy++; return null; }
+      return timed_('held', function () { try { return f(); } finally { l.releaseLock(); } });
+    }
   };
 }
 
@@ -929,11 +943,11 @@ function pieces_(json) {
   return out;
 }
 
-/** Which device runs this user's market (the lock document), from the cache or the sheet. */
-function lockOf_(uid, sh, paths) {
+/** Which device runs this user's market (the lock document), from the cache or the sheet. open: gives the sheet and its paths. */
+function lockOf_(uid, open) {
   var c = CacheService.getScriptCache(), hit = c.get('lock:' + uid);
   if (hit) { try { return JSON.parse(hit).lock; } catch (x) { /* read it again */ } }
-  var lock = null, i = paths.indexOf(LOCK_PATH);
+  var o = open(), sh = o.sh, paths = o.paths, lock = null, i = paths.indexOf(LOCK_PATH);
   if (i > 0) { try { lock = JSON.parse(jsonOfRow_(sh.getRange(i + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0])).data; } catch (x) { lock = null; } }
   c.put('lock:' + uid, JSON.stringify({ lock: lock }), 21600);
   return lock;
@@ -944,14 +958,18 @@ function putDocs_(uid, docs, device) {
   try { return writeDocs_(uid, docs, device, noted); } finally { logChanges_(uid, noted, false); }          // also when a later document of the same request is refused
 }
 function writeDocs_(uid, docs, device, noted) {
-  var sh = tab_(uid, true), paths = pathsOf_(sh), lock = null, lockRead = false, cache = CacheService.getScriptCache();
-  if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; }
+  var sh = null, paths = null, lock = null, lockRead = false, cache = CacheService.getScriptCache();
+  /** The sheet is opened by the first document that needs it: where the market is (every 2 s while SIM plays) does not. */
+  function open() {
+    if (!sh) { sh = tab_(uid, true); paths = pathsOf_(sh); if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; } }
+    return { sh: sh, paths: paths };
+  }
   for (var d = 0; d < docs.length; d++) {
     var doc = docs[d], path = String(doc && doc.path || '');
     if (!path || path.charAt(0) === '_' || typeof doc.json !== 'string') return { ok: false, code: 'bad_request' };
     // Only the device that runs the market may change the market.
     if (path.indexOf('sim/') === 0) {
-      if (!lockRead) { lock = lockOf_(uid, sh, paths); lockRead = true; }
+      if (!lockRead) { lock = lockOf_(uid, open); lockRead = true; }
       if (lock && lock.deviceId !== device && now_() - Date.parse(lock.at) < LOCK_STALE_MS) return { ok: false, code: 'not_holder', lock: lock };
     }
     if (path === LIVE_PATH && doc.json.length < 90000) {          // every 2 s while playing: the cache, not the sheet
@@ -961,6 +979,7 @@ function writeDocs_(uid, docs, device, noted) {
     }
     var parts = pieces_(doc.json);
     if (parts.length > MAX_COLS - 2) return { ok: false, code: 'too_large', path: path };
+    open();
     var r = paths.indexOf(path);
     if (r < 1) { r = paths.indexOf('', 1); if (r < 1) r = paths.length; }       // a free row (left by a removed document) or a new one
     if (uid !== ADMIN_UID && r >= MAX_PLAYER_ROWS) return { ok: false, code: 'too_many_docs' };
@@ -1055,4 +1074,15 @@ function withLock_(fn) {
   var l = LockService.getScriptLock();
   l.waitLock(20000);
   try { return fn(); } finally { l.releaseLock(); }
+}
+/** One after another for one thing, the documents of one person, while everybody else goes on (version 11). Google has a single lock for the whole script:
+ *  it is held only for the moment in which the turn is taken. Before, each save of a document also held up every order of a competition. */
+function ownTurn_(name, fn) {
+  var c = CacheService.getScriptCache(), l = LockService.getScriptLock(), key = 'turn:' + name, mine = Utilities.getUuid(), end = now_() + 20000, got = false;
+  while (!got) {
+    l.waitLock(Math.max(1, end - now_()));
+    try { var v = c.get(key); got = !v || now_() - Number(v.split('|')[1]) > TURN_MS; if (got) c.put(key, mine + '|' + now_(), 21600); } finally { l.releaseLock(); }
+    if (!got) { if (now_() >= end) throw new Error('Another save is still running'); Utilities.sleep(80); }
+  }
+  try { return fn(); } finally { var w = c.get(key); if (w && w.indexOf(mine) === 0) c.remove(key); }
 }

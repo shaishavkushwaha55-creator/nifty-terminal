@@ -1,9 +1,13 @@
-// Which market SIM shows (0.43.0): NIFTY or NAS100, at the price in the top bar and in the Markets window. Each has its own account, drawings and journal.
-import { useEffect, useRef, useState } from 'react';
+// Which market SIM shows (0.43.0): NIFTY or NAS100, at the price in the top bar and in the Markets window; in a competition which of them (0.47.0). Each has its own account, drawings and journal.
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MARKETS, type MarketDef, type MarketId } from '../core/markets';
 import { cityOf, clockText, shownZone, utcOf, wallOf } from '../core/time';
+import { resting, type Hello } from '../core/arena/ArenaFeed';
+import { ROLES } from '../core/arena/rules';
 
+/** What a competition is doing now, in a word or two. */
+export const stateWord = (h: Hello) => (resting(h) ? 'Market closed' : ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Market closed', ended: 'Over' })[h.st]);
 /** "19:00 to 01:30" in the player's time zone, on the market's day of this moment: New York's summer time moves it. */
 export function sessionText(d: MarketDef, at: number): string { const w = wallOf(d.zone, at), o = utcOf(d.zone, w.y, w.mo, w.d, d.open); return `${clockText(o)} to ${clockText(o + d.minutes * 60_000)}`; }
 const list = Object.values(MARKETS), money = (d: MarketDef) => (d.money === '₹' ? 'options and futures, in ₹' : 'in $ and ₹');
@@ -13,7 +17,8 @@ export function MarketList({ now, at, onPick, role = 'menuitemradio' }: { now: M
     <b>{d.name}</b><span>{d.full} · {money(d)}</span><small className="mono">{sessionText(d, at)} ({cityOf(shownZone())})</small></button>)}</>);
 }
 
-export function MarketMenu({ now, at, onPick }: { now: MarketId; at: number; onPick: (m: MarketId) => void }) {
+/** A button with a list below it: Esc, a click outside, arrow keys. */
+function Drop({ label, name, title, menu, children }: { label: string; name: string; title: string; menu: string; children: (close: () => void) => ReactNode }) {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null), btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!pos) return; box.current?.querySelector<HTMLElement>('[aria-checked=true]')?.focus();
@@ -21,11 +26,21 @@ export function MarketMenu({ now, at, onPick }: { now: MarketId; at: number; onP
     window.addEventListener('pointerdown', h); window.addEventListener('keydown', k, true); return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k, true); };
   }, [pos]);
   return (<>
-    <button ref={btn} type="button" className="sym-btn" aria-haspopup="menu" aria-expanded={!!pos} aria-label={`Symbol: ${MARKETS[now].name}`} title={`${MARKETS[now].full}. Click to open another market.`}
-      onClick={() => { const r = btn.current!.getBoundingClientRect(); setPos(pos ? null : { left: Math.max(8, Math.min(r.left, window.innerWidth - 348)), top: r.bottom + 6 }); }}>{MARKETS[now].name} <span aria-hidden="true">▾</span></button>
-    {pos && createPortal(<div ref={box} className="mk-menu" role="menu" aria-label="Symbols" style={pos}>
-      <MarketList now={now} at={at} onPick={m => { setPos(null); btn.current?.focus(); if (m !== now) onPick(m); }} />
-      <p>Each market has its own account, drawings and journal. The one you leave waits where it is.</p>
-    </div>, document.body)}
+    <button ref={btn} type="button" className="sym-btn" aria-haspopup="menu" aria-expanded={!!pos} aria-label={label} title={title}
+      onClick={() => { const r = btn.current!.getBoundingClientRect(); setPos(pos ? null : { left: Math.max(8, Math.min(r.left, window.innerWidth - 348)), top: r.bottom + 6 }); }}>{name} <span aria-hidden="true">▾</span></button>
+    {pos && createPortal(<div ref={box} className="mk-menu" role="menu" aria-label={menu} style={pos}>{children(() => { setPos(null); btn.current?.focus(); })}</div>, document.body)}
   </>);
+}
+export function MarketMenu({ now, at, onPick }: { now: MarketId; at: number; onPick: (m: MarketId) => void }) {
+  return (<Drop label={`Symbol: ${MARKETS[now].name}`} name={MARKETS[now].name} title={`${MARKETS[now].full}. Click to open another market.`} menu="Symbols">{close => <>
+    <MarketList now={now} at={at} onPick={m => { close(); if (m !== now) onPick(m); }} />
+    <p>Each market has its own account, drawings and journal. The one you leave waits where it is.</p></>}</Drop>);
+}
+/** The same place in a competition (0.47.0): another competition, and with it perhaps another market. may: its market can be opened; else the window to join it comes up. */
+export function CupMenu({ cups, now, name, may, onPick }: { cups: Hello[]; now: string; name: string; may: (h: Hello) => boolean; onPick: (h: Hello) => void }) {
+  const at = cups.find(h => h.id === now);
+  return (<Drop label={`Competition: ${at?.name ?? ''}, ${name}`} name={name} title={`${at?.name ?? 'This competition'} on ${name}. Click to open another competition.`} menu="Competitions">{close => <>
+    {cups.map(h => <button key={h.id} type="button" role="menuitemradio" aria-checked={h.id === now} className={'mk-item cup' + (h.id === now ? ' on' : '')} onClick={() => { close(); if (h.id !== now) onPick(h); }}>
+      <b>{h.name}</b><small className={stateWord(h) === 'LIVE' ? 'live' : ''}>{stateWord(h)}</small><span>{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'} · {h.me ? ROLES[h.me.role].name : may(h) ? (h.out ? 'you left it' : 'you manage it') : h.asked ? 'you asked to join' : 'not joined yet'}</span></button>)}
+    <p>Each competition has its own account, drawings, alerts and journal. In the one you leave, your orders, targets and stops keep working. Alerts ring only for the one on your screen.</p></>}</Drop>);
 }

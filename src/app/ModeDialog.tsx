@@ -2,16 +2,16 @@
 // to do. Before, the MULTI switch was hidden until a competition ran, so nobody could tell that the mode exists.
 import { useEffect, useState } from 'react';
 import { gatewayLink } from '../core/storage/Gateway';
-import { resting, type Hello } from '../core/arena/ArenaFeed';
+import type { Hello } from '../core/arena/ArenaFeed';
 import { useDialog } from './inputs';
-import { MarketList } from './MarketMenu';
+import { MarketList, stateWord } from './MarketMenu';
 import { MARKETS, type MarketId } from '../core/markets';
 
 export type MultiStatus =
   | { k: 'site' }                                            // not the website version (no gatekeeper here)
   | { k: 'gate'; organizer: boolean; version: number;
-      /** A competition with a live market (gatekeeper 4), and whether this person can open it. */
-      hello: Hello | null; mayOpen: boolean;
+      /** The competitions with a live market that run (gatekeeper 4; several since 0.47.0), whether this person can open one, and the one on this screen. */
+      cups: Hello[]; mayOpen: (h: Hello) => boolean; at: string | null;
       /** The name of a running competition of the older kind (real clock, prices made in advance). */
       older: string | null; here: 'arena' | 'older' | null };
 
@@ -20,6 +20,8 @@ interface Props {
   onMode: (m: 'sim' | 'multi', older?: boolean) => void;
   /** The market SIM shows, its moment now, and opening another one (0.43.0). */
   market?: { now: MarketId; at: number; pick: (m: MarketId) => void };
+  /** Opens the market of a competition, or the window to join it. */
+  onCup: (h: Hello) => void;
   /** Opens the competition's window (join, role, past ones). */
   onComp: () => void;
   /** Opens Master Control on its Competition tab (the organizer only). */
@@ -31,11 +33,11 @@ interface Props {
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, market, onComp, onMaster, onClose }: Props) {
+export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose }: Props) {
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
-  const g = multi.k === 'gate' ? multi : null, h = g?.hello && g.hello.st !== 'ended' ? g.hello : null, old = !!g && g.version < 4 && g.organizer;      // the gatekeeper needs its new file
+  const g = multi.k === 'gate' ? multi : null, first = g?.cups.find(x => stateWord(x) === 'LIVE') ?? g?.cups[0] ?? null, h = first, old = !!g && g.version < 4 && g.organizer;      // the gatekeeper needs its new file
   useEffect(() => {
     if (!old) return;
     let live = true;
@@ -60,10 +62,10 @@ export function ModeDialog({ mode, multi, onMode, market, onComp, onMaster, onCl
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
-              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: resting(h) ? 'Market closed' : 'Live now', paused: 'Market closed', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
+              <span className={'pill ' + (first && stateWord(first) === 'LIVE' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : first ? (g!.cups.length > 1 ? `${g!.cups.length} competitions` : stateWord(first) === 'LIVE' ? 'Live now' : stateWord(first)) : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
             <p>One simulated market for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
             {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
-            {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}{h.hours === 'real' ? ' · real market hours' : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}
+            {g?.cups.map(h => <div key={h.id} className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}{h.hours === 'real' ? ' · real market hours' : ''}{g.cups.length > 1 ? ' · ' + stateWord(h) : ''}</small></span>{h.id === g.at ? g.cups.length > 1 && <span className="pill open">You are here</span> : <button className={'btn' + (h.id === (g.at ? null : first?.id) ? ' primary' : '')} onClick={() => onCup(h)}>{g.mayOpen(h) ? 'Open' : 'Join'}</button>}</div>)}
             {g?.older && <div className="mode-comp"><span><b>{g.older}</b><br /><small className="muted">older kind: real clock, Mon–Fri 09:15–15:30</small></span>{g.here !== 'older' && <button className={'btn' + (h || g.organizer && g.version >= 4 ? '' : ' primary')} onClick={() => { onClose(); onMode('multi', true); }}>Open</button>}</div>}
             {g?.older && !h && !old && g.organizer && <div className="mode-comp"><span><b>New kind of competition</b><br /><small className="muted">starts and ends whenever you like, roles with capital, one live market for all</small></span><button className="btn primary" onClick={onMaster}>Create</button></div>}
             {g && !h && !g.older && !old && (g.organizer

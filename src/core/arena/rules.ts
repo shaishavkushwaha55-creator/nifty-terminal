@@ -97,6 +97,8 @@ export const VOL_EVERY_MIN = 15, EVENTS_A_DAY = 3, EVENT_GAP_MIN = 10;
 export const VOL_LEVELS = { calm: 0.6, normal: 1, active: 1.6 } as const;
 export type VolLevel = keyof typeof VOL_LEVELS;
 export const SPEEDS = [1, 2, 5, 10] as const;
+/** Most competitions at the same time (0.47.0). Each of them costs the server a turn every few seconds, and Google gives one turn at a time. */
+export const MOST_CUPS = 3;
 /** Nobody connected for this long: the market waits until somebody is back. */
 export const IDLE_MS = 15 * 60_000;
 export const EVENT_NAMES = { news: 'Minor news', bigNews: 'Big news', flash: 'Sudden move' } as const;

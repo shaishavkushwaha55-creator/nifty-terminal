@@ -35,3 +35,15 @@ it('a running competition goes on after the update', async () => {
     expect(ar(admin, { a: 'end' }).r.ok).toBe(true); const rec = ar(admin, null, { open: null }), past = g.post({ op: 'ar', token: admin, past: true }).past; expect(past[0].name).toBe('December Cup'); const R = g.post({ op: 'ar', token: admin, open: past[0].id }).record; expect(R.accounts.length).toBeGreaterThanOrEqual(5); expect(Math.abs(R.flows.reduce((a: number, x: any) => a + x.v, 0))).toBeLessThan(1); void rec;
   }
 }, 900_000);
+/** The way back: something is wrong with the new server and the old one is put back in the middle of everything (0.47.0). The first competition goes on as if nothing had
+ *  happened; one that was started beside it waits, unseen, until the new server is there again. */
+it('the old server comes back: the first competition goes on, the second one waits', async () => {
+  for (let seed = 1; seed <= 2; seed++) {
+    const g = loadGatekeeper([], OLD, seed + 40), NEW = new URL('../server/Code.gs', import.meta.url).pathname, admin = g.post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string; g.post({ op: 'adminReg', token: admin, open: true });
+    const ar = (token: string, m?: any, more = {}) => g.post({ op: 'ar', token, ...(m ? { m } : {}), ...more }), buy = (side = 1) => ({ a: 'order', o: { inst: { type: 'FUT' }, side, lots: 1, type: 'MKT' } }), cur = LOOK, state = () => { const s = ar(admin, null, { cur }).view.acct.state; return [s.pos.FUT?.q ?? 0, r0(s.real), s.closed.length]; };
+    expect(ar(admin, { a: 'create', name: 'December Cup', go: true, myRole: 'retail' }).r.ok).toBe(true); const play = (n: number) => { for (let i = 0; i < n; i++) { g.clock.t += 2500; const r = ar(admin, i % 11 === 5 ? buy(i % 22 === 5 ? 1 : -1) : null, { cur }); expect(r.ok, r.message).toBe(true); expect(r.view.name).toBe('December Cup'); } };
+    play(60); g.update(NEW); play(60); const b = ar(admin, { a: 'create', name: 'Nasdaq Cup', market: 'nas100', go: true, myRole: 'retail' }); expect(b.r.ok, b.r.msg).toBe(true); g.clock.t += 6000; const o = ar(admin, buy(), { c: b.hello.id }).r; expect(o.ok, o.msg).toBe(true); const other = () => ar(admin, null, { c: b.hello.id, cur }).view.acct.state.pos.FUT.q; g.clock.t += 3000; const q = other(), was = state();
+    g.update(OLD); expect(state()).toEqual(was); if (seed === 2) { for (const k of [...g.cache.keys()]) if (k.startsWith('ar')) g.cache.delete(k); expect(state()).toEqual(was); } play(80); expect(ar(admin, { a: 'create', name: 'X' }).r.ok).toBe(false);
+    const mid = state(); g.update(NEW); expect(ar(admin, null, { c: ar(admin).cups[0].id, cur }).view.acct.state.closed).toHaveLength(mid[2]); expect(ar(admin).cups.map((h: any) => [h.name, h.st])).toEqual([['December Cup', 'live'], ['Nasdaq Cup', 'live']]); expect(other()).toBe(q); log(`back and forth, seed ${seed}: December Cup ${JSON.stringify(was)} -> ${JSON.stringify(mid)}, Nasdaq Cup holds ${q}`);
+  }
+}, 300_000);

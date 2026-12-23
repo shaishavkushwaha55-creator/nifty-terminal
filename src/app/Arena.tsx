@@ -1,7 +1,8 @@
 // Competitions (0.30.0), what a player sees: the small sign in the top bar, the window to join one, the line under the top bar, and
 // the two side-panel tabs Ranking (with news, where the money went) and Desk (the tools of institutional and control roles).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { askArena, resting, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
+import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
+import { isNews } from '../core/arena/cups';
 import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row, Tools } from '../core/arena/host';
 import { BOT_NAMES, EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, rolesOf, scaled, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
@@ -10,6 +11,7 @@ import type { SimSource } from '../core/data/SimSource';
 import { shownStamp } from '../core/time';
 import { MARKETS, type MarketId } from '../core/markets';
 import { realNow } from './ArenaControl';
+import { stateWord } from './MarketMenu';
 import { dayYear, f2, inr, inrWords, lots1, opensWords, sgn } from './format';
 import { useDialog } from './inputs';
 
@@ -20,16 +22,21 @@ export const stepDay = (src: SimSource, step: number) => Math.floor(Math.max(0, 
 export const stepTime = (src: SimSource, step: number, today?: number) => { const k = stepDay(src, step), D = src.mk.DAY * SPC, s = Math.min(Math.max(0, step - 1), k * D + src.mk.lenOf(src.mk.LIVE0 + k) * SPC - 1), t = src.stepClock(s); return today != null && k !== today ? `Day ${k + 1} ${t}` : t; };
 const ret = (v: number) => sgn(v) + '%', cls = (v: number) => (v > 0 ? 'up' : v < 0 ? 'dn' : 'muted');
 const day = dayYear, span = (a: number, b: number) => (day(a) === day(b) ? day(a) : `${day(a)} to ${day(b)}`);
-const stateWord = (h: Hello) => (resting(h) ? 'Market closed' : ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Market closed', ended: 'Over' })[h.st]);
 
-/** The sign in the top bar: there is a competition. A click opens the window to join it (or its results). */
-export function ArenaPill({ hello, inside, onClick }: { hello: Hello | null; /** its market is on this screen: the line under the top bar says it all */ inside: boolean; onClick: () => void }) {
-  if (!hello || (inside && !(hello.asks ?? 0)) || (hello.st === 'ended' && Date.now() - (hello.ended ?? 0) > 86_400_000)) return null;
-  const n = hello.asks ?? 0, act = hello.st === 'ended' ? 'Results' : hello.me || hello.asks != null ? '' : hello.asked ? 'Asked' : 'Join';
+/** The sign in the top bar: there is a competition. A click opens the window to join it (or its results). With several of them (0.47.0) it is about the one that needs
+ *  something first: a request that waits for the Master, one to join, else the chosen one; "+1" stands for the others. */
+export function ArenaPill({ cups, first, inside, onClick }: { cups: Hello[]; first?: string; /** the one whose market is on this screen: the line under the top bar says all about it */ inside: string | null; onClick: (h: Hello | null) => void }) {
+  const all = cups.filter(h => isNews(h) && (h.id !== inside || (h.asks ?? 0) > 0)), rest = all.length - 1; if (!all.length) return null;
+  const hello = all.find(h => (h.asks ?? 0) > 0) ?? (inside ? all.find(h => h.st !== 'ended' && !h.me && h.asks == null) : null) ?? all.find(h => h.id === first) ?? all[0], n = all.reduce((a, h) => a + (h.asks ?? 0), 0), act = hello.st === 'ended' ? 'Results' : hello.me || hello.asks != null ? '' : hello.asked ? 'Asked' : 'Join';
   return (
-    <button type="button" className={'comp-pill ' + (hello.st === 'live' && stateWord(hello) !== 'LIVE' ? 'paused' : hello.st)} onClick={onClick} title={`${hello.name}: ${stateWord(hello).toLowerCase()}. Click for details.`}>
-      <i aria-hidden="true" /><span className="cp-name">{hello.name}</span><b>{stateWord(hello)}</b>{act && <span className="cp-act">{act}</span>}{n > 0 && <span className="cp-n" aria-label={`${n} request${n === 1 ? '' : 's'} waiting`}>{n}</span>}
+    <button type="button" className={'comp-pill ' + (hello.st === 'live' && stateWord(hello) !== 'LIVE' ? 'paused' : hello.st)} onClick={() => onClick(hello)} title={`${all.map(h => `${h.name}: ${stateWord(h).toLowerCase()}`).join('. ')}. Click for details.`}>
+      <i aria-hidden="true" /><span className="cp-name">{hello.name}</span><b>{stateWord(hello)}</b>{act && <span className="cp-act">{act}</span>}{rest > 0 && <span className="cp-act" aria-label={`and ${rest} more`}>+{rest}</span>}{n > 0 && <span className="cp-n" aria-label={`${n} request${n === 1 ? '' : 's'} waiting`}>{n}</span>}
     </button>);
+}
+/** One button for each competition: which of them the window below is about. */
+export function CupTabs({ cups, now, onPick, more }: { cups: Hello[]; now: string | null; onPick: (id: string) => void; /** one more button behind them */ more?: ReactNode }) {
+  return (<div className="cup-tabs" role="tablist" aria-label="Competitions">{cups.map(h => <button key={h.id} type="button" role="tab" aria-selected={h.id === now} className={h.id === now ? 'on' : ''} onClick={() => onPick(h.id)}>
+    <b>{h.name}</b><small>{MARKETS[h.market ?? 'nifty'].name} · {stateWord(h)}</small>{(h.asks ?? 0) > 0 && <span className="cp-n" aria-label={`${h.asks} request${h.asks === 1 ? '' : 's'} waiting`}>{h.asks}</span>}</button>)}{more}</div>);
 }
 
 /** The line under the top bar while a competition is open. */
@@ -64,30 +71,32 @@ export function ArenaStrip({ feed, master, onOpen, onResults }: { feed: ArenaFee
 }
 
 // ================================================================ the window: join, my place, past competitions
-interface DlgProps { gate: Gateway; hello: Hello | null; inMarket: boolean; master: boolean; onHello: (h: Hello | null) => void; onOpen: () => void; onMaster: () => void; onClose: () => void; code?: string; /** open the results of this competition at once */ record?: string; /** 0.45.0: who is looking, and the way to his trades of a finished competition in the journal */ me?: string; onReview?: (id: string) => void }
-export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onMaster, onClose, code: given = '', record, me, onReview }: DlgProps) {
+interface DlgProps { gate: Gateway; cups: Hello[]; /** the one it shows first */ first: string | null; /** the one whose market is on the screen */ here: string | null; master: boolean; onCups: (l: Hello[]) => void; onOpen: (id: string) => void; onMaster: (id?: string) => void; onClose: () => void; code?: string; /** open the results of this competition at once */ record?: string; /** 0.45.0: who is looking, and the way to his trades of a finished competition in the journal */ me?: string; onReview?: (id: string) => void }
+export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, onMaster, onClose, code: given = '', record, me, onReview }: DlgProps) {
+  const run = cups.filter(h => h.st !== 'ended'), [sel, setSel] = useState(first), h = run.find(x => x.id === sel) ?? run[0] ?? null, inIt = !!h?.me, inMarket = !!h && h.id === here;
   const dlg = useDialog(onClose), [code, setCode] = useState(given), [role, setRole] = useState<Role>('retail'), [busy, setBusy] = useState(false), [msg, setMsg] = useState<Reply | null>(null), [past, setPast] = useState<PastItem[] | null>(null), [rec, setRec] = useState<Rec | null>(null);
   const openRec = (id: string) => askArena(gate, { open: id }).then(r => { const x = (r as unknown as { record: Rec | null }).record; if (x) setRec(x); else setMsg({ ok: false, msg: 'This record could not be opened.' }); }).catch(e => setMsg({ ok: false, msg: (e as Error).message }));
   useEffect(() => { if (record) void openRec(record); }, [record]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { askArena(gate).then(r => onHello(r.hello)).catch(e => setMsg({ ok: false, msg: (e as Error).message })); askArena(gate, { past: true }).then(r => setPast((r as unknown as { past: PastItem[] }).past)).catch(() => setPast([])); }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
-  const act = async (m: Record<string, unknown>) => { if (busy) return; setBusy(true); setMsg(null); try { const r = await sendArena(gate, m); onHello(r.hello); setMsg(r.r ?? null); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); } finally { setBusy(false); } };
-  const h = hello && hello.st !== 'ended' ? hello : null, inIt = !!h?.me;
-  useEffect(() => { if (hello?.me) setMsg(m => (m && /request/i.test(m.msg ?? '') ? null : m)); }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { askArena(gate).then(r => onCups(r.cups)).catch(e => setMsg({ ok: false, msg: (e as Error).message })); askArena(gate, { past: true }).then(r => setPast((r as unknown as { past: PastItem[] }).past)).catch(() => setPast([])); }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a code opens its own competition, whichever one is shown (0.47.0)
+  const act = async (m: Record<string, unknown>) => { if (busy) return; setBusy(true); setMsg(null); try { const r = await sendArena(gate, m, m.code || !h ? {} : { c: h.id }); onCups(r.cups); if (r.r?.ok && r.hello) setSel(r.hello.id); setMsg(r.r ?? null); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); } finally { setBusy(false); } };
+  useEffect(() => { if (h?.me) setMsg(m => (m && /request/i.test(m.msg ?? '') ? null : m)); }, [h?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
   if (rec) return <Record rec={rec} onBack={() => setRec(null)} onClose={onClose} onReview={onReview && rec.accounts.some(a => a.uid === me && a.closed.length > 0) ? () => onReview(rec.id) : undefined} />;
   if (record && !msg) return <div className="overlay"><div className="dialog comp" role="dialog" aria-modal="true" aria-label="Results" tabIndex={-1} ref={dlg}><div className="dialog-head"><h2>Results</h2><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div><div className="comp-body"><p className="note">Loading the results…</p></div></div></div>;
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dialog comp" role="dialog" aria-modal="true" aria-label="Competitions" tabIndex={-1} ref={dlg}>
-        <div className="dialog-head"><h2>{h ? h.name : 'Competitions'}</h2>{h && <span className={'pill ' + (stateWord(h) === 'LIVE' ? 'open' : 'closed')}>{stateWord(h)}</span>}<button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
+        <div className="dialog-head"><h2>{h && run.length < 2 ? h.name : 'Competitions'}</h2>{h && run.length < 2 && <span className={'pill ' + (stateWord(h) === 'LIVE' ? 'open' : 'closed')}>{stateWord(h)}</span>}<button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
         <div className="comp-body">
+          {run.length > 1 && <CupTabs cups={run} now={h?.id ?? null} onPick={id => { setSel(id); setMsg(null); }} />}
           {h ? (<>
             <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'])}</p>}
             {inIt ? (
               <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market, undefined, h.gen)[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}
-                {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={onOpen}>Go to the market</button>}</section>
+                {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={() => onOpen(h.id)}>Go to the market</button>}{here && !inMarket && <p className="note tight">The competition on your screen goes on without you: your orders, targets and stops there keep working.</p>}</section>
             ) : (<>
-              {master && <section className="comp-box"><h3>You are the Master</h3><p>Start, pause and end it, answer requests and give roles in Master Control.</p><div className="row-gap tight"><button className="btn primary" onClick={onMaster}>Open Master Control</button>{!inMarket && <button className="btn" onClick={onOpen}>Watch the market</button>}</div></section>}
+              {master && <section className="comp-box"><h3>You are the Master</h3><p>Start, pause and end it, answer requests and give roles in Master Control.</p><div className="row-gap tight"><button className="btn primary" onClick={() => onMaster(h.id)}>Open Master Control</button>{!inMarket && <button className="btn" onClick={() => onOpen(h.id)}>Watch the market</button>}</div></section>}
               {h.codeOn && <form className="comp-box" onSubmit={e => { e.preventDefault(); if (code.trim()) void act({ a: 'join', code: code.trim() }); }}>
                 <h3>{h.out ? 'Come back with the code' : 'I have a code'}</h3><p>You are in at once{h.out ? ', with the account you left' : ` as a Retail trader with ${inrWords(ROLES.retail.capital)}`}.</p>
                 <div className="row-gap tight"><label className="field"><span className="sr">Invitation code</span><input value={code} maxLength={20} placeholder="Code from the Master" className="up-case" autoComplete="off" spellCheck={false} onChange={e => setCode(e.target.value)} /></label><button className="btn primary" type="submit" disabled={busy || !code.trim()}>{busy ? 'Joining…' : 'Join'}</button></div></form>}
@@ -96,7 +105,7 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
                 : <form className="comp-box" onSubmit={e => { e.preventDefault(); void act({ a: 'join', role }); }}><h3>Ask to join</h3><p>The Master approves or turns it down. Large roles need the Master's yes.</p><RolePick value={role} onChange={setRole} market={h.market} gen={h.gen} /><button className="btn primary" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Send the request'}</button></form>)}
               {!h.ask && !h.codeOn && !master && <p className="note">This competition takes no new players at the moment.</p>}
             </>)}
-          </>) : (<section className="comp-box"><h3>No competition is running now</h3>{master ? <><p>You can start one at any time, day or night. Everybody trades in the same simulated market.</p><button className="btn primary" onClick={onMaster}>Create a competition</button></> : <p>When the Master starts one, a small sign appears in the top bar.</p>}</section>)}
+          </>) : (<section className="comp-box"><h3>No competition is running now</h3>{master ? <><p>You can start one at any time, day or night. Everybody trades in the same simulated market.</p><button className="btn primary" onClick={() => onMaster()}>Create a competition</button></> : <p>When the Master starts one, a small sign appears in the top bar.</p>}</section>)}
           {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
           <h3>Past competitions</h3>
           {!past ? <p className="note">Loading…</p> : !past.length ? <p className="note">None yet. Finished competitions stay here with their ranking and your trades.</p> : (

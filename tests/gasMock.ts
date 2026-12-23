@@ -10,7 +10,7 @@ export const SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';
 type Cell = string | number;
 /** A spreadsheet tab. Like Google Sheets: a range outside the tab's size is an error; appendRow keeps a leading ' as
  *  "this is text" (and drops it); a string starting with = that is not marked as text becomes a formula (flagged here). */
-export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26) {
+export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26, onWrite?: (name: string) => void) {
   const dims = { rows: Math.max(rows, grid.length), cols };
   const cell = (v: unknown, textFormat: boolean): Cell => {
     if (typeof v === 'number') return textFormat ? String(v) : v;
@@ -39,7 +39,7 @@ export function makeSheet(name: string, grid: Cell[][], rows = 1000, cols = 26) 
       let text = false;
       return {
         getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (grid[r - 1 + i] || [])[c - 1 + j] ?? '')),
-        setValues: (v: unknown[][]) => v.forEach((row, i) => { const g = (grid[r - 1 + i] ||= []); row.forEach((x, j) => { g[c - 1 + j] = cell(x, text); }); }),
+        setValues: (v: unknown[][]) => (onWrite?.(name), v).forEach((row, i) => { const g = (grid[r - 1 + i] ||= []); row.forEach((x, j) => { g[c - 1 + j] = cell(x, text); }); }),
         setNumberFormat: (f: string) => { if (f !== '@') throw new Error('expected plain text format'); text = true; }
       };
     }
@@ -53,10 +53,12 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
   const props = new Map<string, string>();
   const cache = new Map<string, string>();
   const grid: Cell[][] = startRows.map(r => [...r]);
-  const sheets: FakeSheet[] = [makeSheet('Sheet1', grid)];
+  const sheets: FakeSheet[] = [];
   const clock = { t: Date.UTC(2026, 11, 20, 13, 0, 0) };
   const log: string[] = [];
-  const stats = { propReads: 0, propWrites: 0, /** questions to the time zone database */ zones: 0 };
+  const stats = { propReads: 0, propWrites: 0, /** questions to the time zone database */ zones: 0, /** requests that opened the spreadsheet */ opens: 0 };
+  /** What other requests do while a row is on its way to the sheet (once). */
+  const hooks = { write: null as ((tab: string) => void) | null }, onWrite = (tab: string) => { const f = hooks.write; hooks.write = null; f?.(tab); };
 
   const ss = {
     getName: () => 'NIFTY_Terminal_Data',
@@ -65,15 +67,19 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
     getSheetByName: (n: string) => sheets.find(s => s.getName() === n) ?? null,
     insertSheet: (n: string, i?: number) => {
       if (sheets.some(s => s.getName() === n)) throw new Error(`A sheet with the name "${n}" already exists.`);
-      const sh = makeSheet(n, []);
+      const sh = makeSheet(n, [], 1000, 26, onWrite);
       sheets.splice(i ?? sheets.length, 0, sh);
       return sh;
     },
     deleteSheet: (sh: FakeSheet) => { const i = sheets.indexOf(sh); if (i < 0) throw new Error('no such sheet'); if (sheets.length === 1) throw new Error("You can't remove all the sheets in a document."); sheets.splice(i, 1); }
   };
-  const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); return ss; } };
+  const SpreadsheetApp = { openById: (id: string) => { if (id !== SHEET_ID) throw new Error('No access to ' + id); stats.opens++; return ss; } };
+  sheets.push(makeSheet('Sheet1', grid, 1000, 26, onWrite));
   const toSigned = (b: number) => (b > 127 ? b - 256 : b);
+  /** Who has the script's lock now: a second taker in the same moment is an error in the code (one request runs at a time here). */
+  const lock = { held: false, /** what another request does while this one waits */ meanwhile: null as (() => void) | null };
   const Utilities = {
+    sleep: (ms: number) => { clock.t += ms; const f = lock.meanwhile; lock.meanwhile = null; f?.(); },
     getUuid: () => { if (seed == null) return randomUUID(); const h = next() + next() + next() + next(); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20)}`; },
     computeDigest: (_alg: string, s: string) => Array.from(createHash('sha256').update(s, 'utf8').digest()).map(toSigned),
     /** as Java's SimpleDateFormat writes it; the server only asks for "Z": "-0500" */
@@ -85,7 +91,7 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
     createTextOutput: (s: string) => ({ s, setMimeType() { return this; }, getContent() { return this.s; } }),
     MimeType: { JSON: 'JSON' }
   };
-  const LockService = { getScriptLock: () => ({ waitLock() { /* one caller at a time in tests */ }, tryLock() { return true; }, releaseLock() { /* */ } }) };
+  const LockService = { getScriptLock: () => { let mine = false; const take = () => { if (lock.held) return false; lock.held = mine = true; return true; }; return { waitLock() { if (!take()) throw new Error('Lock timeout: another process was holding the lock for too long.'); }, tryLock: take, releaseLock() { if (mine) lock.held = mine = false; } }; } };
   const CacheService = { getScriptCache: () => ({
     get: (k: string) => cache.get(k) ?? null,
     put: (k: string, v: string, ttl?: number) => { if (ttl != null && ttl > 21600) throw new Error('cache time too long'); if (Buffer.byteLength(v) > 100_000) throw new Error('cache value too large'); cache.set(k, v); },
@@ -117,5 +123,5 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
     return { ok: true, status: 200, text: async () => gs.doPost({ postData: { contents: body } }).getContent() };
   };
   const sheet = (n: string) => ss.getSheetByName(n);
-  return { gs, post, fetchLike, update, props, cache, grid, sheets, sheet, clock, log, stats };
+  return { gs, post, fetchLike, update, props, cache, grid, sheets, sheet, clock, log, stats, lock, hooks };
 }

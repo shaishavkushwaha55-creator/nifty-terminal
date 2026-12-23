@@ -28,7 +28,7 @@ export interface MasterView { code: string; codeOn: boolean; ask: boolean; days:
 interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; /** advanced orders of a player with a role (0.37.0) */ adv?: Adv[]; /** the role was taken back: the Retail capital that starts when the open positions are closed */ wind?: number; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
 interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
 export interface View { id: string; name: string; /** the money, commission and size of another market than NIFTY as they are now (0.44.0) */ fx?: FxPrefs; st: Status; now: number; G: number; speed: number; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; /** points around the price within which a market order takes lots (0.36.0) */ range?: number; /** charges of this competition; null: Zerodha's (0.41.0) */ rates?: ChargeRates | null; /** 0.42.0: the money in the market, ₹: the bots' and the players' (null while roles are hidden) */ pot?: [number, number | null]; /** 0.42.0: traded today (host.ts: turnover), the option book that was asked for, and lots by contract of an expiry */ tv?: number[]; book?: { k: string; b: number[][]; a: number[][] }; chain?: { exp: number; v: Record<string, number> }; /** the step in progress: last price, high, low, lots */ part?: number[]; /** order flow and the book of the minutes from `from` on, of the one in progress, and the book now (0.36.0) */ flow?: { k: number; from: number; f: string[]; h: string[]; now: string; book: string }; until: number | null; ivx: number; /** 0.46.0: what the server knows of the volatility (prices.ts) */ iv?: VolNews | null; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView }
-export interface Answer { r?: Reply; hello: Hello | null; view?: View | null }
+export interface Answer { r?: Reply; hello: Hello | null; view?: View | null; /** every competition that this person can see (0.47.0); an older server knows one */ cups: Hello[] }
 
 /** A competition that follows the real market, while that is closed. The calendar says it, not the last answer: a page that only shows the sign asks rarely. */
 export const resting = (h: Hello, now = Date.now()) => h.st === 'live' && h.hours === 'real' && !openNow(MARKETS[h.market ?? 'nifty'], now);
@@ -43,7 +43,7 @@ export const WORDS: Record<string, string> = {
 const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
 /** Answers name times in the market's own zone; here they become this player's (0.45.0). The news keeps the market's times until it is shown (newsText): he may change his zone. */
 export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q).then(r => {
-  const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
+  r.cups ??= r.hello ? [r.hello] : []; const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
 });
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -60,7 +60,7 @@ const MINE = new Set(['order', 'exit', 'exitAll', 'exits', 'move', 'cancel', 'ca
 export class ArenaFeed {
   readonly kind = 'arena' as const;
   status: FeedStatus = 'loading';
-  hello: Hello | null = null; view: View; rows: Row[] = []; flows: { k: string; name: string; v: number }[] = []; feed: Feed[] = [];
+  hello: Hello | null = null; /** all of them, this one too */ cups: Hello[] = []; view: View; rows: Row[] = []; flows: { k: string; name: string; v: number }[] = []; feed: Feed[] = [];
   acct: AcctView | null = null; bal: Balance | null = null; master: MasterView | null = null;
   onUpdate: () => void = () => undefined; onSignedOut: () => void = () => undefined;
   /** The market on this screen can no longer be continued (it was away too long): load it again. */
@@ -88,8 +88,8 @@ export class ArenaFeed {
     this.take(first, true); this.latest();
   }
   /** Loads the whole market of the competition this person is in. */
-  static async open(gate: Gateway, device: string, uid: string): Promise<ArenaFeed | null> {
-    const r = await askArena(gate, { cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 } }); if (!r.view?.mp) return null; const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
+  static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string): Promise<ArenaFeed | null> {
+    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 } }); if (!r.view?.mp) return null; const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
     return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : undefined), mp, device, uid, r);
   }
   get name() { return this.view.name; }
@@ -103,7 +103,7 @@ export class ArenaFeed {
 
   // ---------------------------------------------------------------- requests
   async send(m: Record<string, unknown>): Promise<Reply> {
-    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); if (r.r && !r.r.ok && MINE.has(String(m.a))) this.src.onRefused?.(); return r.r ?? { ok: false, msg: 'No answer.' }; }
+    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur, c: this.mp.id }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); if (r.r && !r.r.ok && MINE.has(String(m.a))) this.src.onRefused?.(); return r.r ?? { ok: false, msg: 'No answer.' }; }
     catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); } return { ok: false, msg: (e as Error).message }; }
   }
   private async order(m: Record<string, unknown>): Promise<OrderResult> { const r = await this.send(m); return { ok: r.ok, message: r.msg ?? null }; }
@@ -119,7 +119,7 @@ export class ArenaFeed {
     for (const x of A.adv ?? []) for (const k of ['lots', 'done', 'val', 'show', 'now', 'base'] as const) if (x[k] != null) x[k] = u(x[k]!); const q = A.tool?.mm; if (q) { q.size = u(q.size); q.max = u(q.max); } return A;
   }
   private take(r: Answer, first = false) {
-    if (r.hello !== undefined) this.hello = r.hello; const v = r.view; if (!v) return;
+    if (r.cups) this.cups = r.cups; if (r.hello !== undefined) this.hello = r.hello ?? (this.hello && { ...this.hello, st: 'ended' }); const v = r.view; if (!v) return;      // it is over and another one has its place: what is on the screen stays
     if (v.again) { this.onRebuild(); return; }
     const { feed, board, flows, acct: acct0, bal, master, days, today, flow, ...rest } = v, pub = { ...rest, part: v.part }, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, ...pub } as View; this.skew = v.now - Date.now();
     if (days) for (const d of days) { const s = decodeSteps(d.open, d.bars); this.eng.addBars(d.k, s.last.map((c, i) => [i ? s.last[i - 1] : d.open, s.hi[i], s.lo[i], c, s.v[i]])); }
@@ -145,7 +145,7 @@ export class ArenaFeed {
   async poll() {
     if (this.busy) return; this.busy = true;
     try {
-      const r = await askArena(this.gate, { cur: this.cur }); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
+      const r = await askArena(this.gate, { cur: this.cur, c: this.mp.id }); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
       const n = this.eng.waiting; if (n <= 1 || document.visibilityState === 'hidden') this.playAll(); else { this.per = Math.min(3000 / this.view.speed, 2300 / n); this.due = performance.now(); }       // several steps came at once: they are played one after the other until the next answer
       this.onUpdate();
     } catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); return; } this.status = 'error'; this.onUpdate(); }

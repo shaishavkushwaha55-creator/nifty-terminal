@@ -1,24 +1,27 @@
 // Master Control › Competition (0.30.0): create a competition, start, pause, resume and end it, set its speed, answer requests, give
 // roles and capital, and see every player. The server checks every request again: only the owner's sign-in can use them.
 // 0.44.0: the Master picks the market (NIFTY, NAS100) and whether it runs whenever he wants or opens and closes with the real one.
+// 0.47.0: several competitions at the same time; the buttons on top say which one the rest is about.
 import { RatesEditor } from './Charges';
 import { SizeEditor } from './Market';
 import { useCallback, useEffect, useRef, useState, useId } from 'react';
-import { askArena, resting, sendArena, type Hello, type MasterView } from '../core/arena/ArenaFeed';
+import { askArena, resting, sendArena, type Answer, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
 import { daysTake } from '../core/arena/host';
-import { ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
+import { MOST_CUPS, ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
 import { MARKETS, fxLimits, fxPrefsOf, sessionAt, type FxPrefs, type MarketDef, type MarketId } from '../core/markets';
 import { WD, cityOf, clockText, dateText, shownZone, wallOf } from '../core/time';
 import type { Gateway } from '../core/storage/Gateway';
-import { Flows, Ranking } from './Arena';
+import { CupTabs, Flows, Ranking } from './Arena';
 import { inviteLink } from './Invites';
 import { inr, inrWords, sgn, usd } from './format';
 import { sessionText } from './MarketMenu';
 
 interface Person { uid: string; id: string; name: string; role: string; disabled: boolean }
-interface Props { gate: Gateway; /** of the server; 9 knows other markets than NIFTY, and real hours */ version: number; /** what a competition in a market in dollars starts with (tab Markets) */ fx: Partial<Record<MarketId, Partial<FxPrefs>>>; onMarkets: () => void; users: Person[]; me: { uid: string; name: string }; onHello: (h: Hello | null) => void; onOpen: () => void; onCopy: (text: string, done: string) => void }
+interface Props { gate: Gateway; /** of the server; 9 knows other markets than NIFTY, and real hours */ version: number; /** what a competition in a market in dollars starts with (tab Markets) */ fx: Partial<Record<MarketId, Partial<FxPrefs>>>; onMarkets: () => void; users: Person[]; me: { uid: string; name: string }; onCups: (l: Hello[]) => void; /** the competition it shows first */ cup: string | null; onOpen: (id: string) => void; onCopy: (text: string, done: string) => void }
 type Ask = { text: string; yes: string; run: () => void } | null;
+/** Not a competition: the form for a new one is open. */
+const NEW = 'new';
 const num = (s: string) => Number(s.replace(/[,\s₹]/g, '')), STATE = { lobby: 'Not open yet', live: 'Running', paused: 'Market closed', ended: 'Over' } as const;
 
 /** "Wed 23 Dec, 20:00 (Kolkata time)": a moment as this person reads it. */
@@ -27,19 +30,23 @@ const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${Stri
 /** What a competition that follows the real market does at this moment. */
 export const realNow = (d: MarketDef, now = Date.now()) => { const s = sessionAt(d, now); return s.open <= now ? `The real ${d.name} market is open now, until ${clockText(s.close)} (${cityOf(shownZone())} time).` : `The real ${d.name} market is closed now. It opens ${moment(s.open)}.`; };
 
-export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello, onOpen, onCopy }: Props) {
-  const [hello, setHello] = useState<Hello | null | undefined>(undefined), [m, setM] = useState<MasterView | null>(null), [rows, setRows] = useState<Row[]>([]), [flows, setFlows] = useState<{ k: string; name: string; v: number }[]>([]), [pot, setPot] = useState<[number, number | null]>();
-  const [msg, setMsg] = useState<Reply | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<Ask>(null), [make, setMake] = useState(false), [limit, setLimit] = useState<number | null | undefined>(undefined), alive = useRef(true);
-  const take = useCallback((r: { hello: Hello | null; view?: { master?: MasterView; board?: Row[]; flows?: { k: string; name: string; v: number }[]; pot?: [number, number | null] } | null }) => {
-    if (!alive.current) return; setHello(r.hello); onHello(r.hello); if (r.view?.master) setM(r.view.master); if (r.view?.board) setRows(r.view.board); if (r.view?.flows) { setFlows(r.view.flows); setPot(r.view.pot); } if (!r.hello) setM(null);
+export function ArenaControl({ gate, version, fx, onMarkets, users, me, onCups, cup, onOpen, onCopy }: Props) {
+  type Seen = { id: string; m?: MasterView; rows: Row[]; flows: { k: string; name: string; v: number }[]; pot?: [number, number | null]; /** the server gives this page no picture of it */ blind?: boolean };
+  const [cups, setCups] = useState<Hello[] | undefined>(undefined), [sel, setSel] = useState<string | null>(cup), [seen, setSeen] = useState<Seen | null>(null);
+  const [msg, setMsg] = useState<Reply | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<Ask>(null), [limit, setLimit] = useState<number | null | undefined>(undefined), alive = useRef(true);
+  const many = version >= 11, run = cups?.filter(x => x.st !== 'ended') ?? [], h = sel === NEW ? null : run.find(x => x.id === sel) ?? run[0] ?? null, over = !run.length ? cups?.find(x => x.st === 'ended') ?? null : null, id = (h ?? over)?.id;      // the competition this window is about; none runs: the last one, for its ranking
+  const take = useCallback((r: Answer) => {
+    if (!alive.current) return; setCups(r.cups); onCups(r.cups); const v = r.view as { id: string; master?: MasterView; board?: Row[]; flows?: Seen['flows']; pot?: Seen['pot'] } | null | undefined;
+    if (v) setSeen(s => { const o: Seen = s?.id === v.id ? s : { id: v.id, rows: [], flows: [] }; return { id: v.id, m: v.master ?? o.m, rows: v.board ?? o.rows, flows: v.flows ?? o.flows, pot: v.flows ? v.pot : o.pot }; }); else if (v === null && r.hello) setSeen({ id: r.hello.id, rows: [], flows: [], blind: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 2 };
-  useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null; const loop = async () => { try { take(await askArena(gate, { cur: CUR }) as never); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); setHello(h => h ?? null); } if (alive.current) t = setTimeout(loop, 4000); }; void loop(); return () => { alive.current = false; if (t) clearTimeout(t); }; }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
-  const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR }); take(r as never); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
+  useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null, on = true; const loop = async () => { try { const r = await askArena(gate, { cur: CUR, ...(id ? { c: id } : {}) }); if (on) take(r); } catch (e) { if (on) { setMsg({ ok: false, msg: (e as Error).message }); setCups(x => x ?? []); } } if (on) t = setTimeout(loop, 4000); }; void loop(); return () => { on = false; alive.current = false; if (t) clearTimeout(t); }; }, [gate, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR, ...(id && body.a !== 'create' ? { c: id } : {}) }); take(r); if (body.a === 'create' && r.r?.ok && r.hello) setSel(r.hello.id); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
 
   useEffect(() => { if (!msg?.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
-  if (hello === undefined) return <p className="note">Loading…</p>;
-  const h = hello, on = !!h && h.st !== 'ended', def = MARKETS[h?.market ?? 'nifty'], real = h?.hours === 'real', shut = !!h && resting(h);
+  useEffect(() => { setLimit(undefined); setAsk(null); }, [id]);
+  if (cups === undefined) return <p className="note">Loading…</p>;
+  const now = seen?.id === id ? seen : null, m = h ? now?.m : undefined, rows = now?.rows ?? [], flows = now?.flows ?? [], pot = now?.pot, def = MARKETS[h?.market ?? 'nifty'], real = h?.hours === 'real', shut = !!h && resting(h);
   const share = m && h ? `Join "${h.name}" on MAARG, a trading competition with simulated money: ${inviteLink(m.code)}\nThe link brings the code ${m.code} along. New here: create your account. Have one already: sign in, press the competition's name at the top and enter the code.` : '';
   const known = new Set(m?.players.filter(p => !p.out).map(p => p.uid) ?? []);
   return (
@@ -49,17 +56,18 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
       {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
     </div>
     <div className="ac">
-      {(!on || make) ? <Create busy={busy} version={version} fx={fx} onMarkets={onMarkets} onCreate={async b => { const ok = await act({ a: 'create', ...b }); if (ok) setMake(false); }} /> : h && !m ? <p className="note" role="status">{h.name} is running, but this page is older than the server. Refresh it (Ctrl + F5).</p> : h && m && (<>
+      {many && run.length > 0 && <CupTabs cups={run} now={h?.id ?? null} onPick={x => { setSel(x); setMsg(null); }} more={<button type="button" role="tab" aria-selected={sel === NEW} className={'new' + (sel === NEW ? ' on' : '')} disabled={run.length >= MOST_CUPS} title={run.length >= MOST_CUPS ? `${MOST_CUPS} at the same time at most. End one of them first.` : 'NIFTY or NAS100, next to the ones that run'} onClick={() => { setSel(NEW); setMsg(null); }}><b>+ New competition</b><small>{run.length >= MOST_CUPS ? `${MOST_CUPS} at most` : 'next to the others'}</small></button>} />}
+      {!h ? <Create key={sel} busy={busy} version={version} fx={fx} onMarkets={onMarkets} onCreate={async b => { await act({ a: 'create', ...b }); }} /> : !m && !now?.blind ? <p className="note">Loading…</p> : !m ? <p className="note" role="status">{h.name} is running, but this page is older than the server. Refresh it (Ctrl + F5).</p> : (<>
         <section className="ac-now">
           <div className="ac-line"><h3>{h.name}</h3><span className={'pill ' + (h.st === 'live' && !shut ? 'open' : 'closed')}>{shut ? 'Market closed' : STATE[h.st]}</span><span className="muted small"><b>{def.name}</b> · {h.players} player{h.players === 1 ? '' : 's'} · {h.st === 'lobby' ? `day 1 begins at ${hm(def.open)}${def.zone === shownZone() ? '' : ` ${cityOf(def.zone)} time`} when you open it` : `market day ${h.day || 1}${h.days ? ' of ' + h.days : ''}`}</span></div>
           <div className="row-gap tight ac-buttons">
             {h.st === 'lobby' && <button className="btn primary big" disabled={busy} onClick={() => void act({ a: 'start' })}>Open market</button>}
             {h.st === 'live' && !real && <button className="btn" disabled={busy} onClick={() => void act({ a: 'pause' })}>Close market</button>}
             {h.st === 'paused' && <button className="btn primary" disabled={busy} onClick={() => void act({ a: 'resume' })}>Open market</button>}
-            <button className="btn" onClick={onOpen}>Go to the market</button>
+            <button className="btn" onClick={() => onOpen(h.id)}>Go to the market</button>
             <button className="btn danger" disabled={busy} onClick={() => setAsk({ text: `End "${h.name}" for everybody? Open positions are closed at the last price and the ranking becomes final. This cannot be undone.`, yes: 'Yes, end it', run: () => void act({ a: 'end' }) })}>End…</button>
           </div>
-          <p className="note tight">One competition runs at a time. For a new one, on {Object.values(MARKETS).map(d => d.name).join(' or ')}, end this one first. Its ranking and all trades stay in Past competitions and in everybody's Journal.</p>
+          {!many && <p className="note tight">One competition runs at a time. For a new one, on {Object.values(MARKETS).map(d => d.name).join(' or ')}, end this one first. Its ranking and all trades stay in Past competitions and in everybody's Journal.</p>}
           {real ? <p className="note tight">It follows the real {def.name} market: it opens and closes by itself, at real speed, and does not wait when nobody is connected. {realNow(def)}</p> : <>
           <div className="ac-speed"><span>Speed</span><div className="seg" role="group" aria-label="Speed">{SPEEDS.map(x => <button key={x} className={h.speed === x ? 'on' : ''} aria-pressed={h.speed === x} disabled={busy} onClick={() => void act({ a: 'speed', x })}>{x}x</button>)}</div><small className="muted">one market day takes {daysTake(h.speed, def.minutes)}{h.speed >= 5 ? '; prices move between a click and its fill' : ''}</small></div>
           <p className="note tight">Open and Close work for all players in the same moment. While it is closed, positions, orders and the clock wait.</p></>}
@@ -81,7 +89,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
         <section><h3>Ranking</h3><Ranking rows={rows} /></section>
         <section><h3>Where the money went</h3><Flows flows={flows} pot={pot} /></section>
       </>)}
-      {!on && h && rows.length > 0 && <section><h3>Last ranking: {h.name}</h3><Ranking rows={rows} /></section>}
+      {over && rows.length > 0 && <section><h3>Last ranking: {over.name}</h3><Ranking rows={rows} /></section>}
     </div>
     </>);
 }

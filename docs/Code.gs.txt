@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 10 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 11 (23 Dec 2026).
+ *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
+ *        documents no longer holds up the competitions, and the safe copy of a market is written while the others go on.
  *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
  *        roles. One that is running goes on exactly as it began.
  *   v5 to v9: orders that fill until they are done, exits, the advanced panel, charges once per order, the volume of the real market, NAS100
@@ -36,7 +38,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 10;
+var GATE_VERSION = 11;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -57,6 +59,7 @@ var MAX_DEVICES = 5;              // per player; the owner may have 30
 var MAX_INVITES = 50;
 var MAX_NEW_A_DAY = 30;           // registrations in 24 hours (the website is public)
 var MAX_PLAYER_ROWS = 3000;       // documents per player (drawings count one each): one player cannot fill the spreadsheet
+var TURN_MS = 390000;             // after this a turn that never came back is free again (Google stops a script after 6 minutes)
 var ACT_TAB = '_activity';
 var ACT_MAX = 5000;               // activity rows kept
 var CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -78,6 +81,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  T0_ = now_();
   var req;
   try { req = JSON.parse(e && e.postData && e.postData.contents || ''); }
   catch (x) { return out_({ ok: false, code: 'bad_request' }); }
@@ -88,7 +92,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || !!arCode_(), open: open }; }
+    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }; }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -103,8 +107,8 @@ function handle_(req) {
       return { ok: true, docs: docs };
     }
     case 'changes': return changes_(s.uid, Number(req.since), req.seen == null ? null : Number(req.seen));
-    case 'put': return withLock_(function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
-    case 'remove': return withLock_(function () { return removeDocs_(s.uid, Array.isArray(req.paths) ? req.paths : [req.path]); });      // paths: many at once (app 0.33.0)
+    case 'put': return ownTurn_('doc:' + s.uid, function () { return putDocs_(s.uid, req.docs || [], String(req.device || '')); });
+    case 'remove': return ownTurn_('doc:' + s.uid, function () { return removeDocs_(s.uid, Array.isArray(req.paths) ? req.paths : [req.path]); });      // paths: many at once (app 0.33.0)
     case 'devices': return { ok: true, devices: listSessions_(s) };
     case 'logout': return withLock_(function () { dropSessions_(function (x) { return x.key === s.key; }); activity_(s, 'Signed out', s.label); return { ok: true }; });
     case 'logoutAll': return withLock_(function () { dropSessions_(function (x) { return x.uid === s.uid; }); activity_(s, 'Signed out all devices', ''); return { ok: true }; });
@@ -280,7 +284,7 @@ function signup_(req) {
   var until = lockedOut_('@signup');
   if (until) return { ok: false, code: 'locked', until: until };
   // with a code from the organizer (an invite code, or the code of the competition that runs now), or without one while registration is open
-  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCode_() === code;
+  var code = normCode_(req.invite), inv = invites_(), it = code && inviteLive_(inv[code]) ? inv[code] : null, cup = !!code && !it && arCodes_().indexOf(code) >= 0;
   if (code ? !(it || cup) : !regOpen_()) return code ? failed_('@signup', 'bad_invite') : { ok: false, code: 'invite_needed' };
   if (!newId_(req.id)) return { ok: false, code: 'bad_new_id' };
   var id = req.id.toUpperCase(), lid = id.toLowerCase();
@@ -787,17 +791,23 @@ function mpStop_(s) {
 // ---------------------------------------------------------------- competitions (v4)
 // The market, the accounts and the rules are in MAARG_MP.Keeper (generated from src/core/arena, at the end of this file).
 // Here are only the places where it keeps things: a quick copy in the cache, a safe copy in the tab "_arena" about once a
-// minute, and the requests since then in the Script Property "arlog". The secret seed is in the safe copy, never in an answer.
+// minute, and the requests since then in the Script Property "arlog" (of the second and third competition: "arlog2", "arlog3"). The secret seed is in the safe copy, never in an answer.
 var AR_TAB = '_arena';
 function arena_(s, req) {
   if (req.m && JSON.stringify(req.m).length > 3000) return { ok: false, code: 'bad_request' };
   var who = who_(s);
   if (!who) return { ok: false, code: 'signed_out' };
   MAARG_MP.zoneSource(zoneOffset_);
-  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined });
-  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : r.r.msg || '').slice(0, 90));      // the answer names the player, the role and the capital
+  var W = TIMES_ = { start: now_() - T0_, wait: 0, held: 0, busy: 0, read: 0, write: 0, props: 0, sheet: 0 };
+  var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
+  if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
+  W.all = now_() - T0_;
+  if (Math.random() < 0.05) console.log('ar ' + (req.m ? 'request' : req.cur === undefined ? 'list' : 'look') + ' ' + JSON.stringify(W));      // where the time goes, in ms, for about every 20th request: numbers only
   return r;
 }
+var T0_ = 0, TIMES_ = {};
+/** Runs f and adds its milliseconds to one of the numbers in the log line. */
+function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
 var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
@@ -807,8 +817,8 @@ function who_(s) {
   if (!v) { var a = accountOf_(s); if (!a) return null; v = { name: a.name || a.id, id: a.id }; c.put('who:' + s.uid, JSON.stringify(v), 21600); }
   return v;
 }
-/** The code of the competition that runs now (null: none, or its code is switched off): it also opens the registration, so a friend needs one code only. */
-function arCode_() { try { var c = new MAARG_MP.Keeper(arDisk_()).code(); return c ? normCode_(c) : null; } catch (x) { return null; } }
+/** The codes of the competitions that run now (none: no competition, or its code is switched off): each also opens the registration, so a friend needs one code only. */
+function arCodes_() { try { return new MAARG_MP.Keeper(arDisk_()).codes().map(normCode_); } catch (x) { return []; } }
 function arTab_() {
   var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
   if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
@@ -822,20 +832,24 @@ function arDisk_() {
     id: function () { return Utilities.getUuid().replace(/-/g, '').slice(0, 7); },
     cacheGet: function (k) { return c.get(k); },
     cachePut: function (k, v) { c.put(k, v, 21600); },
-    cacheAll: function (keys) { return c.getAll(keys); },
-    cachePutAll: function (o) { c.putAll(o, 21600); },
-    rowGet: function (path) {
+    cacheAll: function (keys) { return timed_('read', function () { return c.getAll(keys); }); },
+    cachePutAll: function (o) { timed_('write', function () { c.putAll(o, 21600); }); },
+    rowGet: function (path) { return timed_('sheet', function () {
       var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
       return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
-    },
-    rowPut: function (path, json) {
+    }); },
+    rowPut: function (path, json) { timed_('sheet', function () {
       var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
       var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
       writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
-    },
-    logGet: function () { return props_().getProperty('arlog'); },
-    logPut: function (v) { if (v == null) props_().deleteProperty('arlog'); else props_().setProperty('arlog', v); },
-    turn: function (wait, f) { var l = LockService.getScriptLock(); if (!l.tryLock(wait)) return null; try { return f(); } finally { l.releaseLock(); } }
+    }); },
+    logGet: function (at) { return timed_('props', function () { return props_().getProperty('arlog' + at); }); },
+    logPut: function (at, v) { timed_('props', function () { if (v == null) props_().deleteProperty('arlog' + at); else props_().setProperty('arlog' + at, v); }); },
+    turn: function (wait, f) {
+      var l = LockService.getScriptLock(), got = timed_('wait', function () { return l.tryLock(wait); });
+      if (!got) { TIMES_.busy++; return null; }
+      return timed_('held', function () { try { return f(); } finally { l.releaseLock(); } });
+    }
   };
 }
 
@@ -929,11 +943,11 @@ function pieces_(json) {
   return out;
 }
 
-/** Which device runs this user's market (the lock document), from the cache or the sheet. */
-function lockOf_(uid, sh, paths) {
+/** Which device runs this user's market (the lock document), from the cache or the sheet. open: gives the sheet and its paths. */
+function lockOf_(uid, open) {
   var c = CacheService.getScriptCache(), hit = c.get('lock:' + uid);
   if (hit) { try { return JSON.parse(hit).lock; } catch (x) { /* read it again */ } }
-  var lock = null, i = paths.indexOf(LOCK_PATH);
+  var o = open(), sh = o.sh, paths = o.paths, lock = null, i = paths.indexOf(LOCK_PATH);
   if (i > 0) { try { lock = JSON.parse(jsonOfRow_(sh.getRange(i + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0])).data; } catch (x) { lock = null; } }
   c.put('lock:' + uid, JSON.stringify({ lock: lock }), 21600);
   return lock;
@@ -944,14 +958,18 @@ function putDocs_(uid, docs, device) {
   try { return writeDocs_(uid, docs, device, noted); } finally { logChanges_(uid, noted, false); }          // also when a later document of the same request is refused
 }
 function writeDocs_(uid, docs, device, noted) {
-  var sh = tab_(uid, true), paths = pathsOf_(sh), lock = null, lockRead = false, cache = CacheService.getScriptCache();
-  if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; }
+  var sh = null, paths = null, lock = null, lockRead = false, cache = CacheService.getScriptCache();
+  /** The sheet is opened by the first document that needs it: where the market is (every 2 s while SIM plays) does not. */
+  function open() {
+    if (!sh) { sh = tab_(uid, true); paths = pathsOf_(sh); if (!paths.length) { writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); paths = ['path']; } }
+    return { sh: sh, paths: paths };
+  }
   for (var d = 0; d < docs.length; d++) {
     var doc = docs[d], path = String(doc && doc.path || '');
     if (!path || path.charAt(0) === '_' || typeof doc.json !== 'string') return { ok: false, code: 'bad_request' };
     // Only the device that runs the market may change the market.
     if (path.indexOf('sim/') === 0) {
-      if (!lockRead) { lock = lockOf_(uid, sh, paths); lockRead = true; }
+      if (!lockRead) { lock = lockOf_(uid, open); lockRead = true; }
       if (lock && lock.deviceId !== device && now_() - Date.parse(lock.at) < LOCK_STALE_MS) return { ok: false, code: 'not_holder', lock: lock };
     }
     if (path === LIVE_PATH && doc.json.length < 90000) {          // every 2 s while playing: the cache, not the sheet
@@ -961,6 +979,7 @@ function writeDocs_(uid, docs, device, noted) {
     }
     var parts = pieces_(doc.json);
     if (parts.length > MAX_COLS - 2) return { ok: false, code: 'too_large', path: path };
+    open();
     var r = paths.indexOf(path);
     if (r < 1) { r = paths.indexOf('', 1); if (r < 1) r = paths.length; }       // a free row (left by a removed document) or a new one
     if (uid !== ADMIN_UID && r >= MAX_PLAYER_ROWS) return { ok: false, code: 'too_many_docs' };
@@ -1056,10 +1075,21 @@ function withLock_(fn) {
   l.waitLock(20000);
   try { return fn(); } finally { l.releaseLock(); }
 }
+/** One after another for one thing, the documents of one person, while everybody else goes on (version 11). Google has a single lock for the whole script:
+ *  it is held only for the moment in which the turn is taken. Before, each save of a document also held up every order of a competition. */
+function ownTurn_(name, fn) {
+  var c = CacheService.getScriptCache(), l = LockService.getScriptLock(), key = 'turn:' + name, mine = Utilities.getUuid(), end = now_() + 20000, got = false;
+  while (!got) {
+    l.waitLock(Math.max(1, end - now_()));
+    try { var v = c.get(key); got = !v || now_() - Number(v.split('|')[1]) > TURN_MS; if (got) c.put(key, mine + '|' + now_(), 21600); } finally { l.releaseLock(); }
+    if (!got) { if (now_() >= end) throw new Error('Another save is still running'); Utilities.sleep(80); }
+  }
+  try { return fn(); } finally { var w = c.get(key); if (w && w.indexOf(mine) === 0) c.remove(key); }
+}
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 013666188de9a10f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 81b798e6dc7f67e6 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -11395,8 +11425,9 @@ var MAARG_MP = (function (exports) {
     const SAFE_MS = 6e4;
     const LOG_FULL = 6e3;
     const TICK_MS = 2400;
-    const STATE = "arena/state";
     const INDEX = "arena/index";
+    const DAY_MS = 864e5;
+    const PLACES = Array.from({ length: 3 }, (_, i) => i ? String(i + 1) : "");
     const readJson = (v) => {
         try {
             return v ? JSON.parse(v) : null;
@@ -11405,17 +11436,57 @@ var MAARG_MP = (function (exports) {
             return null;
         }
     };
-    var Keeper = class {
-        constructor(d) {
+    const plain = (c) => String(c !== null && c !== void 0 ? c : "").trim().toUpperCase();
+    function archive(d, h, now) {
+        var _a, _b;
+        const s = h.s, id = s.conf.id, rows = (_a = s.results) !== null && _a !== void 0 ? _a : [], win = rows.filter((r) => r.rank === 1 && r.n > 0).map((r) => ({
+            group: r.group,
+            name: r.name,
+            ret: r.ret
+        }));
+        const accounts = Object.values(s.accts).map((A) => {
+            var _a;
+            return ({
+                uid: A.uid,
+                name: A.name,
+                id: A.lid,
+                role: A.role,
+                cap: A.cap,
+                gone: A.gone,
+                base: A.base,
+                real: A.real,
+                charges: A.ch,
+                trades: A.n,
+                joined: A.joined,
+                out: (_a = A.out) !== null && _a !== void 0 ? _a : null,
+                closed: A.closed
+            });
+        });
+        d.rowPut(`arena/${id}/end`, JSON.stringify(Object.assign(Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? {
+            market: s.conf.market,
+            fx: s.conf.fx
+        } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), { hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((x) => ({
+                date: x.date,
+                open: x.open,
+                close: x.close
+            })), results: rows, flows: h.flows(), pot: h.pot(), accounts, feed: s.feed })));
+        const list = (_b = readJson(d.rowGet(INDEX))) !== null && _b !== void 0 ? _b : [];
+        d.rowPut(INDEX, JSON.stringify([Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? { market: s.conf.market } : {}), { created: s.conf.created, ended: now, days: Math.ceil(h.step / h.W.steps), players: rows.length, winners: win, uids: rows.map((r) => r.uid) }), ...list.filter((x) => x.id !== id)].slice(0, 200)));
+    }
+    var Place = class {
+        constructor(d, at) {
             this.before = 0;
             this.d = d;
+            this.at = at;
+            this.k = "ar" + at;
+            this.state = "arena/state" + (at && "/" + at);
         }
         quick() {
             for (let go = 0; go < 2; go++) {
-                const p = readJson(this.d.cacheGet("ar:p"));
+                const p = readJson(this.d.cacheGet(this.k + ":p"));
                 if (!p)
                     return null;
-                const keys = Array.from({ length: p.n }, (_, i) => `ar:${p.at}:${i}`), got = this.d.cacheAll(keys);
+                const keys = Array.from({ length: p.n }, (_, i) => `${this.k}:${p.at}:${i}`), got = this.d.cacheAll(keys);
                 let out = "", ok = true;
                 for (const k of keys) {
                     const v = got[k];
@@ -11432,11 +11503,11 @@ var MAARG_MP = (function (exports) {
         }
         quickPut(v, now) {
             var _a, _b;
-            const at = (((_b = (_a = readJson(this.d.cacheGet("ar:p"))) === null || _a === void 0 ? void 0 : _a.at) !== null && _b !== void 0 ? _b : -1) + 1) % 3, tag = now.toString(36) + "|", n = Math.ceil(v.length / PIECE), o = {};
+            const at = (((_b = (_a = readJson(this.d.cacheGet(this.k + ":p"))) === null || _a === void 0 ? void 0 : _a.at) !== null && _b !== void 0 ? _b : -1) + 1) % 3, tag = now.toString(36) + "|", n = Math.ceil(v.length / PIECE), o = {};
             for (let i = 0; i < n; i++)
-                o[`ar:${at}:${i}`] = tag + v.slice(i * PIECE, (i + 1) * PIECE);
+                o[`${this.k}:${at}:${i}`] = tag + v.slice(i * PIECE, (i + 1) * PIECE);
             this.d.cachePutAll(o);
-            this.d.cachePut("ar:p", JSON.stringify({
+            this.d.cachePut(this.k + ":p", JSON.stringify({
                 at,
                 n,
                 tag
@@ -11453,11 +11524,11 @@ var MAARG_MP = (function (exports) {
             const quick = readJson(this.quick());
             if (quick)
                 return this.host(quick);
-            const safe = readJson(this.d.rowGet(STATE));
+            const safe = readJson(this.d.rowGet(this.state));
             if (!safe)
                 return null;
             const h = this.host(safe);
-            for (const e of (_a = readJson(this.d.logGet())) !== null && _a !== void 0 ? _a : [])
+            for (const e of (_a = readJson(this.d.logGet(this.at))) !== null && _a !== void 0 ? _a : [])
                 if (e.q > h.seq) {
                     if (e.to != null)
                         h.waited(e.t, e.to);
@@ -11467,19 +11538,56 @@ var MAARG_MP = (function (exports) {
                 }
             return h;
         }
-        save(h, now, safe) {
-            const json = JSON.stringify({
-                seq: h.seq,
+        safe() {
+            const v = readJson(this.d.cacheGet(this.k + ":safe"));
+            return typeof v === "number" ? {
+                id: "",
+                t: v,
+                q: -1
+            } : v !== null && v !== void 0 ? v : {
+                id: "",
+                t: 0,
+                q: -1
+            };
+        }
+        safePut(id, t, q) {
+            this.d.cachePut(this.k + ":safe", JSON.stringify({
+                id,
+                t,
+                q
+            }));
+        }
+        save(h, now, safe, S) {
+            const id = h.s.conf.id, q = h.seq, json = JSON.stringify({
+                seq: q,
                 s: h.dump()
             });
             this.quickPut(json, now);
-            const at = Number(this.d.cacheGet("ar:safe")) || 0;
-            if (safe || now - at > SAFE_MS) {
-                this.d.rowPut(STATE, json);
-                this.d.logPut(null);
-                this.d.cachePut("ar:safe", String(now));
-            }
             this.meta(h, now);
+            if (safe) {
+                this.d.rowPut(this.state, json);
+                this.d.logPut(this.at, null);
+                this.safePut(id, now, q);
+                return null;
+            }
+            if (!S)
+                return null;
+            this.safePut(id, now, S.id === id ? S.q : -1);
+            return () => {
+                this.d.rowPut(this.state, json);
+                const n = this.safe();
+                if (n.id === id && n.q <= q) {
+                    this.safePut(id, now, q);
+                    return;
+                }
+                if (!this.d.turn(2e4, () => {
+                    const x = this.load();
+                    if (x)
+                        this.save(x, this.d.now(), true);
+                    return true;
+                }))
+                    this.safePut("", 0, -1);
+            };
         }
         meta(h, now) {
             const s = h.s, who = {};
@@ -11491,11 +11599,11 @@ var MAARG_MP = (function (exports) {
                 hours: "real",
                 until: s.clock.until
             } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
-            this.d.cachePut("ar:meta", JSON.stringify(m));
+            this.d.cachePut(this.k + ":meta", JSON.stringify(m));
             return m;
         }
-        getMeta() {
-            const c = this.d.cacheGet("ar:meta");
+        getMeta(got) {
+            const c = got === void 0 ? this.d.cacheGet(this.door) : got;
             if (c === "none")
                 return null;
             const m = readJson(c);
@@ -11504,66 +11612,41 @@ var MAARG_MP = (function (exports) {
             const h = this.load();
             if (h)
                 return this.meta(h, 0);
-            this.d.cachePut("ar:meta", "none");
+            this.d.cachePut(this.door, "none");
             return null;
         }
-        code() {
-            const m = this.getMeta();
-            return m && m.codeOn && m.st !== "ended" ? m.code || null : null;
+        get door() {
+            return this.k + ":meta";
         }
         spill(id, uid, old) {
             var _a;
             const path = `arena/${id}/trades/${uid}`, had = (_a = readJson(this.d.rowGet(path))) !== null && _a !== void 0 ? _a : [], ids = new Set(had.map((c) => c.id));
             this.d.rowPut(path, JSON.stringify([...old.filter((c) => !ids.has(c.id)), ...had]));
         }
-        serve(w, q) {
+        serve(w, q, meta, now) {
             var _a;
-            const now = this.d.now();
-            if (q.past)
-                return {
-                    ok: true,
-                    past: this.past(w)
-                };
-            if (q.open)
-                return {
-                    ok: true,
-                    record: this.record(w, q.open)
-                };
-            if (((_a = q.m) === null || _a === void 0 ? void 0 : _a.a) === "create")
-                return Object.assign({ ok: true, r: this.create(w, q.m, now) }, this.look(w, q, now, null));
-            const meta = this.getMeta();
-            if (!meta)
-                return {
-                    ok: true,
-                    r: q.m ? {
-                        ok: false,
-                        msg: "There is no competition now."
-                    } : void 0,
-                    hello: null
-                };
             let h = null, r;
             const inIt = w.admin || !!meta.who[w.uid];
             if (inIt)
                 this.present(w, now);
             if (q.m || inIt && q.cur !== void 0 && meta.st === "live" && now - meta.t >= TICK_MS) {
                 const got = this.d.turn(q.m ? 15e3 : 50, () => {
-                    var _a, _b;
                     const x = this.load();
                     if (!x)
                         return null;
-                    const log = q.m ? (_a = readJson(this.d.logGet())) !== null && _a !== void 0 ? _a : [] : [];
-                    let safe = false;
+                    const S = this.safe(), since = () => { var _a; return ((_a = readJson(this.d.logGet(this.at))) !== null && _a !== void 0 ? _a : []).filter((e) => S.id !== x.s.conf.id || e.q > S.q); }, log = q.m ? since() : [];
+                    let safe = false, full = 0;
                     const from = this.idleFrom(now);
                     if (from != null && x.s.st === "live" && !x.real) {
                         x.waited(from, now);
-                        const l2 = q.m ? log : (_b = readJson(this.d.logGet())) !== null && _b !== void 0 ? _b : [];
+                        const l2 = q.m ? log : since();
                         l2.push({
                             q: ++x.seq,
                             t: from,
                             to: now
                         });
                         if (!q.m)
-                            this.d.logPut(JSON.stringify(l2));
+                            this.d.logPut(this.at, JSON.stringify(l2));
                     }
                     let a;
                     if (q.m) {
@@ -11577,31 +11660,38 @@ var MAARG_MP = (function (exports) {
                         });
                         const t = JSON.stringify(log);
                         if (x.s.st === "ended" && was !== "ended") {
-                            this.archive(x, now);
+                            archive(this.d, x, now);
                             safe = true;
                         }
                         else if (t.length > LOG_FULL)
                             safe = true;
-                        else
-                            this.d.logPut(t);
+                        else {
+                            this.d.logPut(this.at, t);
+                            full = t.length / LOG_FULL;
+                        }
                     }
                     else {
                         const was = x.s.st;
                         x.tick(now);
                         if (x.s.st === "ended" && was !== "ended") {
-                            this.archive(x, now);
+                            archive(this.d, x, now);
                             safe = true;
                         }
                     }
-                    this.save(x, now, safe);
+                    const age = now - S.t, due = age > (q.m ? 2 : 1) * SAFE_MS || full > .5 && age > SAFE_MS / 6;
                     return {
                         x,
-                        a
+                        a,
+                        after: this.save(x, now, safe, due ? S : void 0)
                     };
                 });
                 if (got) {
                     h = got.x;
                     r = got.a;
+                    try {
+                        (_a = got.after) === null || _a === void 0 ? void 0 : _a.call(got);
+                    }
+                    catch (_b) { }
                 }
                 else if (q.m)
                     r = {
@@ -11620,7 +11710,7 @@ var MAARG_MP = (function (exports) {
             h !== null && h !== void 0 ? h : (h = this.load());
             if (!h)
                 return { hello: null };
-            h.seen = (_a = readJson(this.d.cacheGet("ar:seen"))) !== null && _a !== void 0 ? _a : {};
+            h.seen = (_a = readJson(this.d.cacheGet(this.k + ":seen"))) !== null && _a !== void 0 ? _a : {};
             const cur = (_b = q.cur) !== null && _b !== void 0 ? _b : {
                 G: -1,
                 ver: -1,
@@ -11653,137 +11743,197 @@ var MAARG_MP = (function (exports) {
         }
         present(w, now) {
             var _a, _b;
-            const s = (_a = readJson(this.d.cacheGet("ar:seen"))) !== null && _a !== void 0 ? _a : {};
+            const s = (_a = readJson(this.d.cacheGet(this.k + ":seen"))) !== null && _a !== void 0 ? _a : {};
             if (now - ((_b = s[w.uid]) !== null && _b !== void 0 ? _b : 0) > 8e3) {
                 this.before = Math.max(0, ...Object.values(s));
                 s[w.uid] = now;
-                this.d.cachePut("ar:seen", JSON.stringify(s));
+                this.d.cachePut(this.k + ":seen", JSON.stringify(s));
             }
         }
         idleFrom(now) {
             return this.before > 0 && now - this.before > 9e5 ? this.before + IDLE_MS : null;
         }
-        create(w, m, now) {
-            var _a, _b, _c, _d, _e, _f;
+        begin(w, conf, h, now) {
+            h.spill = (uid, x) => this.spill(conf.id, uid, x);
+            this.d.logPut(this.at, null);
+            this.d.cachePut(this.k + ":seen", JSON.stringify({ [w.uid]: now }));
+            this.save(h, now, true);
+        }
+    };
+    var Keeper = class {
+        constructor(d) {
+            this.d = d;
+            this.places = PLACES.map((p) => new Place(d, p));
+        }
+        doors() {
+            const got = this.d.cacheAll(this.places.map((p) => p.door));
+            return this.places.map((p) => { var _a; return p.getMeta((_a = got[p.door]) !== null && _a !== void 0 ? _a : null); });
+        }
+        codes() {
+            return this.doors().flatMap((m) => m && m.codeOn && m.st !== "ended" && m.code ? [m.code] : []);
+        }
+        pick(w, q, M) {
+            var _a;
+            if (q.c)
+                return M.findIndex((m) => (m === null || m === void 0 ? void 0 : m.id) === q.c);
+            const code = ((_a = q.m) === null || _a === void 0 ? void 0 : _a.a) === "join" ? plain(q.m.code) : "";
+            if (code) {
+                const i = M.findIndex((m) => m && m.st !== "ended" && m.codeOn && m.code === code);
+                if (i >= 0)
+                    return i;
+            }
+            const near = (m) => {
+                var _a;
+                if (!m)
+                    return 9;
+                const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", mine = x && x[0] !== "-" && x[0] !== "?";
+                return m.st === "ended" ? mine ? 4 : 5 : mine ? 0 : x[0] === "?" ? 1 : x ? 2 : 3;
+            };
+            let best = -1;
+            M.forEach((m, i) => {
+                if (m && (best < 0 || near(m) < near(M[best])))
+                    best = i;
+            });
+            return best;
+        }
+        list(w, now, M, at = -1, served) {
+            return M.flatMap((m, i) => {
+                var _a;
+                if (i === at && served)
+                    return [served];
+                const h = m && !(m.st === "ended" && now - ((_a = m.ended) !== null && _a !== void 0 ? _a : 0) > DAY_MS) ? this.places[i].hello(m, w) : null;
+                return h ? [h] : [];
+            });
+        }
+        serve(w, q) {
+            var _a;
+            const now = this.d.now();
+            if (q.past)
+                return {
+                    ok: true,
+                    past: this.past(w)
+                };
+            if (q.open)
+                return {
+                    ok: true,
+                    record: this.record(w, q.open)
+                };
+            const M = this.doors();
+            let i, made;
+            if (((_a = q.m) === null || _a === void 0 ? void 0 : _a.a) === "create") {
+                const [r, p] = this.create(w, q.m, now, M);
+                made = r;
+                i = p ? this.places.indexOf(p) : this.pick(w, q, M);
+                if (p)
+                    M[i] = p.getMeta();
+            }
+            else
+                i = this.pick(w, q, M);
+            const m = M[i];
+            if (!m)
+                return {
+                    ok: true,
+                    r: made !== null && made !== void 0 ? made : (q.m ? {
+                        ok: false,
+                        msg: q.c ? "This competition is over." : "There is no competition now."
+                    } : void 0),
+                    hello: null,
+                    cups: this.list(w, now, M)
+                };
+            const a = made ? Object.assign({ ok: true, r: made }, this.places[i].look(w, q, now, null)) : this.places[i].serve(w, q, m, now);
+            return Object.assign(Object.assign({}, a), { cups: this.list(w, now, M, i, a.hello) });
+        }
+        create(w, m, now, M) {
+            let at = null;
             const no = (msg) => ({
                 ok: false,
                 msg
             });
-            if (!w.admin)
-                return no("Only the Master can start a competition.");
-            const name = String((_a = m.name) !== null && _a !== void 0 ? _a : "").replace(/[\u0000-\u001f\u007f<>"`]/g, "").trim();
-            if (name.length < 2 || name.length > 40)
-                return no("Give the competition a name of 2 to 40 characters.");
-            const market = m.market == null ? "nifty" : String(m.market), def = Object.prototype.hasOwnProperty.call(MARKETS, market) ? MARKETS[market] : null;
-            if (!def)
-                return no("Choose a market.");
-            const inr = def.money === "₹", real = m.hours === "real";
-            const fx = inr ? void 0 : fxPrefsOf(m.fx, def), wrong = fx && FX_KEYS.find((k) => { var _a; return ((_a = m.fx) === null || _a === void 0 ? void 0 : _a[k]) != null && fx[k] !== Number(m.fx[k]); });
-            if (wrong)
-                return no(`${def.name}: the ${{
-                    rate: "exchange rate",
-                    lot: "size of a lot",
-                    margin: "margin",
-                    fee: "commission",
-                    volume: "number of contracts a day"
-                }[wrong]} is outside its limits.`);
-            const price = Math.round(Number((_b = m.price) !== null && _b !== void 0 ? _b : def.history.to));
-            if (!(price >= 1e3 && price <= 2e5))
-                return no("Choose a start price between 1,000 and 2,00,000.");
-            const speed = real ? 1 : Number((_c = m.speed) !== null && _c !== void 0 ? _c : 1);
-            if (!SPEEDS.includes(speed))
-                return no("Choose 1x, 2x, 5x or 10x.");
-            const days = Math.floor(Number((_d = m.days) !== null && _d !== void 0 ? _d : 0));
-            if (!(days >= 0 && days <= 250))
-                return no("0 to 250 market days.");
-            const R0 = rolesOf(market, fx === null || fx === void 0 ? void 0 : fx.lot, 2), caps = {}, given = (_e = m.caps) !== null && _e !== void 0 ? _e : {};
-            for (const r of ROLE_LIST) {
-                const v = given[r] == null || given[r] === "" ? R0[r].capital : Number(given[r]);
-                if (!(v >= 1e4 && v <= mostCapital(market)))
-                    return no(`${R0[r].name}: capital between ₹10,000 and ₹${(mostCapital(market) / 1e7).toLocaleString("en-IN")} crore.`);
-                caps[r] = Math.round(v);
-            }
-            return (_f = this.d.turn(2e4, () => {
-                const old = this.load();
-                if (old && old.s.st !== "ended")
-                    return no(`${old.s.conf.name} is still ${old.s.st === "lobby" ? "waiting to start" : old.s.st}. End it first.`);
-                const LET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-                let code = "";
-                for (let i = 0; i < 6; i++)
-                    code += LET[this.d.random() % 32];
-                const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));
-                const conf = Object.assign(Object.assign({ id: "a" + this.d.id(), name, seed: this.d.random() || 1, hseed,
-                    start, price0: price, lot: inr ? 65 : 1, caps,
-                    code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 2 } : {
-                    market,
-                    fx
-                }), real ? { hours: "real" } : {});
-                const h = ArenaHost.create({
-                    conf,
-                    before: arenaBefore(hseed, start, price, 130, conf),
-                    now
-                });
-                h.s.clock.speed = speed;
-                h.spill = (uid, x) => this.spill(conf.id, uid, x);
-                const role = m.myRole;
-                if (role && role !== "none") {
-                    const a = h.req(w, {
-                        a: "assign",
-                        uid: w.uid,
-                        name: w.name,
-                        lid: w.lid,
-                        role
-                    }, now);
-                    if (!a.ok)
-                        return a;
-                }
-                const go = m.go || real ? h.req(w, { a: "start" }, now) : null;
-                if (go && real)
-                    h.tick(now);
-                this.d.logPut(null);
-                this.d.cachePut("ar:seen", JSON.stringify({ [w.uid]: now }));
-                this.save(h, now, true);
-                return {
-                    ok: true,
-                    msg: real && (go === null || go === void 0 ? void 0 : go.ok) ? `${name} is ready. ${go.msg}` : m.go ? `${name} is running.` : `${name} is ready. Share the code ${code}, then press Start.`
-                };
-            })) !== null && _f !== void 0 ? _f : no("Another request is still running. Try again in a moment.");
-        }
-        archive(h, now) {
-            var _a, _b;
-            const s = h.s, id = s.conf.id, rows = (_a = s.results) !== null && _a !== void 0 ? _a : [], win = rows.filter((r) => r.rank === 1 && r.n > 0).map((r) => ({
-                group: r.group,
-                name: r.name,
-                ret: r.ret
-            }));
-            const accounts = Object.values(s.accts).map((A) => {
-                var _a;
-                return ({
-                    uid: A.uid,
-                    name: A.name,
-                    id: A.lid,
-                    role: A.role,
-                    cap: A.cap,
-                    gone: A.gone,
-                    base: A.base,
-                    real: A.real,
-                    charges: A.ch,
-                    trades: A.n,
-                    joined: A.joined,
-                    out: (_a = A.out) !== null && _a !== void 0 ? _a : null,
-                    closed: A.closed
-                });
-            });
-            this.d.rowPut(`arena/${id}/end`, JSON.stringify(Object.assign(Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? {
-                market: s.conf.market,
-                fx: s.conf.fx
-            } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), { hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((d) => ({
-                    date: d.date,
-                    open: d.open,
-                    close: d.close
-                })), results: rows, flows: h.flows(), pot: h.pot(), accounts, feed: s.feed })));
-            const list = (_b = readJson(this.d.rowGet(INDEX))) !== null && _b !== void 0 ? _b : [];
-            this.d.rowPut(INDEX, JSON.stringify([Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? { market: s.conf.market } : {}), { created: s.conf.created, ended: now, days: Math.ceil(h.step / h.W.steps), players: rows.length, winners: win, uids: rows.map((r) => r.uid) }), ...list.filter((x) => x.id !== id)].slice(0, 200)));
+            return [(() => {
+                    var _a, _b, _c, _d, _e, _f;
+                    if (!w.admin)
+                        return no("Only the Master can start a competition.");
+                    const name = String((_a = m.name) !== null && _a !== void 0 ? _a : "").replace(/[\u0000-\u001f\u007f<>"`]/g, "").trim();
+                    if (name.length < 2 || name.length > 40)
+                        return no("Give the competition a name of 2 to 40 characters.");
+                    const market = m.market == null ? "nifty" : String(m.market), def = Object.prototype.hasOwnProperty.call(MARKETS, market) ? MARKETS[market] : null;
+                    if (!def)
+                        return no("Choose a market.");
+                    const inr = def.money === "₹", real = m.hours === "real";
+                    const fx = inr ? void 0 : fxPrefsOf(m.fx, def), wrong = fx && FX_KEYS.find((k) => { var _a; return ((_a = m.fx) === null || _a === void 0 ? void 0 : _a[k]) != null && fx[k] !== Number(m.fx[k]); });
+                    if (wrong)
+                        return no(`${def.name}: the ${{
+                            rate: "exchange rate",
+                            lot: "size of a lot",
+                            margin: "margin",
+                            fee: "commission",
+                            volume: "number of contracts a day"
+                        }[wrong]} is outside its limits.`);
+                    const price = Math.round(Number((_b = m.price) !== null && _b !== void 0 ? _b : def.history.to));
+                    if (!(price >= 1e3 && price <= 2e5))
+                        return no("Choose a start price between 1,000 and 2,00,000.");
+                    const speed = real ? 1 : Number((_c = m.speed) !== null && _c !== void 0 ? _c : 1);
+                    if (!SPEEDS.includes(speed))
+                        return no("Choose 1x, 2x, 5x or 10x.");
+                    const days = Math.floor(Number((_d = m.days) !== null && _d !== void 0 ? _d : 0));
+                    if (!(days >= 0 && days <= 250))
+                        return no("0 to 250 market days.");
+                    const R0 = rolesOf(market, fx === null || fx === void 0 ? void 0 : fx.lot, 2), caps = {}, given = (_e = m.caps) !== null && _e !== void 0 ? _e : {};
+                    for (const r of ROLE_LIST) {
+                        const v = given[r] == null || given[r] === "" ? R0[r].capital : Number(given[r]);
+                        if (!(v >= 1e4 && v <= mostCapital(market)))
+                            return no(`${R0[r].name}: capital between ₹10,000 and ₹${(mostCapital(market) / 1e7).toLocaleString("en-IN")} crore.`);
+                        caps[r] = Math.round(v);
+                    }
+                    return (_f = this.d.turn(2e4, () => {
+                        const run = M.filter((x) => x && x.st !== "ended"), since = (i) => { var _a, _b; return (_b = (_a = M[i]) === null || _a === void 0 ? void 0 : _a.ended) !== null && _b !== void 0 ? _b : 0; }, free = this.places.map((_, i) => i).filter((i) => { var _a; return ((_a = M[i]) === null || _a === void 0 ? void 0 : _a.st) == null || M[i].st === "ended"; }).sort((a, b) => since(a) - since(b) || a - b).map((i) => this.places[i]).find((p) => {
+                            const h = p.load();
+                            return !h || h.s.st === "ended";
+                        });
+                        if (!free)
+                            return no(`${run.length} competitions are running, the most at the same time: ${run.map((x) => x.name).join(", ")}. End one of them first.`);
+                        if (run.some((x) => x.name.toLowerCase() === name.toLowerCase()))
+                            return no(`${name} is running already. Choose another name.`);
+                        const LET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                        let code = "";
+                        for (let i = 0; i < 6; i++)
+                            code += LET[this.d.random() % 32];
+                        const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));
+                        const conf = Object.assign(Object.assign({ id: "a" + this.d.id(), name, seed: this.d.random() || 1, hseed,
+                            start, price0: price, lot: inr ? 65 : 1, caps,
+                            code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 2 } : {
+                            market,
+                            fx
+                        }), real ? { hours: "real" } : {});
+                        const h = ArenaHost.create({
+                            conf,
+                            before: arenaBefore(hseed, start, price, 130, conf),
+                            now
+                        });
+                        h.s.clock.speed = speed;
+                        const role = m.myRole;
+                        if (role && role !== "none") {
+                            const a = h.req(w, {
+                                a: "assign",
+                                uid: w.uid,
+                                name: w.name,
+                                lid: w.lid,
+                                role
+                            }, now);
+                            if (!a.ok)
+                                return a;
+                        }
+                        const go = m.go || real ? h.req(w, { a: "start" }, now) : null;
+                        if (go && real)
+                            h.tick(now);
+                        free.begin(w, conf, h, now);
+                        at = free;
+                        return {
+                            ok: true,
+                            msg: real && (go === null || go === void 0 ? void 0 : go.ok) ? `${name} is ready. ${go.msg}` : m.go ? `${name} is running.` : `${name} is ready. Share the code ${code}, then press Start.`
+                        };
+                    })) !== null && _f !== void 0 ? _f : no("Another request is still running. Try again in a moment.");
+                })(), at];
         }
         past(w) {
             var _a;

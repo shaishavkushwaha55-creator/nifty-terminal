@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.45.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.47.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -109,6 +109,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control → Competition: Market, Hours (0.44.0) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Any time": aap kholte ho, aap band karte ho. "With the real market": asli market ke time par khud khulta aur band hota hai. Server version 9 ke baad. |
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
+| NIFTY ▾ top bar mein, MULTI (0.47.0) | Naya ✓ | Do ya zyada competition ho to unki list: naam, market, players, aapka role, LIVE ya band. Ek click se doosri khulti hai; pehli mein aapke orders, TP aur SL chalte rehte hain. Phone par price dabao. |
+| Master Control → Competition: har competition ka button (0.47.0) | Naya ✓ | Ek saath teen tak, NIFTY aur NAS100 saath mein. "+ New competition" se nayi, chalti hui ko band kiye bina. Server version 11 ke baad. |
+| Competition ka nishaan: "+1" aur request ki ginti (0.47.0) | Improve ✓ | Sabse pehle woh competition dikhti hai jisme kuch karna hai: request, ya jisme aap abhi nahi ho. |
 | Option Chain ke daam (0.46.0) | Improve ✓ | Asli NIFTY jaise. NIFTY girta hai to options mehnge hote hain. Theta subah aur close ke paas tez, dopahar mein dheema. Pehle CE + PE kharid kar rakhne se average fayda ho jaata tha; ab nahi. |
 | Master Control → Competition: chalta hua competition (0.46.0) | Improve ✓ | Ek line batati hai ki agla competition kaise banta hai. |
 | "This page is older than the server" (0.46.0) | Naya ✓ | Purana khula hua page naye competition ka galat daam nahi dikhata; Refresh karne ko kehta hai. |

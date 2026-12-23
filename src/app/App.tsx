@@ -14,6 +14,7 @@ import { ModeDialog, type MultiStatus } from './ModeDialog';
 import { TapeEngine } from '../core/mp/TapeEngine';
 import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { ArenaFeed, askArena, sendArena, type Hello } from '../core/arena/ArenaFeed';
+import { canOpen, isNews, pickCup, saveCup, savedCup } from '../core/arena/cups';
 import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
 import { cupStamp } from '../core/arena/past';
@@ -28,7 +29,7 @@ import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { REAL_PRICES, REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
-import { MarketMenu } from './MarketMenu';
+import { CupMenu, MarketMenu } from './MarketMenu';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
@@ -117,14 +118,12 @@ async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic, box:
   return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed, late };
 }
 /** A competition with a live market (0.30.0); null when this person is not in it. */
-async function bootArena(remote: GatewayStore, gate: Gateway, uid: string, box: Outbox | null): Promise<Boot | null> {
-  const feed = await ArenaFeed.open(gate, deviceId(), uid); if (!feed) return null;
+async function bootArena(remote: GatewayStore, gate: Gateway, uid: string, box: Outbox | null, id: string): Promise<Boot | null> {
+  const feed = await ArenaFeed.open(gate, deviceId(), uid, id); if (!feed) return null;
   const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store), s = await loadDoc(store, SETTINGS, PATHS.settings);
   const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: cupStamp(feed.mp.id), steps: 0, actions: [] };
   return { store, settings: s.data, world, src: feed.src, notice: null, drive: null, multi: feed, late };
 }
-/** The competition's market can be opened by this person: a player (also one who left), the Master, and a day after its end. */
-const canOpen = (h: Hello | null, admin: boolean) => !!h && (!!h.me || !!h.out || admin) && !(h.st === 'ended' && Date.now() - (h.ended ?? 0) > 86_400_000);
 /** With an older competition running next to a new one, MULTI opens the new one, unless the older one was chosen in the Markets window (0.33.0:
  *  before, a device that had once been in the older one kept opening it, and the new one was hard to find). */
 const OLD_KEY = 'maarg-older', wantsOld = () => { try { return localStorage.getItem(OLD_KEY) === '1'; } catch { return false; } }, setWantsOld = (on: boolean) => { try { if (on) localStorage.setItem(OLD_KEY, '1'); else localStorage.removeItem(OLD_KEY); } catch { /* this visit only */ } };
@@ -189,7 +188,7 @@ function SiteApp() {
   const [run, setRun] = useState(0);
   const [mode, setModeState] = useState<MarketMode>(readMode);
   const [mpInfo, setMpInfo] = useState<MpPublic | null>(null);          // a Multiplayer market is running (gatekeeper 3 with 0.21)
-  const [hello, setHello] = useState<Hello | null>(null);               // a competition with a live market (gatekeeper 4, 0.30.0)
+  const [cups, setCups] = useState<Hello[]>([]), [cup, setCup] = useState(savedCup), wanted = useRef(cup); wanted.current = cup;      // the competitions with a live market (gatekeeper 4, 0.30.0; several at a time since 0.47.0), and the chosen one
   const joinCode = useRef('');                                          // typed at the registration
   const open = useRef(b); open.current = b;
   const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } setModeState(m); };
@@ -211,13 +210,13 @@ function SiteApp() {
       const remote = new GatewayStore(gate, deviceId());
       // asked at the same time (0.30.0): Google needs one to two seconds for each answer
       const who = whoAmI(gate, login.id).catch((e): Profile => { if ((e as { code?: string }).code === 'signed_out') throw e; return { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; });
-      const older = gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), newer = (joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).catch(() => askArena(gate)) : askArena(gate)).then(r => r.hello).catch(() => null);
-      const [, prof, mp0, h, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null;
+      const older = gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), newer = (joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).then(r => { if (r.r?.ok && r.hello) { saveCup(r.hello.id); wanted.current = r.hello.id; setCup(r.hello.id); } return r; }).catch(() => askArena(gate)) : askArena(gate)).then(r => r.cups).catch(() => [] as Hello[]);
+      const [, prof, mp0, list, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null, h = pickCup(list, wanted.current);
       remote.many = prof.version >= 4;
       let res: Boot | null = null, behind = false;
-      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) { res = await bootArena(remote, gate, prof.uid, box); behind = !res; } if (!res && mp) res = await bootMulti(remote, gate, mp, box); }
+      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) { res = await bootArena(remote, gate, prof.uid, box, h!.id); behind = !res; } if (!res && mp) res = await bootMulti(remote, gate, mp, box); }
       res ??= await boot(remote, null, new MemoryStore(), box); if (behind) res.notice = `${h!.name} cannot be shown: this page is older than the server. Refresh it (Ctrl + F5). Until then this is your own SIM market.`;      // 0.46.0: the server gives no picture to a page that would show other prices
-      if (live) { setAcct({ id: login.id, gate, signOut, settle }); setProfile(prof); setMpInfo(mp); setHello(h); setB(res); } else if (res.store instanceof SyncStore) res.store.retire();       // another market was chosen meanwhile
+      if (live) { setAcct({ id: login.id, gate, signOut, settle }); setProfile(prof); setMpInfo(mp); setCups(list); setB(res); } else if (res.store instanceof SyncStore) res.store.retire();       // another market was chosen meanwhile
     })().catch(e => {
       if (!live) return;
       if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
@@ -229,7 +228,7 @@ function SiteApp() {
   const inArena = b?.multi?.kind === 'arena';
   useEffect(() => {
     if (!account || account.profile.version < 4 || inArena) return;
-    const look = () => { if (document.visibilityState === 'visible') askArena(account.gate).then(r => setHello(r.hello)).catch(() => undefined); }, t = setInterval(look, 25_000);
+    const look = () => { if (document.visibilityState === 'visible') askArena(account.gate).then(r => setCups(r.cups)).catch(() => undefined); }, t = setInterval(look, 25_000);
     document.addEventListener('visibilitychange', look); return () => { clearInterval(t); document.removeEventListener('visibilitychange', look); };
   }, [account, inArena]);
   // a Multiplayer market started (or stopped) by the organizer shows up within a minute, without reloading
@@ -244,7 +243,7 @@ function SiteApp() {
       <button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button></div>);
   if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market…'}</p></div>;
   const here = b.multi ? 'multi' : 'sim';
-  return <Terminal key={run + ':' + here} boot={b} account={account} restart={() => setRun(r => r + 1)} hello={hello} onHello={setHello} welcome={fresh}
+  return <Terminal key={run + ':' + here} boot={b} account={account} restart={() => setRun(r => r + 1)} cups={cups} cup={cup} onCups={setCups} onCup={id => { saveCup(id); setCup(id); setWantsOld(false); setB(null); if (here === 'multi') setRun(r => r + 1); else setMode('multi'); }} welcome={fresh}
     mode={here} multiInfo={mpInfo} onMode={(m, older) => { const other = older != null && older !== wantsOld(); if (older != null) setWantsOld(older); if (m !== here) { setB(null); setMode(m); } else if (other) setRun(r => r + 1); }} />;
 }
 
@@ -291,12 +290,14 @@ function deviceLabel(): string {
   return `${os} · ${br}`;
 }
 
-function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMode, hello = null, onHello, welcome }: { boot: Boot; account: Account | null; restart: () => void;
+const NONE: Hello[] = [];
+function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMode, cups = NONE, cup = null, onCups, onCup, welcome }: { boot: Boot; account: Account | null; restart: () => void;
   mode?: MarketMode; multiInfo?: MpPublic | null; /** older: open the competition of the older kind */ onMode?: (m: MarketMode, older?: boolean) => void;
-  hello?: Hello | null; onHello?: (h: Hello | null) => void; welcome?: React.RefObject<boolean> }) {
+  /** the competitions this person can see, the chosen one, and opening the market of one */ cups?: Hello[]; cup?: string | null; onCups?: (l: Hello[]) => void; onCup?: (id: string) => void; welcome?: React.RefObject<boolean> }) {
   const { store } = boot;
   const multi = boot.multi ?? null;                            // Multiplayer: the gatekeeper runs the market, never this device
   const arena = multi?.kind === 'arena' ? multi : null;        // a competition with a live market (0.30.0)
+  const hello = arena ? arena.hello : pickCup(cups, cup);      // the one this screen is about: its market is open here, or it would open with MULTI
   const sync = store instanceof SyncStore ? store : null;
   const [syncState, setSyncState] = useState<SyncState>(sync ? { kind: 'ok', at: null } : { kind: 'off' }), inDrive = useRef<Date | null>(null);      // when Google Drive last had everything
   const [holding, setHolding] = useState(!sync);              // this device runs the market (always true without Drive)
@@ -319,12 +320,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [showModes, setShowModes] = useState(false);          // the Markets window (0.26.1)
   const isOrganizer = !!account && account.profile.role === 'admin' && account.profile.version >= 3;
   const closeModes = useCallback(() => setShowModes(false), []);
-  const mayOpen = canOpen(hello, isOrganizer), [showComp, setShowComp] = useState<boolean | string>(false);     // the window about the competition; with an id: the results of that one
-  const multiStatus: MultiStatus = !account ? { k: 'site' } : { k: 'gate', organizer: account.profile.role === 'admin', version: account.profile.version, hello, mayOpen, older: multiInfo?.name ?? null, here: arena ? 'arena' : multi ? 'older' : null };
+  const mayOpen = canOpen(hello, isOrganizer), [showComp, setShowComp] = useState<boolean | string>(false), [about, setAbout] = useState<string | null>(null);     // the window about the competitions; with an id: the results of that one. about: which one it shows first
+  const openAbout = (id?: string | null) => { setAbout(id ?? null); setShowComp(true); };
+  const multiStatus: MultiStatus = !account ? { k: 'site' } : { k: 'gate', organizer: account.profile.role === 'admin', version: account.profile.version, cups: cups.filter(h => h.st !== 'ended'), mayOpen: h => canOpen(h, isOrganizer), at: arena?.mp.id ?? null, older: multiInfo?.name ?? null, here: arena ? 'arena' : multi ? 'older' : null };
   const linked = useRef(inviteFrom(location.hash)).current;      // opened with a link that has a code in it (0.33.0): the competition's window comes up with it
   useEffect(() => {
     if (linked) history.replaceState(null, '', location.pathname + location.search);
-    if (hello && hello.st !== 'ended' && (welcome?.current || (linked && !hello.me))) setShowComp(true);
+    if (hello && hello.st !== 'ended' && (welcome?.current || (linked && cups.some(h => h.st !== 'ended' && !h.me)))) openAbout(welcome?.current ? hello.id : cups.find(h => h.st !== 'ended' && !h.me)!.id);
     if (welcome) welcome.current = false;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // the owner hears once on each device that the new kind of competition is there (0.33.0)
@@ -333,11 +335,18 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     try { if (localStorage.getItem('maarg-told-comp')) return; localStorage.setItem('maarg-told-comp', '1'); } catch { return; }
     setTimeout(() => setToast({ text: 'New: competitions with roles and capital in one live market, at any hour. Friends join with a code.', act: { label: 'Create one', run: () => setShowControl('multi') } }), 1_500);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const wasIn = useRef(!!hello?.me), openArena = () => { setShowComp(false); setShowControl(false); if (!arena) onMode?.('multi', false); };
-  useEffect(() => { const now = !!hello?.me; if (now && !wasIn.current && !arena) setToast({ text: `You are in ${hello!.name} as ${ROLES[hello!.me!.role].name}.`, act: { label: 'Go to the market', run: openArena } }); if (!now && wasIn.current && hello?.out === 'removed') setToast({ text: 'The Master removed you from this competition. You can still watch it.' }); wasIn.current = now; }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
-  // the Master opened the market while this player is somewhere else (0.33.1)
-  const wasSt = useRef(hello?.st);
-  useEffect(() => { const a = wasSt.current, b = hello?.st; wasSt.current = b; if (!arena && !multi && hello?.me && b === 'live' && (a === 'paused' || a === 'lobby')) setToast({ text: `${hello.name}: the market is open.`, act: { label: 'Go to the market', run: openArena } }); }, [hello?.st]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openArena = (id = hello?.id) => { setShowComp(false); setShowControl(false); if (id && arena?.mp.id !== id) onCup?.(id); };
+  // news about competitions that are not on this screen: he got in, he was removed, the Master opened the market (0.33.1; every competition since 0.47.0)
+  const wasCups = useRef<Hello[] | null>(null);
+  useEffect(() => {
+    const was = wasCups.current; wasCups.current = cups; if (!was) return;
+    for (const h of cups) {
+      const w = was.find(x => x.id === h.id), here = arena?.mp.id === h.id, act = { label: arena ? 'Open it' : 'Go to the market', run: () => openArena(h.id) };
+      if (h.me && !w?.me && !here) setToast({ text: `You are in ${h.name} as ${ROLES[h.me.role].name}.`, act });
+      else if (w?.me && !h.me && h.out === 'removed') setToast({ text: `The Master removed you from ${h.name}. You can still watch it.` });
+      else if (w && h.me && !here && h.st === 'live' && (w.st === 'paused' || w.st === 'lobby')) setToast({ text: `${h.name}: the market is open.`, act });
+    }
+  }, [cups]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ws, setWs] = useState<'trade' | 'journal'>('trade');
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
@@ -503,7 +512,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [mpKey, setMpKey] = useState(0);                         // Multiplayer: the clock or the board changed
   useEffect(() => {
     if (!multi) return;
-    multi.onUpdate = () => { setMpKey(k => k + 1); if (multi.kind === 'arena') onHello?.(multi.hello); };
+    multi.onUpdate = () => { setMpKey(k => k + 1); if (multi.kind === 'arena') onCups?.(multi.cups); };
     if (multi.kind === 'arena') { multi.onRebuild = restart; multi.onNews = text => setToast({ text }); multi.onEnd = () => { if (document.querySelector('.overlay')) setToast({ text: `${multi.name} is over.`, act: { label: 'See the results', run: () => setShowComp(multi.view.id) } }); else setShowComp(multi.view.id); }; }
     multi.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
     multi.start();
@@ -814,10 +823,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
-        name={view.def.name} market={!multi && !rp.src ? <MarketMenu now={def.id} at={src.mk.utc(src.mk.S.cursor)} onPick={openMarket} /> : undefined}
-        mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && !mayOpen && !multiInfo) setShowComp(true); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen && !multiInfo) setShowComp(true); else setShowModes(true); }}
-        comp={<ArenaPill hello={hello} inside={!!arena} onClick={() => { if (isOrganizer && (hello?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
-      {arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => setShowComp(true)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => setShowControl('multi') : undefined} />}
+        name={view.def.name} market={!multi && !rp.src ? <MarketMenu now={def.id} at={src.mk.utc(src.mk.S.cursor)} onPick={openMarket} /> : arena && !rp.src && cups.filter(h => isNews(h)).length > 1 ? <CupMenu cups={cups.filter(h => isNews(h))} now={arena.mp.id} name={def.name} may={h => canOpen(h, isOrganizer)} onPick={h => (canOpen(h, isOrganizer) ? openArena(h.id) : openAbout(h.id))} /> : undefined}
+        mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && !mayOpen && !multiInfo) openAbout(hello.id); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen && !multiInfo) openAbout(hello.id); else setShowModes(true); }}
+        comp={<ArenaPill cups={cups} first={hello?.id} inside={arena?.mp.id ?? null} onClick={h => { setAbout(h?.id ?? null); if (isOrganizer && (h?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
+      {arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => openAbout(arena.mp.id)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => setShowControl('multi') : undefined} />}
       <AlertToasts live={!!rp.src} items={ws === 'journal' ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && !rp.src && (
         <div className="banner warn" role="status">
@@ -882,10 +891,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
       {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
       {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} open={view.mk.clock(view.mk.now().d * view.mk.DAY)} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
-      {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onHello={h => onHello?.(h)} onOpenArena={openArena}
+      {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onCups={l => onCups?.(l)} cup={about ?? hello?.id ?? null} onOpenArena={openArena}
         fx={{ saved: settings.fx ?? {}, save: (m, v) => update({ ...latest.current, fx: { ...latest.current.fx, [m]: v } }), now: !multi && src.fx && holding ? { id: def.id, use: setMoney } : null }} />}
-      {showModes && <ModeDialog mode={mode} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: openMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onComp={() => { setShowModes(false); setShowComp(true); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
-      {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
+      {showModes && <ModeDialog mode={mode} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: openMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onCup={h => { setShowModes(false); if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} onComp={() => { setShowModes(false); openAbout(); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
+      {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} cups={cups} first={about ?? hello?.id ?? null} here={arena?.mp.id ?? null} master={isOrganizer} onCups={l => onCups?.(l)} onOpen={openArena} onMaster={id => { setAbout(id ?? null); setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
       {showSettings && <SettingsDialog def={def} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
