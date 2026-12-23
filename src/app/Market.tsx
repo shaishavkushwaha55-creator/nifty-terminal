@@ -43,8 +43,17 @@ export function Turnover({ src }: { src: SimSource }) {
     <ul className="tv">{row('Whole market', null, fc + oc, wf + wo)}{row('Futures', fl, fc, wf)}{row('Options', ol, oc, wo)}</ul>
     <p className="note">Bar: against an average day (₹{(wf + wo).toLocaleString('en-IN')} crore). The mark shows where such a day stands at this time. Options count by their premium. Every lot is a trade between two different traders.</p></section>);
 }
+/** 1.24 million, 845,200. */
+const million = (v: number) => (v >= 1e6 ? (v / 1e6).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' million' : v.toLocaleString('en-IN'));
+/** The same for a market that counts contracts (0.43.0). */
+export function ContractsToday({ src }: { src: SimSource }) {
+  const t = src.contracts(); if (!t) return null; const n = src.mk.now(), short = src.mk.lenOf(n.d) < src.mk.DAY;
+  return (<section className="card" aria-label="Traded today"><div className="head"><h2>Traded today</h2><span className="muted small">{src.mk.dlabel(n.d)}</span></div>
+    <ul className="tv"><li><span>{src.def.unit[0].toUpperCase() + src.def.unit.slice(1)}</span><span className="tv-bar" role="img" aria-label={`${million(t.n)} of about ${million(Math.round(t.want * t.part))} by now`}><i style={{ width: `${Math.min(100, t.n / t.want * 100)}%` }} /><b style={{ left: `${Math.min(100, t.part * 100)}%` }} /></span><strong className="mono">{million(t.n)}</strong></li></ul>
+    <p className="note">Bar: against an average day ({million(t.want)}{short ? '; the market closes early today' : ''}). The mark shows where such a day stands at this time. Every contract is a trade between two different traders; the volume bars on the chart are these trades.</p></section>);
+}
 /** One line for the status bar. */
-export function TurnoverLine({ src }: { src: SimSource }) { const t = src.turnover(); if (!t) return null; return <span className="tv-line" title={`Futures ${crore(t[1])} (${t[0].toLocaleString('en-IN')} lots) · options ${crore(t[3])} of premium (${lotsShort(t[2])} lots)`}>Traded today <b className="mono">{crore(t[1] + t[3])}</b></span>; }
+export function TurnoverLine({ src }: { src: SimSource }) { const c = src.contracts(); if (c) return <span className="tv-line" title={`On an average day ${million(c.want)} ${src.def.unit}`}>Traded today <b className="mono">{million(c.n)}</b> {src.def.unit}</span>; const t = src.turnover(); if (!t) return null; return <span className="tv-line" title={`Futures ${crore(t[1])} (${t[0].toLocaleString('en-IN')} lots) · options ${crore(t[3])} of premium (${lotsShort(t[2])} lots)`}>Traded today <b className="mono">{crore(t[1] + t[3])}</b></span>; }
 
 // ---------------------------------------------------------------- how much shall trade
 /** ₹ crore a day in futures and in options: the owner of a private market and the Master of a competition set them. */

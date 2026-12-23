@@ -3,7 +3,7 @@
 import type { Controls } from './engine';
 import { TURNOVER } from '../arena/rules';
 
-export type LabControls = Required<Pick<Controls, 'fomo' | 'mm' | 'hfAgg' | 'vol' | 'hfOn' | 'smart' | 'bp' | 'news' | 'events'>> & Pick<Controls, 'fut' | 'opt'>;
+export type LabControls = Required<Pick<Controls, 'fomo' | 'mm' | 'hfAgg' | 'vol' | 'hfOn' | 'smart' | 'bp' | 'news' | 'events'>> & Pick<Controls, 'fut' | 'opt' | 'per'>;
 
 /** Smart bots and real-like event frequencies, everything at normal strength. */
 export const SMART_DEFAULTS: LabControls = { smart: true, bp: 1, news: 1, events: 1, fomo: 1, mm: 1, hfAgg: 1, vol: 1, hfOn: true };

@@ -7,7 +7,8 @@ import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
-import { available, freeCash } from '../sim/paper';
+import { available, freeCash, marginState } from '../sim/paper';
+import { MARKETS, type FxPrefs, type MarketDef } from '../markets';
 import { WD, clockText, momentOf, shownStamp, shownZone, wallOf } from '../time';
 import { exitsOf, gainsUp, type ExitChange } from '../exits';
 import { NSE_RATES, fillFees, sumFees, type ChargeRates } from '../calc/charges';
@@ -25,6 +26,8 @@ export interface ClosedTrade {
   inst?: { type: 'FUT' | 'CE' | 'PE'; K?: number; exp?: number };
   /** The number of the position it belongs to (0.30.0): all parts of one trade share it. */
   pn?: number;
+  /** A market priced in $ (0.43.0): the result in $ before commission, and the ₹ for one $ it was booked with. */
+  usd?: number; rate?: number;
   /** The moments of opening and closing in UTC, ms (0.39.0; older trades have only the stamps, in the market's own time). */
   at0?: number; at1?: number;
 }
@@ -70,15 +73,26 @@ export class SimSource implements DataSource {
   private closedUntil: number | null = null;
 
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
-  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market) {
+  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with */ other?: { def: MarketDef; fx: FxPrefs }) {
     this.mk = market ? market : multi
       ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
-      : makeMarket(seed, SIM_HISTORY);
+      : makeMarket(seed, other && other.def.id !== 'nifty' ? { ...SIM_HISTORY, intraDays: other.def.history.days ?? SIM_HISTORY.intraDays, market: other.def, fx: other.fx } : SIM_HISTORY);
+    if (this.mk.A.fx) this.priceStep = this.mk.def.step;
   }
+  /** Which market this is: its name, hours, money and rules (0.43.0). */
+  get def(): MarketDef { return this.mk.def ?? MARKETS.nifty; }
+  /** A market in another currency: ₹ for one $, ₹ and $ that one point of one lot is worth, and its margin. null: NIFTY. */
+  get fx(): { rate: number; value: number; usd: number; margin: number; min: number; step: number; max: number; closeOut: number; fee: number } | null { const f = this.mk.A.fx; return f ? { ...f, usd: f.value / f.rate } : null; }
+  /** Another rate, lot, margin or commission from now on (0.43.0); why not, or null. */
+  setMoney(p: Partial<FxPrefs>, force = false): string | null { const bad = this.mk.setMoney(p, force); if (!bad) { this.paperChanged(); this.emit(); } return bad; }
+  /** The margin account of such a market, in ₹. */
+  marginAccount(): { balance: number; equity: number; used: number; free: number } | null { return this.mk.A.fx ? marginState(this.mk.A, this.mk) : null; }
 
   private get daySteps() { return this.stepsPerTick * this.mk.DAY; }
+  /** Steps until the session closes; right after a close: until the next one does. */
+  private get toClose() { return this.mk.eng.fn.toClose?.() ?? this.daySteps - (this.mk.eng.step % this.daySteps); }
   /** True right after the last minute of a session (15:30) and before the next session's first step. */
-  get atClose() { const st = this.mk.eng.step; return st > 0 && st % this.daySteps === 0; }
+  get atClose() { const e = this.mk.eng; return e.step > 0 && (e.over ?? e.step % this.daySteps === 0); }
 
   getHistory(tf: Timeframe): Bar[] {
     const r = this.mk.bars(tf);
@@ -144,9 +158,9 @@ export class SimSource implements DataSource {
     if (n <= 0) return;
     // a slow device runs the highest speeds a little slower instead of freezing its screen (0.42.0); a tab in the background, woken once in a while, still catches up
     const most = Math.max(20, Math.floor(this.tickMs * 0.6 / this.cost)); if (n > most && since < 4 * this.tickMs) { n = most; this.acc = n; }
-    const toClose = this.daySteps - (this.mk.eng.step % this.daySteps);
+    const toClose = this.toClose;
     if (n < toClose) { this.acc -= n; const t = performance.now(); this.advance(n); if (n >= 20) this.cost += ((performance.now() - t) / n - this.cost) * 0.3; return; }
-    const over = Math.min(n - toClose, this.daySteps - 1); this.acc = 0; this.advance(toClose);
+    this.acc = 0; this.advance(toClose); const over = Math.min(n - toClose, this.toClose - 1);
     if (this.brk > 0) { this.closedUntil = now + this.brk; return; }
     if (++this.alone >= ALONE) { this.pause(); this.onRest?.(); return; }
     this.advance(Math.max(1, over));                      // no break: straight into the next session
@@ -184,10 +198,10 @@ export class SimSource implements DataSource {
   onAction: ((a: WorldAction) => void) | null = null;
   controls(): LabControls {
     const c = this.mk.eng.ctl;
-    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}) };
+    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}), ...(c.per ? { per: c.per } : {}) };
   }
   private applyAction(a: WorldAction): string | null {
-    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt) this.mk.optSet(); return null; }
+    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt) this.mk.optSet(); if (a.data.per) this.mk.historyPer(a.data.per); return null; }
     return this.mk.eng.fn.cmd(a.name, a.a);
   }
   private record(a: WorldAction) {
@@ -249,7 +263,7 @@ export class SimSource implements DataSource {
   chartFeed(): ChartFeed {
     const mk = this.mk;
     return {
-      TF: mk.TF, days: mk.days, DAY: mk.DAY, MON: mk.MON, WD: mk.WD, label: this.multi ? 'NIFTY MULTI' : 'NIFTY SIM',
+      TF: mk.TF, days: mk.days, DAY: mk.DAY, dayLen: mk.lenOf, step: this.mk.A.fx ? this.def.step : 0.05, MON: mk.MON, WD: mk.WD, label: `${this.def.name} ${this.multi ? 'MULTI' : 'SIM'}`,
       bars: (tf: TF) => mk.bars(tf) as ReturnType<ChartFeed['bars']>,
       utc: mk.utc, gAt: mk.gAt, minuteAt: mk.minuteAt, dayOf: mk.dayOf, clock: mk.clock, date: mk.date, spot: mk.spot, isLive: mk.isLive, vwapAt: mk.vwapAt,
       stops: () => mk.eng.stops, book: () => this.bookNow()
@@ -272,6 +286,7 @@ export class SimSource implements DataSource {
 
   /** The chain for an expiry (0 = nearest; 0.19.0: any listed expiry). */
   getOptionChain(width = 6, expIndex = 0): OptionChain {
+    if (!this.def.options) { const spot = this.mk.spot(); return { spot, atm: Math.round(spot), expiry: '', rows: [] }; }      // no options here (0.43.0)
     const exs = this.mk.expiries(), ex = exs[Math.max(0, Math.min(exs.length - 1, expIndex))];
     const ch = this.mk.chain(ex.d, width);
     return {
@@ -382,13 +397,15 @@ export class SimSource implements DataSource {
   shared: { tv: number[] | null; book(key: string): { b: number[][]; a: number[][] } | null; chain(exp: number): Record<string, number> | null; /** the screen shows this contract's book, or the lots of this expiry; null: not any more */ look(x: { bk?: string | null; ch?: number | null }): void } | null = null;
   /** Traded today: futures lots and ₹ crore, option lots and ₹ crore of premium; then ₹ crore of an average day in both. null: this market does not say. */
   turnover(): number[] | null { return this.multi ? this.shared?.tv ?? null : this.mk.turnover(); }
+  /** Contracts traded today and on an average day, in a market that counts them (0.43.0). */
+  contracts(): { n: number; want: number; part: number } | null { return this.multi ? null : this.mk.contracts(); }
   /** The order book of a contract, 20 prices a side. null: not known here. */
   book20(i: OrderRequest['instrument']): { b: number[][]; a: number[][] } | null { const x = SimSource.inst(i); return this.multi ? this.shared?.book(this.mk.ikey(x)) ?? null : this.mk.depth(x as never, 20); }
   /** What a market order of so many lots would pay on average now. */
   dealPrice(i: OrderRequest['instrument'], side: number, lots: number): number { const x = SimSource.inst(i), q = this.mk.quote(x as never); return this.mk.dealAt(x, side, lots * this.mk.A.lot, side > 0 ? q.ask : q.bid, false); }
   /** Strikes around the money for one expiry (day index from expiryList). */
   strikes(expiry: number, width = 10) { return this.mk.chain(expiry, width).rows.map(r => r.K); }
-  expiryList() { return this.mk.expiries().map(e => ({ d: e.d, label: e.label as string, monthly: e.monthly })); }
+  expiryList() { return !this.def.options ? [] : this.mk.expiries().map(e => ({ d: e.d, label: e.label as string, monthly: e.monthly })); }
   get lotSize() { return this.mk.A.lot as number; }
   openOrders() {
     return (this.mk.A.orders as any[]).map(o => ({ id: o.id as number, name: this.mk.iname(o.inst), side: o.side as number, qty: o.qty as number, type: o.type as string,
@@ -408,9 +425,9 @@ export class SimSource implements DataSource {
       const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && !o.adv && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);
       const at = (A.orders as any[]).filter(o => (o.type === 'MKT' || o.hot) && this.mk.ikey(o.inst) === k), part = (o: any) => (o ? { id: o.id as number, all: (o.all ?? o.lots) as number, done: (o.done ?? 0) as number } : null);
-      const paid = p.fee || p.due ? sumFees(p.fee ?? []) + sumFees(p.due ?? []) : sumFees(fillFees(p.inst.type, Math.sign(p.q), p.avg * Math.abs(p.q), 0, this.rates)), toClose = sumFees(fillFees(p.inst.type, -Math.sign(p.q), q.ltp * Math.abs(p.q), 0, this.rates));
+      const fx = A.fx, w = fx?.value ?? 1, paid = p.fee || p.due ? sumFees(p.fee ?? []) + sumFees(p.due ?? []) : fx ? 0 : sumFees(fillFees(p.inst.type, Math.sign(p.q), p.avg * Math.abs(p.q), 0, this.rates)), toClose = fx ? fx.fee * Math.abs(p.q) * fx.rate : sumFees(fillFees(p.inst.type, -Math.sign(p.q), q.ltp * Math.abs(p.q), 0, this.rates));
       return { /** charges: of its entry, and what closing it at this price would cost (0.41.0) */ paid, toClose, /** what is still being bought or sold for it, and what is being closed (0.36.0) */ coming: part(at.find(o => !o.exit && o.side === Math.sign(p.q))), leaving: part(at.find(o => o.exit)), key: k, n: (p.n ?? null) as number | null, name: this.mk.iname(p.inst), type: p.inst.type as string, qty: p.q as number, lots: p.q / A.lot, avg: p.avg as number, ltp: q.ltp,
-        pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q, openedAt: (p.t0 || '') as string,
+        pts: (q.ltp - p.avg) * Math.sign(p.q), pnl: (q.ltp - p.avg) * p.q * w, /** the same in $, in a market priced in it (0.43.0) */ usd: (fx ? (q.ltp - p.avg) * p.q * w / fx.rate : null) as number | null, openedAt: (p.t0 || '') as string,
         /** for the chart (0.13.0): option contract, entry minute, qty-weighted NIFTY at entry, NIFTY-level exits of its bracket */
         K: p.inst.K as number | undefined, exp: p.inst.exp as number | undefined, g0: (p.g0 ?? null) as number | null,
         spotIn: (fut ? p.avg : p.sAvg ?? p.s0 ?? null) as number | null, niftyExits: exits,
@@ -429,12 +446,12 @@ export class SimSource implements DataSource {
    *  IV = today's sim IV with its strike skew; time to expiry in trading minutes, like the chain. */
   private sigmaCache: { day: number; v: number } | null = null;
   patchMarket(): PatchMarket {
-    const mk = this.mk, DAY = 375, A = mk.A;
+    const mk = this.mk, DAY = mk.DAY, A = mk.A, fx = this.fx;
     const nowDay = this.mk.now().d;
     if (!this.sigmaCache || this.sigmaCache.day !== nowDay) {
       const r = mk.bars(1 as TF) as { bars: { g: number; c: number }[]; n: number };
       const from = Math.max(0, r.n - 20 * DAY);
-      this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n)) || 3 };
+      this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n), DAY) || 3 };
     }
     const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
     const T = (exp: number, g: number) => { const left = exp * DAY + DAY - 1 - g; return left <= 0 ? 0 : (left + Math.max(0, exp - Math.floor(g / DAY)) * NIGHT_MIN) / (DAY * 252); };   // nights count too (0.19.1)
@@ -447,8 +464,9 @@ export class SimSource implements DataSource {
       greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: mk.iv(c.K, S, c.exp) * 100 }; },
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
-      strikeStep: 50, lotSize: A.lot as number, freezeQty: 1800, balance: bal, futMargin: marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates, sigma: this.sigmaCache.v,
-      positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? Math.round(q / A.lot) : 0; },
+      strikeStep: 50, lotSize: A.lot as number, freezeQty: fx ? fx.max : 1800, balance: bal, futMargin: fx ? (mk.spot() as number) * fx.value * fx.margin : marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates,
+      name: this.def.name, stop: this.def.stop, ...(fx ? { tick: this.def.step, fx: { value: fx.value, rate: fx.rate, fee: fx.fee, min: fx.min, step: fx.step } } : {}), dayLen: (d: number) => mk.lenOf(d), sigma: this.sigmaCache.v,
+      positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (fx ? q / A.lot : Math.round(q / A.lot)) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
       dayLabel: g => mk.date(g),
       spot: mk.spot() as number, now: mk.S.cursor as number,
@@ -466,6 +484,7 @@ export class SimSource implements DataSource {
   getBalance(): Balance {
     const A = this.mk.A;
     if (this.remoteFree != null) return { available: Math.round(this.remoteFree), asOf: this.tick().time, source: 'paper' };
+    if (A.fx) return { available: Math.round(marginState(A, this.mk).free), asOf: this.tick().time, source: 'paper' };
     return { available: Math.round(this.multi ? available(A) : freeCash(A)), asOf: this.tick().time, source: 'paper' };     // the older Multiplayer: as its gatekeeper counts it
   }
 }

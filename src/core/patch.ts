@@ -59,6 +59,9 @@ export interface PatchMarket {
   day: number; clock(g: number, after?: number): string;
   /** NIFTY now and the global minute now (a market order enters here, not at the patch's entry). */
   spot: number; now: number;
+  /** 0.43.0, a market beside NIFTY: its name, the stop distance of a new patch, the minutes of day d's session; and, when it is priced in $ and has no options:
+   *  ₹ that a point of one lot is worth, ₹ for one $, the commission ($ for one lot and side), the smallest order and its step. */
+  name?: string; stop?: number; dayLen?(d: number): number; /** its price step; absent: 0.05 */ tick?: number; fx?: { value: number; rate: number; fee: number; min: number; step: number };
 }
 export interface RiskPrefs { minLoss: number; maxLoss: number; rr: number; charges: boolean }
 export const RR_CHOICES = [1, 2, 3];
@@ -70,16 +73,17 @@ export const geoOf = (kind: 'long' | 'short', pts: { g: number; p: number }[]): 
 /** The contract a patch uses: the one chosen, or the default (ATM of the entry, current expiry, Long → CE buy, Short → PE buy). */
 export function contractOf(geo: PatchGeo, data: PatchData | undefined, m: PatchMarket): { c: PatchContract; isDefault: boolean } {
   if (data?.contract) return { c: data.contract.type === 'FUT' ? futuresContract(geo.side) : data.contract, isDefault: false };      // futures: a long patch buys, a short one sells
+  if (m.fx) return { c: futuresContract(geo.side), isDefault: true };                             // a market without options
   return { c: { type: geo.side === 'long' ? 'CE' : 'PE', K: Math.round(geo.en / m.strikeStep) * m.strikeStep, exp: m.expiryFor(geo.g0), side: 'buy' }, isDefault: true };
 }
-export const contractText = (c: PatchContract) => (c.type === 'FUT' ? `NIFTY FUT · ${c.side === 'buy' ? 'Buy' : 'Sell'}` : `${c.K.toLocaleString('en-IN')} ${c.type} · ${c.side === 'buy' ? 'Buy' : 'Sell'}`);
+export const contractText = (c: PatchContract, name = 'NIFTY') => (c.type === 'FUT' ? `${name === 'NIFTY' ? 'NIFTY FUT' : name} · ${c.side === 'buy' ? 'Buy' : 'Sell'}` : `${c.K.toLocaleString('en-IN')} ${c.type} · ${c.side === 'buy' ? 'Buy' : 'Sell'}`);
 
 export interface PremRow { dm: number; tag: string; clock: string; flat: Cell; tp: Cell; sl: Cell; isEnd: boolean }
 export interface Cell { prem: number; pnl: number }
 export interface PatchPlan {
   c: PatchContract; isDefault: boolean;
   a: number; b: number; h: HitTimes; dur: number;
-  pe: number; slEnd: number; lots: number; q: number; mode: 'AUTO' | 'MANUAL' | 'POSITION';
+  pe: number; slEnd: number; lots: number; q: number; /** ₹ that a point of one unit is worth: 1 in NIFTY (0.43.0) */ w: number; mode: 'AUTO' | 'MANUAL' | 'POSITION';
   lot: LotResult; grossRisk: number; riskNet: number; need: number; afford: boolean; orders: number; split: string;
   tpT: number; slT: number; tpLate: boolean; slLate: boolean; tpPrem: number; slPrem: number; tpNet: number; slNet: number;
   tpTheta: number; slTheta: number; rr: number; ptsRR: number; rrOk: boolean;
@@ -92,7 +96,7 @@ export interface PatchPlan {
 /** Every number of the patch panel. Lots: the smaller of the risk limit and the balance limit, without charges (user's rule). */
 export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMarket, risk: RiskPrefs): PatchPlan {
   const { c, isDefault } = contractOf(geo, data, m);
-  const buy = c.side === 'buy', sgn = buy ? 1 : -1, fut = c.type === 'FUT', fees = fut ? futuresCharges : roundTripCharges;
+  const buy = c.side === 'buy', sgn = buy ? 1 : -1, fut = c.type === 'FUT', w = m.fx?.value ?? 1, fees = m.fx ? (_a: number, _b: number, q: number) => ({ total: 2 * m.fx!.fee * q * m.fx!.rate }) : fut ? futuresCharges : roundTripCharges;
   const a = Math.abs(geo.tp - geo.en), b = Math.abs(geo.sl - geo.en);
   const h = hitTimes(a, b, Math.max(0.01, m.sigma));
   const dur = Math.max(1, geo.g1 - geo.g0);
@@ -101,12 +105,12 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const peModel = pAt(geo.en, 0), avg = held > 0 ? m.positionAvg(c) : null;
   const pe = avg ?? peModel, slEnd = pAt(geo.sl, dur);                      // a held position uses its real average price
   // risk per lot without charges: what the premium loses at SL by the patch end (buy) or gains (sell)
-  const lot = suggestLots({ entryPrem: pe, slPrem: buy ? slEnd : 2 * pe - slEnd, lotSize: m.lotSize, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: buy || fut ? m.balance : null, freezeQty: m.freezeQty, ...(fut ? { perLot: m.futMargin } : {}) });
+  const lot = suggestLots({ entryPrem: pe, slPrem: buy ? slEnd : 2 * pe - slEnd, lotSize: m.lotSize * w, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: buy || fut ? m.balance : null, freezeQty: m.freezeQty, ...(fut ? { perLot: m.futMargin } : {}), ...(m.fx ? { step: m.fx.step } : {}) });
   const mode: PatchPlan['mode'] = held > 0 ? 'POSITION' : data?.lots != null ? 'MANUAL' : 'AUTO';
-  const lots = Math.max(1, held > 0 ? held : data?.lots ?? (lot.lots || 1));
+  const lots = Math.max(m.fx?.min ?? 1, held > 0 ? held : data?.lots ?? (lot.lots || (m.fx?.min ?? 1)));
   const q = lots * m.lotSize;
-  const gross = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q) + 0;
-  const net = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q - (buy ? fees(p0, p1, q, m.rates).total : fees(p1, p0, q, m.rates).total));
+  const gross = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q * w) + 0;
+  const net = (p0: number, p1: number) => Math.round(sgn * (p1 - p0) * q * w - (buy ? fees(p0, p1, q, m.rates).total : fees(p1, p0, q, m.rates).total));
   const pnl = (p0: number, p1: number) => (risk.charges && !fut ? net(p0, p1) : gross(p0, p1));      // futures: points × quantity, as it can be worked out by hand; the charges stand beside it
   const tpT = Math.min(h.tTP, dur), slT = Math.min(h.tSL, dur);
   const tpPrem = pAt(geo.tp, tpT), slPrem = pAt(geo.sl, slT);
@@ -124,7 +128,7 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const perOrder = Math.max(1, Math.floor(m.freezeQty / m.lotSize));
   const orders = Math.ceil(lots / perOrder);
   return {
-    c, isDefault, a, b, h, dur, pe, slEnd, lots, q, mode, lot,
+    c, isDefault, a, b, h, dur, pe, slEnd, lots, q, w, mode, lot,
     grossRisk: Math.round(Math.abs(lot.riskPerLot) * lots), riskNet: -net(pe, slEnd),
     need: Math.round(fut ? m.futMargin * lots : pe * q), afford: (!buy && !fut) || held > 0 || m.balance == null || (fut ? m.futMargin * lots : pe * q) <= m.balance,
     orders, split: lots > perOrder ? `${perOrder} + ${lots - perOrder}${lots > 2 * perOrder ? ' …' : ''} lots` : `${lots} lots`,
@@ -139,12 +143,12 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
 }
 
 /** A new patch where the user clicked: SL 30 points away, TP = SL × the chosen RR, end today 15:15. */
-export function newPatchPoints(side: 'long' | 'short', at: { g: number; p: number }, rr: number, day = 375): { g: number; p: number }[] {
-  const dir = side === 'long' ? 1 : -1, g0 = Math.round(at.g), d0 = Math.floor(g0 / day) * day;
-  const end1515 = d0 + 360, last = d0 + day - 1;                                 // 15:15 and 15:29
+export function newPatchPoints(side: 'long' | 'short', at: { g: number; p: number }, rr: number, day = 375, /** the market's stop distance, and the minutes of a day (0.43.0) */ stop = DEFAULT_SL_POINTS, len: (d: number) => number = () => day): { g: number; p: number }[] {
+  const dir = side === 'long' ? 1 : -1, g0 = Math.round(at.g), d0 = Math.floor(g0 / day) * day, n = len(d0 / day);
+  const end1515 = d0 + n - 15, last = d0 + n - 1;                                 // 15:15 and 15:29
   const g1 = g0 < end1515 - 15 ? end1515 : Math.max(g0 + 5, Math.min(last, g0 + 30));
   const r = (x: number) => Math.round(x * 100) / 100;
-  return [{ g: g0, p: r(at.p) }, { g: g1, p: r(at.p + dir * DEFAULT_SL_POINTS * rr) }, { g: g1, p: r(at.p - dir * DEFAULT_SL_POINTS) }];
+  return [{ g: g0, p: r(at.p) }, { g: g1, p: r(at.p + dir * stop * rr) }, { g: g1, p: r(at.p - dir * stop) }];
 }
 
 /** Clock of a global minute, with the date when it is not on the reference minute's day ("09:45 · 02 Dec"). */
@@ -160,11 +164,11 @@ export const sideOfTrade = (type: OptType | 'FUT', buy: boolean): 'long' | 'shor
 
 /** The patch made for a fill (0.13.0): entry = NIFTY at the fill, SL = the bracket's NIFTY stop if there is one,
  *  else 30 points; TP = SL distance × RR (1:2 by default); end like a new patch (15:15). */
-export function autoPatchPoints(side: 'long' | 'short', g0: number, entry: number, niftyExits: number[], rr: number, day = 375) {
+export function autoPatchPoints(side: 'long' | 'short', g0: number, entry: number, niftyExits: number[], rr: number, day = 375, far = DEFAULT_SL_POINTS, len?: (d: number) => number) {
   const dir = side === 'long' ? 1 : -1;
   const stop = niftyExits.find(l => (l - entry) * dir < 0), target = niftyExits.find(l => (l - entry) * dir > 0);
-  const dist = stop != null ? Math.abs(entry - stop) : DEFAULT_SL_POINTS;
-  const pts = newPatchPoints(side, { g: g0, p: entry }, rr, day);
+  const dist = stop != null ? Math.abs(entry - stop) : far;
+  const pts = newPatchPoints(side, { g: g0, p: entry }, rr, day, far, len);
   const r = (x: number) => Math.round(x * 100) / 100;
   pts[2].p = r(entry - dir * dist);
   pts[1].p = target != null ? r(target) : r(entry + dir * dist * rr);
@@ -183,13 +187,12 @@ export function levelForPremium(m: Pick<PatchMarket, 'prem'>, c: PatchContract, 
 /** Handles: 0 entry at the end (also moves the end), 1 TP at the start, 2 TP at the end, 3 SL at the start, 4 SL at the end,
  *  5 entry at the start (also moves the start). Free in time (a patch may run over several sessions) and in size;
  *  only TP stays on the profit side and SL on the loss side of the entry, and the end stays after the start. */
-export function movePatchHandle(kind: 'long' | 'short', pts: { g: number; p: number }[], h: number, to: { g: number; p: number }, day = 375, /** the patch of an open trade (0.35.0): the entry stays at the fill, and target and stop may stand on either side of it */ trade = false): { g: number; p: number }[] {
+export function movePatchHandle(kind: 'long' | 'short', pts: { g: number; p: number }[], h: number, to: { g: number; p: number }, /** the patch of an open trade (0.35.0): the entry stays at the fill, and target and stop may stand on either side of it */ trade = false, /** the market's price step: target and stop stay that far from the entry */ gap = 0.05): { g: number; p: number }[] {
   let [E, T, S] = pts.map(q => ({ ...q }));
   to = { g: Math.round(to.g), p: to.p };                                         // whole minutes
-  const up = kind === 'long' ? 1 : -1, gap = 0.05;
+  const up = kind === 'long' ? 1 : -1;
   const clampTP = (p: number) => (trade ? p : up > 0 ? Math.max(E.p + gap, p) : Math.min(E.p - gap, p));
   const clampSL = (p: number) => (trade ? p : up > 0 ? Math.min(E.p - gap, p) : Math.max(E.p + gap, p));
-  void day;
   const start = (g: number) => Math.min(g, T.g - 1), end = (g: number) => Math.max(g, E.g + 1);
   const entry = (p: number) => { if (trade) return E.p; const lo = Math.min(T.p, S.p) + gap, hi = Math.max(T.p, S.p) - gap; return Math.min(hi, Math.max(lo, p)); };
   switch (h) {
@@ -204,13 +207,13 @@ export function movePatchHandle(kind: 'long' | 'short', pts: { g: number; p: num
 }
 /** Drag one side of a patch (0.29.0): the TP, SL or entry line changes only that price, the left or right side only the start
  *  or the end. The levels keep their order and the end stays after the start, as with the handles. */
-export function movePatchSide(kind: 'long' | 'short', pts: { g: number; p: number }[], side: 'tp' | 'sl' | 'en' | 'l' | 'r', to: { g: number; p: number }, trade = false): { g: number; p: number }[] {
+export function movePatchSide(kind: 'long' | 'short', pts: { g: number; p: number }[], side: 'tp' | 'sl' | 'en' | 'l' | 'r', to: { g: number; p: number }, trade = false, gap = 0.05): { g: number; p: number }[] {
   const [E, T, S] = pts, at = { g: Math.round(to.g), p: to.p };
-  if (side === 'tp') return movePatchHandle(kind, pts, 2, { g: T.g, p: at.p }, 375, trade);
-  if (side === 'sl') return movePatchHandle(kind, pts, 4, { g: S.g, p: at.p }, 375, trade);
-  if (side === 'en') return movePatchHandle(kind, pts, 5, { g: E.g, p: at.p }, 375, trade);
-  if (side === 'l') return movePatchHandle(kind, pts, 5, { g: at.g, p: E.p }, 375, trade);
-  return movePatchHandle(kind, pts, 0, { g: at.g, p: E.p }, 375, trade);
+  if (side === 'tp') return movePatchHandle(kind, pts, 2, { g: T.g, p: at.p }, trade, gap);
+  if (side === 'sl') return movePatchHandle(kind, pts, 4, { g: S.g, p: at.p }, trade, gap);
+  if (side === 'en') return movePatchHandle(kind, pts, 5, { g: E.g, p: at.p }, trade, gap);
+  if (side === 'l') return movePatchHandle(kind, pts, 5, { g: at.g, p: E.p }, trade, gap);
+  return movePatchHandle(kind, pts, 0, { g: at.g, p: E.p }, trade, gap);
 }
 
 /** The TP level that gives the chosen ₹ RR (TP ₹ ÷ SL ₹ after theta, and charges if on) for this SL: in MAARG, RR is in ₹,
@@ -218,8 +221,8 @@ export function movePatchSide(kind: 'long' | 'short', pts: { g: number; p: numbe
  *  null when even 10× the SL distance cannot reach it. */
 export function tpForRupeeRR(geo: PatchGeo, data: PatchData | undefined, m: PatchMarket, risk: RiskPrefs, target = risk.rr): number | null {
   const dir = geo.side === 'long' ? 1 : -1, b = Math.abs(geo.sl - geo.en);
-  const r2 = (x: number) => Math.round((dir > 0 ? Math.ceil(x * 20 - 1e-7) : Math.floor(x * 20 + 1e-7)) * 5) / 100;   // a 0.05 step (0.29.0), away from the entry: never below the target
-  if (!(b > 0)) return null; if (data?.contract?.type === 'FUT') return r2(geo.en + dir * b * target);      // futures: ₹ and points are the same ratio
+  const k = Math.round(1 / (m.tick ?? 0.05)), r2 = (x: number) => Math.round((dir > 0 ? Math.ceil(x * k - 1e-7) : Math.floor(x * k + 1e-7)) * (100 / k)) / 100;   // on the market's price step (NIFTY: 0.05; 0.29.0), away from the entry: never below the target
+  if (!(b > 0)) return null; if (m.fx || data?.contract?.type === 'FUT') return r2(geo.en + dir * b * target);      // futures: ₹ and points are the same ratio
   const rrAt = (dist: number) => planPatch({ ...geo, tp: geo.en + dir * dist }, data, m, risk).rr;
   let lo = b * 0.25, hi = b * 10;
   if (rrAt(hi) < target) return null;
@@ -229,10 +232,10 @@ export function tpForRupeeRR(geo: PatchGeo, data: PatchData | undefined, m: Patc
 }
 
 /** Can a market order trade this patch now? TP must still be ahead of NIFTY and SL behind it. */
-export function tradableNow(geo: PatchGeo, spot: number): string | null {
+export function tradableNow(geo: PatchGeo, spot: number, name = 'NIFTY'): string | null {
   const dir = geo.side === 'long' ? 1 : -1;
-  if ((geo.tp - spot) * dir <= 0) return `NIFTY (${pts(spot)}) is already at or past the TP. Move the TP first.`;
-  if ((geo.sl - spot) * dir >= 0) return `NIFTY (${pts(spot)}) is already at or past the SL. Move the SL first.`;
+  if ((geo.tp - spot) * dir <= 0) return `${name} (${pts(spot)}) is already at or past the TP. Move the TP first.`;
+  if ((geo.sl - spot) * dir >= 0) return `${name} (${pts(spot)}) is already at or past the SL. Move the SL first.`;
   return null;
 }
 
@@ -254,6 +257,10 @@ export function sigmaFromBars(bars: { g: number; c: number }[], day = 375): numb
 // ----- display helpers (terminal UI is English) -----
 export const rupees = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
 export const signedRupees = (v: number) => (v > 0 ? '+₹' : v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
+/** +$40, −$12.50: a result in a market priced in $ (0.43.0). */
+export const signedDollars = (v: number) => { const r = Math.round(v * 100) / 100; return (r > 0 ? '+$' : r < 0 ? '−$' : '$') + Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(r) ? 0 : 2, maximumFractionDigits: 2 }); };
+/** A result in ₹; where the market is priced in $, in both. */
+export const signedMoney = (v: number, m: Pick<PatchMarket, 'fx'>) => (m.fx ? `${signedDollars(v / m.fx.rate)} · ${signedRupees(v)}` : signedRupees(v));
 export const minutesText = (m: number) => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
 export const pts = (v: number) => Math.round(v * 100) / 100 === Math.round(v) ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
@@ -278,7 +285,9 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
   /** optional: when the trade of this position ended and what it made */
   ended?: (pos: { key: string; g0: number; in?: number; n?: number }) => { out: number; res: [number, number]; how?: 'tp' | 'sl' } | null,
   /** false: a new trade gets its patch, but not on the chart ("Auto patch" is off) */
-  auto = true): PatchAction[] {
+  auto = true,
+  /** the market's stop distance and the minutes of its days (0.43.0) */
+  base?: { stop?: number; len?: (d: number) => number }): PatchAction[] {
   const out: PatchAction[] = [], used = new Set<string>();
   const pids = patches.map(p => p.patch?.pid);
   const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}), ...(o.n ? { n: o.n } : {}) });
@@ -306,13 +315,13 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
       used.add(marked.id);
       const dir = side === 'long' ? 1 : -1, old = (marked as PatchItem & { pts?: { g: number; p: number }[] }).pts;
       const keep = old && (old[1].p - o.spotIn) * dir > 0 && (old[2].p - o.spotIn) * dir < 0;
-      const pts = keep ? [{ g: o.g0, p: o.spotIn }, { g: Math.max(old![1].g, o.g0 + 1), p: old![1].p }, { g: Math.max(old![2].g, o.g0 + 1), p: old![2].p }] : autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day);
+      const pts = keep ? [{ g: o.g0, p: o.spotIn }, { g: Math.max(old![1].g, o.g0 + 1), p: old![1].p }, { g: Math.max(old![2].g, o.g0 + 1), p: old![2].p }] : autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len);
       const own = o.niftyExits.find(l => (l - o.spotIn!) * dir < 0);
       out.push({ op: 'update', id: marked.id, patch: { ...marked.patch!, pending: false, closed: false, inTrade: true, contract: c, pos: link(o, own ?? (keep ? pts[2].p : undefined)) }, pts });
       continue;
     }
     const pid = nextPid(pids); pids.push(pid);
-    const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day), dir = side === 'long' ? 1 : -1;
+    const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len), dir = side === 'long' ? 1 : -1;
     if (solveTP && !o.niftyExits.some(l => (l - o.spotIn!) * dir > 0)) { const t = solveTP(side, pts, c); if (t != null) pts[1].p = t; }   // a bracket target is kept as it is
     out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, ...(auto ? {} : { off: true }), pos: link(o, o.niftyExits.find(l => (l - o.spotIn!) * dir < 0)) } });
   }
@@ -364,8 +373,8 @@ export function barsBetween<T extends { g: number }>(bars: T[], n: number, g0: n
   return bars.slice(lower(g0), lower(g1));
 }
 /** ₹ P&L of a patch's contract if its premium is `prem` now (sign by Buy/Sell, charges if on). */
-export function pnlAt(r: Pick<PatchPlan, 'c' | 'pe' | 'q'>, prem: number, charges: boolean, rates?: ChargeRates): number {
-  const buy = r.c.side === 'buy', gross = (buy ? 1 : -1) * (prem - r.pe) * r.q; if (r.c.type === 'FUT') return Math.round(gross);
+export function pnlAt(r: Pick<PatchPlan, 'c' | 'pe' | 'q'> & { w?: number }, prem: number, charges: boolean, rates?: ChargeRates): number {
+  const buy = r.c.side === 'buy', gross = (buy ? 1 : -1) * (prem - r.pe) * r.q * (r.w ?? 1); if (r.c.type === 'FUT') return Math.round(gross);
   return Math.round(charges ? gross - (buy ? roundTripCharges(r.pe, prem, r.q, rates).total : roundTripCharges(prem, r.pe, r.q, rates).total) : gross);
 }
 

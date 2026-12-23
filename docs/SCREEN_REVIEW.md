@@ -101,6 +101,12 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Option Chain: "Vol" button (0.42.0) | Naya ✓ | Har strike mein aaj kitne lots bane. |
 | Lab tab aur Master Control: Size of the market (0.42.0) | Naya ✓ | Futures aur options ke roz ke crore khud badlo. Multiplayer mein server update ke baad. |
 | Ranking: Where the money went (0.42.0) | Improve ✓ | Players aur bots alag list, alag scale. Pehle bots ke crore ke saamne players ki line dikhti hi nahi thi. |
+| Upar: NIFTY ▾ / NAS100 ▾ (0.43.0) | Naya ✓ | Market yahin se badlo. Har market ka account, drawings aur journal alag; jo chhoda woh wahin ruka milta hai. Sab device par ek hi market khulta hai. |
+| NAS100 ka Trade tab (0.43.0) | Naya ✓ | Buy/Sell par live ask aur bid, beech mein spread. Lots 0.1 se. TP/SL Price, Points ya $ mein. Order se pehle margin aur TP/SL par $ aur ₹. |
+| NAS100: Account card (0.43.0) | Naya ✓ | Balance, equity, used aur free margin, aur kis daam par sab band ho jayega. |
+| NAS100 mein Chain tab, CE/PE button (0.43.0) | Remove ✓ | NAS100 mein options hain hi nahi. NIFTY mein sab waisa hi hai. |
+| Lab tab aur Master Control → Markets (0.43.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Rate aur margin tabhi badlenge jab koi position ya order khula na ho. |
+| Daam ki patti par labels (0.43.0) | Improve ✓ | Paas-paas ke daam ab ek doosre ko nahi dhakte. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |
 | Exit: poora, hissa, sab (0.36.0) | Naya ✓ | Ek click = poora exit. Teer se hissa. "Exit all" ek sawaal ke baad. |

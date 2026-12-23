@@ -13,6 +13,7 @@ export interface LotInput {
   balance: number | null; // available balance; null = pata nahi
   freezeQty: number;      // ek order mein max qty (abhi 1,800)
   perLot?: number;        // futures (0.35.0): ek lot ka margin; bina iske entry premium × lot size
+  step?: number;          // sabse chhota kadam lots ka (0.43.0: NAS100 mein 0.1); bina iske poore lots
 }
 export interface LotResult {
   lots: number; nRisk: number; nFund: number | null; bind: 'risk' | 'paise';
@@ -22,8 +23,9 @@ export interface LotResult {
 
 export function suggestLots(i: LotInput): LotResult {
   const riskPerLot = (i.entryPrem - i.slPrem) * i.lotSize;
-  const nRisk = riskPerLot > 0 ? Math.floor(i.maxLoss / riskPerLot) : 0;
-  const cost = i.perLot ?? i.entryPrem * i.lotSize, nFund = i.balance == null ? null : Math.floor(i.balance / cost);
+  const st = i.step ?? 1, whole = (x: number) => (st === 1 ? Math.floor(x) : Math.round(Math.floor(x / st + 1e-9) * st * 1e4) / 1e4);
+  const nRisk = riskPerLot > 0 ? whole(i.maxLoss / riskPerLot) : 0;
+  const cost = i.perLot ?? i.entryPrem * i.lotSize, nFund = i.balance == null ? null : whole(i.balance / cost);
   const lots = Math.max(0, nFund == null ? nRisk : Math.min(nRisk, nFund));
   const bind = nFund != null && nFund < nRisk ? 'paise' : 'risk';
   const risk = Math.round(riskPerLot * lots);

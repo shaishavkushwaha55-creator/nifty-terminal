@@ -81,7 +81,7 @@ export function AlertsTab({ prefs, onChange, onSounds }: { prefs: AlertPrefs; on
   return (<>
     <h3>Patch alerts</h3>
     <label className="check"><input type="checkbox" checked={prefs.on} onChange={e => set({ on: e.target.checked })} /> Alerts on</label>
-    <p className="muted small">Every patch is watched from its start to its end, on every device (a device that follows the market rings too). The bell on a patch turns only that patch off. A level rings again only after NIFTY has moved away from it by a quarter of the entry-to-SL distance (at least 5 points) and come back.</p>
+    <p className="muted small">Every patch is watched from its start to its end, on every device (a device that follows the market rings too). The bell on a patch turns only that patch off. A level rings again only after price has moved away from it by a quarter of the entry-to-SL distance (at least 5 points) and come back.</p>
     <h3>Which alerts</h3>
     <div className="al-kinds">
       {ALERT_KINDS.map(k => (

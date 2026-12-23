@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import { PUBLIC_EVENTS, REAL_SIZE, SMART_DEFAULTS, type LabControls } from '../core/sim/lab';
-import { SizeEditor, Turnover } from './Market';
+import { ContractsToday, SizeEditor, Turnover } from './Market';
+import { FxEditor } from './FxSettings';
+import type { FxPrefs } from '../core/markets';
 
 const KIND: Record<string, string> = {
   open: 'Open', news: 'News', bignews: 'Big news', flash: 'Flash move', cascade: 'Stop cascade', liq: 'Liquidity',
@@ -20,9 +22,9 @@ const SLIDERS: { key: SliderKey; label: string; hint: string; min: number }[] = 
 ];
 
 /** locked: this device only follows the market (0.27.1): events and strengths are shown, but made on the device that runs it. */
-interface Props { src: SimSource; xray: boolean; tickKey: number; locked?: boolean }
+interface Props { src: SimSource; xray: boolean; tickKey: number; locked?: boolean; /** another rate, lot, margin or commission for this market (0.43.0); gives why not */ onMoney?: (v: FxPrefs) => string | null }
 
-export function MarketLab({ src, xray, tickKey, locked }: Props) {
+export function MarketLab({ src, xray, tickKey, locked, onMoney }: Props) {
   const [ctl, setCtl] = useState<LabControls>(() => src.controls());
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -72,6 +74,9 @@ export function MarketLab({ src, xray, tickKey, locked }: Props) {
 
       {ctl.fut != null && <><h3>Size of the market</h3>
         <SizeEditor value={{ fut: ctl.fut, opt: ctl.opt ?? REAL_SIZE.opt }} live="A change counts from now on: what has happened stays." onSave={v => { flush(); src.setControls(v ?? { ...REAL_SIZE }); setCtl(src.controls()); setMsg('The size of the market is changed.'); }} /></>}
+      {src.fx && onMoney && <><h3>Size and money of this market</h3>
+        <FxEditor def={src.def} value={{ ...src.mk.fx, volume: ctl.per ?? src.mk.fx.volume }} busy={locked} save="Save for this market" note="The rate is fixed while the market runs, so your balance moves only with your trades. It, the lot, the margin and the commission can be changed while no position and no order is open; the contracts at any time."
+          onSave={v => { flush(); const no = onMoney(v); setCtl(src.controls()); return no; }} /></>}
 
       <h3>Random events</h3>
       <div className="lab-freq">
@@ -95,7 +100,7 @@ export function MarketLab({ src, xray, tickKey, locked }: Props) {
       {msg && <p className="note" role="status">{msg}</p>}
       </fieldset>
 
-      <Turnover src={src} />
+      <Turnover src={src} /><ContractsToday src={src} />
       <h3>Market events</h3>
       {!xray && <p className="note">Hidden moves (stop hunts, icebergs, Big Player programs) appear here only when X-ray is on.</p>}
       <ol className="lab-events">

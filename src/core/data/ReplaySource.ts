@@ -4,7 +4,7 @@ import { WD, shownZone, wallOf } from '../time';
 import type { ChartFeed } from '../../chart/Chart';
 import { TICKS, makeReplay, type ReplayMarket, type ReplayState, type ReplayTf } from '../sim/replay';
 import type { Market } from '../sim/market';
-import type { Tick } from './DataSource';
+import type { OrderRequest, Tick } from './DataSource';
 import { SimSource, type ClosedTrade, type SessionInfo } from './SimSource';
 
 /** What one step shows: a whole candle of the chart, or one minute of it. */
@@ -34,7 +34,7 @@ export class ReplaySource extends SimSource {
   // ----- the clock: a finished minute reads as the next minute's :00, one in progress as its own seconds -----
   /** Seconds of the last minute that are shown; 60 when it is finished. */
   private get secs() { return Math.floor(this.rm.shown() * 60 / TICKS); }
-  get atClose() { return this.rm.now().m === this.rm.DAY - 1 && this.secs === 60; }
+  get atClose() { const n = this.rm.now(); return n.m === this.rm.lenOf(n.d) - 1 && this.secs === 60; }
   private get hm() { return this.rm.clock(this.rm.S.cursor, this.secs); }
   private get hms() { return this.rm.clock(this.rm.S.cursor, this.secs, true); }
   tick(): Tick {
@@ -48,9 +48,11 @@ export class ReplaySource extends SimSource {
   dayStamp() { return this.rm.dayStamp(); }
   /** "Thu 14 Mar '24 · 10:35". */
   label() { const g = this.rm.S.cursor; return `${WD[wallOf(shownZone(), this.rm.utc(g)).wd]} ${this.rm.date(g, true)} · ${this.playing || this.secs % 60 ? this.hms : this.hm}`; }
+  /** The book of the past is not known: an order pays the best price. */
+  dealPrice(i: OrderRequest['instrument'], side: number) { const q = this.quote(i); return side > 0 ? q.ask : q.bid; }
   /** The replay of a competition shows its order flow too (0.36.0). */
   get hasFlow() { return this.parent.hasFlow; }
-  chartFeed(): ChartFeed { return { ...super.chartFeed(), label: this.parent.multi ? 'NIFTY MULTI' : 'NIFTY SIM', isLive: () => false, stops: () => null, book: () => null }; }
+  chartFeed(): ChartFeed { return { ...super.chartFeed(), label: `${this.def.name} ${this.parent.multi ? 'MULTI' : 'SIM'}`, isLive: () => false, stops: () => null, book: () => null }; }
 
   // ----- moving -----
   /** The chart follows every movement; everything else on the screen is told by emit(), ten times a second while it plays. */

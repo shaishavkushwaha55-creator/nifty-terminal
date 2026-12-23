@@ -29,7 +29,7 @@ import { CHART_TYPES, RANGES, lookOf, type ChartType } from '../chart/look';
 import { favPreset, favTool, groupOf, isLocked, lockAll, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
-import { barsBetween, contractText, futuresContract, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, sinceFill, pnlAt, type MonitorRow, pts as ptsText, signedRupees, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
+import { barsBetween, contractText, futuresContract, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, sinceFill, pnlAt, type MonitorRow, pts as ptsText, signedMoney, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
 import { openPnl } from '../core/calc/pnl';
 import type { Drawing } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
@@ -158,7 +158,7 @@ export function ChartPanel(p: Props) {
         const ps = positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
         if (ps) pnl = Math.round(r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges));
       } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges, m.rates);
-      out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
+      out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c, m.name).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
         pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr, ...(d.patch.pos && !positions.find(x => x.key === d.patch!.pos!.key)?.sl ? { noSl: true } : {}) });
     }
@@ -232,7 +232,7 @@ export function ChartPanel(p: Props) {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.every().map(x => x.patch?.pid)),
         contract: P.futures ? futuresContract(kind) : pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' as const } : null, lots: null, inTrade: false };
-      const pts = newPatchPoints(kind, at, P.risk.rr, m.day);
+      const pts = newPatchPoints(kind, at, P.risk.rr, m.day, m.stop, m.dayLen);
       const tp = tpForRupeeRR(geoOf(kind, pts), patch, m, P.risk); if (tp != null) pts[1].p = tp;          // RR in ₹, like the panel shows it
       return { pts, patch };
     };
@@ -246,10 +246,10 @@ export function ChartPanel(p: Props) {
       return {
         ...(x && sides ? { live: { key: x.key, ...sides, can: !why, why } } : {}), slLock: !!sides?.sl && r.slNet > 0,
         pid: d.patch.pid, inTrade: d.patch.inTrade || r.mode === 'POSITION', warn: !r.rrOk, isDefault: r.isDefault, linked: r.mode === 'POSITION', closed: !!d.patch.closed,
-        result: (() => { const x = d.patch.closed ? d.patch.pos?.res : null; if (!x) return null; const v = x[0] - (cbs.current.risk.charges ? x[1] : 0); return { text: signedRupees(v), up: v >= 0 }; })(),
-        tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedRupees(r.tpNet)}${fut ? '' : ` · ${at(r.tpLate, r.tpT)}`}`, tpPos: r.tpNet >= 0,
-        slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedRupees(r.slNet)}${fut ? '' : ` · ${at(r.slLate, r.slT)}`}`, slPos: r.slNet >= 0,
-        chip: `${d.patch.pid} · ${fut ? `FUT ${geo.side === 'long' ? 'long' : 'short'}` : `${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''}`} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
+        result: (() => { const x = d.patch.closed ? d.patch.pos?.res : null; if (!x) return null; const v = x[0] - (cbs.current.risk.charges ? x[1] : 0); return { text: signedMoney(v, m), up: v >= 0 }; })(),
+        tpL1: `TP ${ptsText(geo.tp)} · ${ptsText(r.a)} pts`, tpL2: `${signedMoney(r.tpNet, m)}${fut ? '' : ` · ${at(r.tpLate, r.tpT)}`}`, tpPos: r.tpNet >= 0,
+        slL1: `SL ${ptsText(geo.sl)} · ${ptsText(r.b)} pts`, slL2: `${signedMoney(r.slNet, m)}${fut ? '' : ` · ${at(r.slLate, r.slT)}`}`, slPos: r.slNet >= 0,
+        chip: `${d.patch.pid} · ${fut ? `${m.fx ? '' : 'FUT '}${geo.side === 'long' ? 'long' : 'short'}` : `${r.c.K.toLocaleString('en-IN')} ${r.c.type}${r.c.side === 'sell' ? ' sell' : ''}`} ×${r.lots} lots · RR ${Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}`, chipMode: r.mode,
         tpAvgG: r.tpLate ? null : geo.g0 + r.h.tTP, slAvgG: r.slLate ? null : geo.g0 + r.h.tSL,
         ruler: `${w(geo.g0)} → ${w(geo.g1)} · ${minutesText(r.dur)}   SL avg ${avg(r.slLate, r.h.tSL)}   TP avg ${avg(r.tpLate, r.h.tTP)}`
       };
@@ -546,7 +546,8 @@ export function ChartPanel(p: Props) {
           {RANGES.map(r => <button key={r.id} title={r.title} onClick={() => showRange(r.id)}>{r.label}</button>)}
           <span className="db-sep v" /><button className="rb-go" onClick={p.onGoTo} aria-label="Go to date" title={`Go to date${keyText('goto') ? ` (${keyText('goto')})` : ''}`}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M9 15h6M12.5 12.5L15 15l-2.5 2.5" /></svg></button>
           <span className="spacer" />
-          {lookOf(p.chart.look).quick && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>Buy {ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
+          {lookOf(p.chart.look).quick && p.src.fx && (() => { const q = p.src.quote({ type: 'FUT' }); return <>{([['buyce', 'Buy', q.ask, 'up'], ['buype', 'Sell', q.bid, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: ${t.toLowerCase()} ${p.src.def.name} at market${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{t} <b className="mono">{v.toLocaleString('en-IN')}</b></button>)}</>; })()}
+          {lookOf(p.chart.look).quick && !p.src.fx && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>Buy {ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
           <span className="spacer" />
           {([['percent', '%', 'Percent scale: change since the first candle on the screen'], ['log', 'log', 'Logarithmic scale']] as const).map(([m, l, t]) => <button key={m} className={lookOf(p.chart.look).scale === m ? 'on' : ''} aria-pressed={lookOf(p.chart.look).scale === m} title={t} onClick={() => p.onChart({ look: { ...p.chart.look, scale: lookOf(p.chart.look).scale === m ? 'linear' : m } })}>{l}</button>)}
           <button aria-label="Automatic price scale" title="Automatic price scale: all candles on the screen are in sight (double-click the price axis)" onClick={() => charts.current[act]?.autoScale()}>auto</button>

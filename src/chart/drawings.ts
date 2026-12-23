@@ -1,7 +1,7 @@
 // Drawing tools (Stage 1, app 0.9.0). The model only: the chart renders and edits it, React lists it.
 // Every point is anchored to time and price, not to a bar number: g = global minute (trading day × 375 + minute
 // of the session, the same g the bars carry). So a line drawn on 5m sits at the same time on 15m, 1h or D.
-import { USUAL, tfClass } from './timeframes';
+import { SESSION, USUAL, tfClass } from './timeframes';
 import type { TF } from './Chart';
 import type { PatchData } from '../core/patch';
 
@@ -33,8 +33,8 @@ export type ToolOpts = Record<string, OptValue>;
  *  (inside a rectangle: top / middle / bottom). Missing = where labels always were. */
 export type TextH = 'left' | 'center' | 'right';
 export type TextV = 'top' | 'middle' | 'bottom';
-/** A time span in market minutes, as the measure shows it: 45m, 2h 15m, 3d 2h (d = trading sessions of 375 minutes). */
-export function spanText(min: number, day = 375): string {
+/** A time span in market minutes, as the measure shows it: 45m, 2h 15m, 3d 2h (d = trading sessions). */
+export function spanText(min: number, day = SESSION.day): string {
   const m = Math.round(Math.abs(min)); if (m < 60) return `${m}m`;
   if (m < day) { const h = Math.floor(m / 60), r = m % 60; return r ? `${h}h ${r}m` : `${h}h`; }
   const d = Math.floor(m / day), h = Math.round((m % day) / 60); return h ? `${d}d ${h}h` : `${d}d`;
@@ -447,31 +447,34 @@ export function extendRay(a: Pt, b: Pt, w: number, h: number): Pt {
 }
 
 // ---------- time anchors ----------
-/** A session has 375 minutes. On 1h and 4h its last candle is shorter (15 and 135 minutes), so candles that are still to
- *  come are counted session by session: a point in the empty space on the right sits exactly on a coming candle (0.29.0). */
-const DAYM = 375;
+/** A session of NIFTY has 375 minutes. On 1h and 4h its last candle is shorter (15 and 135 minutes), so candles that are still to
+ *  come are counted session by session: a point in the empty space on the right sits exactly on a coming candle (0.29.0). A day that ends early has
+ *  fewer of them (0.43.0). */
+const barsIn = (day: number, span: number) => Math.max(1, Math.ceil(SESSION.len(day) / span));
 function slotOf(g: number, span: number) {
-  const day = Math.floor(g / DAYM), m = g - day * DAYM, s = Math.floor(m / span), start = s * span;
-  return { day, s, f: (m - start) / Math.min(span, DAYM - start) };
+  const day = Math.floor(g / SESSION.day), m = g - day * SESSION.day, s = Math.floor(m / span), start = s * span;
+  return { day, s, f: (m - start) / Math.max(1, Math.min(span, SESSION.len(day) - start)) };
 }
 /** The time `k` candles after the candle that starts at g0 (k may have a fraction). */
 export function gAfter(g0: number, k: number, span: number): number {
-  const per = Math.ceil(DAYM / span), a = slotOf(g0, span), k0 = Math.floor(k), n = a.s + k0, day = a.day + Math.floor(n / per), start = (((n % per) + per) % per) * span;
-  return day * DAYM + start + (k - k0) * Math.min(span, DAYM - start);
+  const a = slotOf(g0, span), k0 = Math.floor(k); let n = a.s + k0, day = a.day, per = barsIn(day, span);
+  while (n >= per) { n -= per; per = barsIn(++day, span); }
+  while (n < 0) n += barsIn(--day, span);
+  const start = n * span; return day * SESSION.day + start + (k - k0) * Math.min(span, SESSION.len(day) - start);
 }
 /** How many candles after g0 (a candle's start) a time is. */
 export function candlesAfter(g0: number, g: number, span: number): number {
-  const per = Math.ceil(DAYM / span), a = slotOf(g0, span), b = slotOf(g, span);
-  return (b.day - a.day) * per + (b.s - a.s) + b.f;
+  const a = slotOf(g0, span), b = slotOf(g, span); let n = b.s - a.s + b.f;
+  for (let d = a.day; d < b.day; d++) n += barsIn(d, span); for (let d = b.day; d < a.day; d++) n -= barsIn(d, span); return n;
 }
-/** NIFTY moves in steps of 0.05: every point of a drawing sits on such a price (0.29.0). */
-export const tickP = (p: number) => Math.round(Math.round(p * 20) * 5) / 100;
+/** Prices move in steps (NIFTY: 0.05): every point of a drawing sits on such a price (0.29.0). */
+export const tickP = (p: number) => { const k = Math.round(1 / SESSION.step); return Math.round(Math.round(p * k) * (100 / k)) / 100; };
 export interface BarLike { g: number }
 /** Fractional bar index for a time (g). Past the last bar: continues at the last bar spacing. */
 export function indexOfG(B: BarLike[], n: number, g: number, span: number): number {
   if (n <= 0) return 0;
   if (g <= B[0].g) return (g - B[0].g) / spanAt(B, n, 0, span);
-  if (g >= B[n - 1].g) return n - 1 + (span < DAYM ? candlesAfter(B[n - 1].g, g, span) : (g - B[n - 1].g) / spanAt(B, n, n - 1, span));
+  if (g >= B[n - 1].g) return n - 1 + (span < SESSION.day ? candlesAfter(B[n - 1].g, g, span) : (g - B[n - 1].g) / spanAt(B, n, n - 1, span));
   let lo = 0, hi = n - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (B[mid].g <= g) lo = mid; else hi = mid; }
   return lo + (g - B[lo].g) / (B[hi].g - B[lo].g);
@@ -480,7 +483,7 @@ export function indexOfG(B: BarLike[], n: number, g: number, span: number): numb
 export function gOfIndex(B: BarLike[], n: number, idx: number, span: number): number {
   if (n <= 0) return 0;
   if (idx <= 0) return B[0].g + idx * spanAt(B, n, 0, span);
-  if (idx >= n - 1) return span < DAYM ? gAfter(B[n - 1].g, idx - (n - 1), span) : B[n - 1].g + (idx - (n - 1)) * spanAt(B, n, n - 1, span);
+  if (idx >= n - 1) return span < SESSION.day ? gAfter(B[n - 1].g, idx - (n - 1), span) : B[n - 1].g + (idx - (n - 1)) * spanAt(B, n, n - 1, span);
   const i = Math.floor(idx);
   return B[i].g + (idx - i) * (B[i + 1].g - B[i].g);
 }

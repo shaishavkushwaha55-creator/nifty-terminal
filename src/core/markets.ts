@@ -19,14 +19,18 @@ export interface MarketDef {
   options: boolean;
   /** Margin as a part of the position's value (null: as the Indian exchange asks for it, arena/margin.ts), and the part of it below which everything is closed. */
   margin: number | null; closeOut: number;
-  /** Commission and fees for one lot and one side, in its own money (Micro E-mini: $0.39 to a discount broker, $0.35 to the exchange and the NFA). null: the Indian futures charges. */
+  /** The usual commission for one lot and one side, in its own money; the owner can set another one. null: the Indian futures charges. */
   fee: number | null;
   /** Contracts traded on an average day (null: what the bots happen to trade). It decides how large the bots' orders are, it is never drawn by itself. */
   volume: number | null;
   /** Volume through the day against its average: m minutes after the opening of a session of n minutes. */
   busy: ((m: number, n: number) => number) | null;
   /** Five years of history: price at its start (null: as it comes) and at its end, its last day, volatility of a day against NIFTY's. */
-  history: { from: number | null; to: number; last: string; vol: number };
+  history: { from: number | null; to: number; last: string; vol: number; /** trading days of one-minute candles; absent: as many as NIFTY has */ days?: number };
+  /** Points that a new patch puts its stop away from the entry. */
+  stop: number;
+  /** How the live market moves (sim/engine.ts: EngineMarket); absent: as NIFTY does. */
+  live?: { vol: number; news: number; night: number };
 }
 
 // ---------------------------------------------------------------- the calendar of the US exchanges
@@ -53,13 +57,15 @@ export const usEarly = (day: string) => us(Number(day.slice(0, 4))).early.has(da
 /** Heavy after the opening and before the close, light around midday: the shape of a US index future's day session. On average 1. */
 const usShape = (x: number) => 0.6 + 1.75 * Math.exp(-x * 390 / 32) + 1.15 * Math.exp(-(1 - x) * 390 / 24), usMean = (() => { let s = 0; for (let m = 0; m < 390; m++) s += usShape((m + 0.5) / 390); return s / 390; })();
 export const MARKETS: Record<MarketId, MarketDef> = {
-  nifty: { id: 'nifty', name: 'NIFTY', full: 'NIFTY 50', zone: 'Asia/Kolkata', open: 555, minutes: 375, holiday: d => NSE_HOLIDAYS.has(d), short: () => null, money: '₹', pointValue: 65, minLot: 1, lotStep: 1, unit: 'lots', step: 1, options: true, margin: null, closeOut: 0.5, fee: null, volume: null, busy: null, history: { from: null, to: 24000, last: '2026-11-27', vol: 1 } },
-  nas100: { id: 'nas100', name: 'NAS100', full: 'Nasdaq-100 (Micro E-mini)', zone: 'America/New_York', open: 570, minutes: 390, holiday: usHoliday, short: d => (usEarly(d) ? 210 : null), money: '$', pointValue: 1, minLot: 0.1, lotStep: 0.1, unit: 'contracts', step: 1, options: false, margin: 0.05, closeOut: 0.5, fee: 0, volume: 3_000_000, busy: (m, n) => usShape((m + 0.5) / n) / usMean, history: { from: 16000, to: 27900, last: '2026-12-21', vol: 1.25 } }
+  nifty: { id: 'nifty', name: 'NIFTY', full: 'NIFTY 50', zone: 'Asia/Kolkata', open: 555, minutes: 375, holiday: d => NSE_HOLIDAYS.has(d), short: () => null, money: '₹', pointValue: 65, minLot: 1, lotStep: 1, unit: 'lots', step: 1, options: true, margin: null, closeOut: 0.5, fee: null, volume: null, busy: null, history: { from: null, to: 24000, last: '2026-11-27', vol: 1 }, stop: 30 },
+  nas100: { id: 'nas100', name: 'NAS100', full: 'Nasdaq-100 (Micro E-mini)', zone: 'America/New_York', open: 570, minutes: 390, holiday: usHoliday, short: d => (usEarly(d) ? 210 : null), money: '$', pointValue: 1, minLot: 0.1, lotStep: 0.1, unit: 'contracts', step: 1, options: false, margin: 0.05, closeOut: 0.5, fee: 0, volume: 3_000_000, busy: (m, n) => usShape((m + 0.5) / n) / usMean, history: { from: 16000, to: 27900, last: '2026-12-21', vol: 1.25, days: 1256 }, stop: 40, live: { vol: 1.1, news: 1.25, night: 0.0055 } }
 };
 /** ₹ for one $: the interbank close of 18 December 2026. It can be changed; a market keeps the rate it started with. */
 export const USD_INR = 92.35;
-/** What the owner can change (Master Control), within these limits. */
-export interface FxPrefs { rate: number; /** contracts one lot is: a point of one lot is worth so many dollars */ lot: number; /** % of the position's value */ margin: number; /** contracts a day */ volume: number }
-export const FX_DEFAULTS: FxPrefs = { rate: USD_INR, lot: 1, margin: 5, volume: 3_000_000 };
-export const FX_LIMITS: Record<keyof FxPrefs, [number, number]> = { rate: [20, 300], lot: [0.1, 100], margin: [1, 50], volume: [200_000, 20_000_000] };
-export function fxPrefsOf(saved: unknown): FxPrefs { const s = (saved && typeof saved === 'object' ? saved : {}) as Partial<FxPrefs>, out = { ...FX_DEFAULTS }; for (const k of Object.keys(FX_DEFAULTS) as (keyof FxPrefs)[]) { const v = Number(s[k]), [a, b] = FX_LIMITS[k]; if (v >= a && v <= b) out[k] = v; } return out; }
+/** What the owner can change (Master Control, and the Lab of a private market): a new market or competition starts with it. */
+export interface FxPrefs { rate: number; /** contracts one lot is: a point of one lot is worth so many dollars */ lot: number; /** % of the position's value */ margin: number; /** $ of commission for one lot and one side */ fee: number; /** contracts a day */ volume: number }
+export const FX_KEYS = ['rate', 'lot', 'margin', 'fee', 'volume'] as const;
+export const fxDefaults = (d: MarketDef): FxPrefs => ({ rate: USD_INR, lot: 1, margin: (d.margin ?? 0.05) * 100, fee: d.fee ?? 0, volume: d.volume ?? 1_000_000 });
+export const fxLimits = (d: MarketDef): Record<keyof FxPrefs, [number, number]> => { const v = d.volume ?? 1_000_000; return { rate: [20, 300], lot: [0.1, 100], margin: [1, 50], fee: [0, 100], volume: [Math.round(v / 15), Math.round(v * 20 / 3)] }; };
+/** What was saved, each value inside its limits, else as it is usual in this market. */
+export function fxPrefsOf(saved: unknown, d: MarketDef): FxPrefs { const s = (saved && typeof saved === 'object' ? saved : {}) as Partial<FxPrefs>, out = fxDefaults(d), lim = fxLimits(d); for (const k of FX_KEYS) { const v = Number(s[k]), [a, b] = lim[k]; if (s[k] != null && v >= a && v <= b) out[k] = v; } return out; }

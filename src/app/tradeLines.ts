@@ -6,7 +6,7 @@ import type { TF, TradeAction } from '../chart/Chart';
 import type { ExitMark, TradeMark } from '../chart/tradeLines';
 import { crossed, wrongSide, type ExitAt, type ExitChange, type ExitKind } from '../core/exits';
 import { openPnl } from '../core/calc/pnl';
-import { DEFAULT_SL_POINTS, autoPatchPoints, futuresContract, geoOf, levelForPremium, nextPid, planPatch, pnlAt, pts, signedRupees, type PatchContract, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { DEFAULT_SL_POINTS, autoPatchPoints, futuresContract, geoOf, levelForPremium, nextPid, planPatch, pnlAt, pts, signedMoney, signedRupees, type PatchContract, type PatchMarket, type RiskPrefs } from '../core/patch';
 
 type Pos = ReturnType<SimSource['positionsDetailed']>[number]; type Ord = ReturnType<SimSource['openOrders']>[number];
 export interface Trades { src: SimSource; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; can: boolean; /** the chart's timeframe, for a patch that is made here */ tf?: TF }
@@ -29,7 +29,7 @@ export const whyNot = (t: Trades) => (!t.can ? 'Another device runs this market,
 /** Puts the patch of an open trade on the chart or takes it off. The trade, its target and its stop are not touched (0.40.0). */
 export function showPatch(t: Trades, x: Pos, on: boolean): string | null {
   const d = patchesOf(t.ds.every(), x); if (d) { const { off: _, ...rest } = d.patch!; void _; t.ds.update(d.id, { patch: on ? rest : { ...rest, off: true }, ...(on ? { hidden: false } : {}) }); return d.id; }
-  if (!on || x.g0 == null || x.spotIn == null) return null; const now = new Date().toISOString(), id = newId(), side = x.up ? 'long' as const : 'short' as const, c: PatchContract = isFut(x) ? futuresContract(side) : contract(x), pts = autoPatchPoints(side, x.g0, x.spotIn, [levelOf(t, x, x.tp), levelOf(t, x, x.sl)].filter((v): v is number => v != null), t.risk.rr, t.m.day);
+  if (!on || x.g0 == null || x.spotIn == null) return null; const now = new Date().toISOString(), id = newId(), side = x.up ? 'long' as const : 'short' as const, c: PatchContract = isFut(x) ? futuresContract(side) : contract(x), pts = autoPatchPoints(side, x.g0, x.spotIn, [levelOf(t, x, x.tp), levelOf(t, x, x.sl)].filter((v): v is number => v != null), t.risk.rr, t.m.day, t.m.stop, t.m.dayLen);
   t.ds.add({ id, kind: side, pts, style: { ...DEFAULT_STYLE }, patch: { pid: nextPid(t.ds.every().map(q => q.patch?.pid)), contract: c, lots: null, inTrade: true, pos: { key: x.key, g0: x.g0, in: x.spotIn, ...(x.n ? { n: x.n } : {}) } }, folder: null, hidden: false, locked: false, tfs: null, tf0: t.tf ?? 5, created: now, updated: now }); return id;
 }
 /** A side of a patch is switched on (a real target or stop at the level where the side stands) or off (the order goes, the drawing stays). */
@@ -43,17 +43,19 @@ export async function switchExit(t: Trades, x: Pos, kind: ExitKind, on: boolean,
 const nowOf = (t: Trades, x: { type: string }) => (isFut(x) ? t.src.quote({ type: 'FUT' }).ltp : t.src.tick().spot);
 /** Where a target or stop stands on the chart (a premium: the level where the option is worth that). */
 export const levelOf = (t: Trades, x: Pos, e: ExitAt | null): number | null => (!e ? null : !e.prem ? e.v : x.spotIn == null ? null : levelForPremium(t.m, contract(x), e.v, x.spotIn, x.g0 ?? t.m.now));
+/** ₹ that a point of one unit is worth: 1 in NIFTY. */
+const worth = (t: Trades) => t.m.fx?.value ?? 1;
 /** ₹ of the whole position at this chart level: futures by points × quantity, options as their patch works it out. */
 function rupeesAt(t: Trades, x: Pos, kind: ExitKind, level: number): number {
-  if (isFut(x)) return (level - x.avg) * x.qty; const d = patchOf(t.ds, x); if (!d) return pnlAt({ c: contract(x), pe: x.avg, q: Math.abs(x.qty) }, t.m.prem(contract(x), level, t.m.now), t.risk.charges, t.m.rates);
+  if (isFut(x)) return (level - x.avg) * x.qty * worth(t); const d = patchOf(t.ds, x); if (!d) return pnlAt({ c: contract(x), pe: x.avg, q: Math.abs(x.qty) }, t.m.prem(contract(x), level, t.m.now), t.risk.charges, t.m.rates);
   const g = geoOf(d.kind as 'long' | 'short', d.pts), r = planPatch({ ...g, [kind]: level }, d.patch, t.m, t.risk); return kind === 'tp' ? r.tpNet : r.slNet;
 }
-const mark = (kind: ExitKind, level: number, points: number, rs: number, own?: string): ExitMark => { const K = kind.toUpperCase(); return { level, up: rs >= 0, text: `${K} ${own ?? f(level)} · ${sgn(points)} pts · ${signedRupees(rs)}`, short: `${K} ${signedRupees(rs)}` }; };
-export function exitMark(t: Trades, x: Pos, kind: ExitKind, level: number, own?: string): ExitMark { return mark(kind, level, (level - (x.spotIn ?? level)) * (x.up ? 1 : -1), rupeesAt(t, x, kind, level), own); }
-/** A level for the button TP or SL pressed without a drag: where the patch suggests it, else 30 points away. */
+const mark = (t: Trades, kind: ExitKind, level: number, points: number, rs: number, own?: string): ExitMark => { const K = kind.toUpperCase(); return { level, up: rs >= 0, text: `${K} ${own ?? f(level)} · ${sgn(points)} pts · ${signedMoney(rs, t.m)}`, short: `${K} ${signedRupees(rs)}` }; };
+export function exitMark(t: Trades, x: Pos, kind: ExitKind, level: number, own?: string): ExitMark { return mark(t, kind, level, (level - (x.spotIn ?? level)) * (x.up ? 1 : -1), rupeesAt(t, x, kind, level), own); }
+/** A level for the button TP or SL pressed without a drag: where the patch suggests it, else the market's usual stop distance away. */
 function suggest(t: Trades, kind: ExitKind, x: Pos): number {
   const now = nowOf(t, x), d = patchOf(t.ds, x); if (d) return d.pts[kind === 'tp' ? 1 : 2].p;      // when the price has passed it, the player is asked to move it first
-  return now + (x.up ? 1 : -1) * (kind === 'tp' ? DEFAULT_SL_POINTS * t.risk.rr : -DEFAULT_SL_POINTS);
+  const far = t.m.stop ?? DEFAULT_SL_POINTS; return now + (x.up ? 1 : -1) * (kind === 'tp' ? far * t.risk.rr : -far);
 }
 
 export function tradeMarks(t: Trades): TradeMark[] {
@@ -64,12 +66,12 @@ export function tradeMarks(t: Trades): TradeMark[] {
     out.push({
       key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can, ...(q ? { busy: true } : {}), ...(patchOf(t.ds, x) ? {} : { bare: true }), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
       title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${n}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${n}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${n}${of}` : `${name} ×${n}${of}`,
-      pnl: `${fut ? '' : 'NIFTY '}${sgn(move)}${fut ? ' pts' : ''} · ${signedRupees(rs)}`, pnlShort: signedRupees(rs),
+      pnl: `${fut ? '' : 'NIFTY '}${sgn(move)}${fut ? ' pts' : ''} · ${signedMoney(rs, t.m)}`, pnlShort: signedRupees(rs),
       at: (kind, level) => ({ ...exitMark(t, x, kind, level), bad: crossed(kind, level, now, x.up, f) })
     });
   }
   for (const o of src.openOrders()) {
-    if ((o.exit && !o.adv) || o.working || o.inst !== 'FUT') continue;  /* an order that is filling shows on the position it makes */ const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(kind, level, (level - price) * dir, (level - price) * dir * o.qty);
+    if ((o.exit && !o.adv) || o.working || o.inst !== 'FUT') continue;  /* an order that is filling shows on the position it makes */ const key = 'o' + o.id, q = asked.get(key), price = q?.price ?? o.price ?? o.trigger ?? 0, dir = o.side > 0 ? 1 : -1, at = (kind: ExitKind, level: number) => mark(t, kind, level, (level - price) * dir, (level - price) * dir * o.qty * worth(t));
     const show = (kind: ExitKind) => { const v = q && q[kind] !== undefined ? q[kind]! : kind === 'tp' ? o.tgt : o.stop; return v == null ? null : at(kind, v); };
     out.push({ key, kind: 'order', dir, level: price, g0: null, step, can, ...(q ? { busy: true } : {}), tp: show('tp'), sl: show('sl'), up: null, pnl: '', pnlShort: '', ...(o.adv ? { plain: true, small: true } : {}), title: `${o.adv ? 'LADDER ' : ''}${o.side > 0 ? 'BUY' : 'SELL'} ${o.type === 'SL' ? 'STOP' : o.adv ? '' : 'LIMIT '}${o.type === 'SL' ? ' ' : ''}${lotsWord(o.qty / src.lotSize)} @ ${f(price)}${o.off ? ' · paused' : ''}`, short: o.adv ? String(o.qty / src.lotSize) : `${o.side > 0 ? 'BUY' : 'SELL'} ${o.qty / src.lotSize} @ ${f(price)}`, at: (kind, level) => ({ ...at(kind, level), bad: wrongSide(kind, level, price, dir > 0, f) }) });
   }
@@ -96,7 +98,7 @@ export async function tradeAct(t: Trades, a: TradeAction, say: (text: string, ba
   const n = ++count, x = order ? null : src.positionsDetailed().find(p => p.key === a.key), o = order ? src.openOrders().find(p => 'o' + p.id === a.key) : null; if (!x && !o) return;
   let e: ExitChange & { price?: number } = {}; const show: { tp?: number | null; sl?: number | null; price?: number } = {}, put = (kind: ExitKind, level: number | null | undefined) => { if (level === undefined) return; e = { ...e, [kind]: level == null ? null : { v: level } }; show[kind] = level; };
   if (a.op === 'price') { e.price = a.level; show.price = a.level; put('tp', a.tp); put('sl', a.sl); }
-  else { const level = a.level !== undefined ? a.level : x ? suggest(t, a.op, x) : (o!.price ?? o!.trigger ?? 0) + (o!.side > 0 ? 1 : -1) * (a.op === 'tp' ? DEFAULT_SL_POINTS * t.risk.rr : -DEFAULT_SL_POINTS); put(a.op, level == null ? null : Math.round(Math.round(level / src.priceStep) * src.priceStep * 100) / 100); }
+  else { const level = a.level !== undefined ? a.level : x ? suggest(t, a.op, x) : (o!.price ?? o!.trigger ?? 0) + (o!.side > 0 ? 1 : -1) * (a.op === 'tp' ? (t.m.stop ?? DEFAULT_SL_POINTS) * t.risk.rr : -(t.m.stop ?? DEFAULT_SL_POINTS)); put(a.op, level == null ? null : Math.round(Math.round(level / src.priceStep) * src.priceStep * 100) / 100); }
   // a target or stop that the price has already passed is not sent; its line, and the side of its patch, stay where the order is (0.40.0)
   if (x && a.op !== 'price') { const v = show[a.op], bad = v == null ? null : crossed(a.op, v, nowOf(t, x), x.up, f); if (bad) { again.n++; say(bad, true); redraw(); return; } }
   await send(t, a.key, e, show, n, say, redraw);

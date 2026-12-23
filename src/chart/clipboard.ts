@@ -1,13 +1,13 @@
 // Copy, paste and clone drawings (0.23.0), like TradingView: Ctrl+C / Ctrl+V on the chart, or Clone in the menu.
 // A copy keeps the look, levels, text and timeframes, and sits a few candles to the right so it can be seen at once.
 // A copied Long/Short patch is a new, planned patch (its own P#), not linked to any trade.
-import { tfClass } from './timeframes';
+import { SESSION, tfClass } from './timeframes';
 import { newId, type Drawing, type Folder } from './drawings';
 import type { TF } from './Chart';
 import { nextPid } from '../core/patch';
 
-/** Ten candles of the timeframe the copy is made on, in market minutes (a session is 375 minutes). */
-export function pasteShift(tf: TF, day = 375): number {
+/** Ten candles of the timeframe the copy is made on, in market minutes. */
+export function pasteShift(tf: TF, day = SESSION.day): number {
   if (typeof tf === 'number') return 10 * tf;
   return (tf === 'D' ? 10 : tf === 'W' ? 50 : 210) * day;
 }

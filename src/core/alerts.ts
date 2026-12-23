@@ -26,7 +26,7 @@ export const ALERT_KINDS: { kind: AlertKind; name: string; hint: string }[] = [
   { kind: 'tp', name: 'TP hit', hint: 'Target reached (first touch, 1-minute bars)' },
   { kind: 'sl', name: 'SL hit', hint: 'Stop-loss reached (first touch, 1-minute bars)' },
   { kind: 'time', name: 'Time up', hint: 'An IN patch reached its end without TP or SL' },
-  { kind: 'line', name: 'Lines with a bell', hint: 'NIFTY touches a line or zone whose alert is on (right-click the price axis or the line)' }
+  { kind: 'line', name: 'Lines with a bell', hint: 'Price touches a line or zone whose alert is on (right-click the price axis or the line)' }
 ];
 export type AlertTone = 'tp' | 'sl' | 'info' | 'warn';
 export const TONE_OF: Record<AlertKind, AlertTone> = { entry: 'info', 'back-entry': 'info', gann: 'info', 'half-sl': 'warn', 'near-tp': 'info', tp: 'tp', sl: 'sl', time: 'warn', line: 'warn' };
@@ -103,7 +103,7 @@ export class AlertEngine {
   /** The minute this device started watching: nothing before it ever rings. */
   private startG: number | null = null;
   /** `watchFrom`: the market minute when the terminal opened, so a fill made while the drawings were still loading rings too. */
-  constructor(watchFrom: number | null = null) { this.startG = watchFrom; }
+  constructor(watchFrom: number | null = null, /** the market, for the messages (0.43.0) */ private name = 'NIFTY') { this.startG = watchFrom; }
 
   /** Forget everything (another market, or time went backwards): the next check only notes where things are. */
   reset() { this.st.clear(); this.lastNow = null; this.startG = null; }
@@ -149,13 +149,13 @@ export class AlertEngine {
       let stopG = Infinity;          // TP or SL decided in this check: the levels are read only up to that minute
       // 1) entry, TP and SL: the same truth as the patch's water levels
       if (!finished) {
-        if (!s.started && pr.started && !p.linked) ring('entry', pr.gEntry ?? now, geo.en, 'Entry reached', `NIFTY at entry ${fmt(geo.en)}`);
+        if (!s.started && pr.started && !p.linked) ring('entry', pr.gEntry ?? now, geo.en, 'Entry reached', `${this.name} at entry ${fmt(geo.en)}`);
         if (pr.started && pr.gEntry != null && !p.linked) s.lv.en = { armed: false, lastTouch: Math.max(s.lv.en.lastTouch, pr.gEntry) };
         s.started = pr.started; s.gEntry = pr.gEntry;
         if (!s.decided && pr.decided) {
           const g = pr.gHit ?? now; stopG = g;
-          if (pr.decided === 'tp') ring('tp', g, geo.tp, 'TP hit', `NIFTY reached ${fmt(geo.tp)}`);
-          else if (pr.decided === 'sl') ring('sl', g, geo.sl, 'SL hit', `NIFTY reached ${fmt(geo.sl)}`);
+          if (pr.decided === 'tp') ring('tp', g, geo.tp, 'TP hit', `${this.name} reached ${fmt(geo.tp)}`);
+          else if (pr.decided === 'sl') ring('sl', g, geo.sl, 'SL hit', `${this.name} reached ${fmt(geo.sl)}`);
           else ring('tp', g, geo.tp, 'TP and SL in one minute', `Both ${fmt(geo.tp)} and ${fmt(geo.sl)} were touched in the same 1-minute bar; which came first is not known`, 'warn');
           s.decided = pr.decided;
         } else if (!s.decided && p.closed && p.closedBy) {
@@ -183,16 +183,16 @@ export class AlertEngine {
           const towardTp = (dir: 'up' | 'down') => (dir === 'up') === up;
           if (s.started && s.gEntry != null && b.g > s.gEntry) {
             const d = touch('en', lv.en);
-            if (d) ring('back-entry', b.g, lv.en, 'Back at entry', `NIFTY back at ${fmt(lv.en)}, from the ${towardTp(d) ? 'SL' : 'TP'} side`);
+            if (d) ring('back-entry', b.g, lv.en, 'Back at entry', `${this.name} back at ${fmt(lv.en)}, from the ${towardTp(d) ? 'SL' : 'TP'} side`);
             const h = touch('half', lv.half);
-            if (h && hasSl && !towardTp(h)) ring('half-sl', b.g, lv.half, 'Halfway to SL', `NIFTY at ${fmt(lv.half)}, 50% of the way to SL ${fmt(geo.sl)}`);
+            if (h && hasSl && !towardTp(h)) ring('half-sl', b.g, lv.half, 'Halfway to SL', `${this.name} at ${fmt(lv.half)}, 50% of the way to SL ${fmt(geo.sl)}`);
           } else { touch('en', lv.en); touch('half', lv.half); }
           const gd = touch('gann', lv.gann);
           if (gd && hasTp && hasSl) {
             const tt = towardTp(gd);
             ring('gann', b.g, lv.gann, `Gann 0.5 crossed toward ${tt ? 'TP' : 'SL'}`,
-              s.started ? `NIFTY at ${fmt(lv.gann)}, the middle of TP and SL`
-                : tt ? `NIFTY at ${fmt(lv.gann)} before the entry was filled (missed move check)` : `NIFTY back inside ${fmt(lv.gann)}, entry not filled yet`);
+              s.started ? `${this.name} at ${fmt(lv.gann)}, the middle of TP and SL`
+                : tt ? `${this.name} at ${fmt(lv.gann)} before the entry was filled (missed move check)` : `${this.name} back inside ${fmt(lv.gann)}, entry not filled yet`);
           }
           if (!partial) s.prevClose = b.c;
         }
@@ -202,7 +202,7 @@ export class AlertEngine {
       // 3) the patch's time is over
       if (!s.timeDone && now >= geo.g1) {
         s.timeDone = true;
-        if (s.started && !s.decided && (p.inTrade || p.linked)) ring('time', geo.g1, geo.en, 'Time up', `Patch ended without TP or SL; NIFTY ${fmt(spot)}`);
+        if (s.started && !s.decided && (p.inTrade || p.linked)) ring('time', geo.g1, geo.en, 'Time up', `Patch ended without TP or SL; ${this.name} ${fmt(spot)}`);
       }
     }
     for (const id of [...this.st.keys()]) if (!seen.has(id)) this.st.delete(id);

@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { gatewayLink } from '../core/storage/Gateway';
 import type { Hello } from '../core/arena/ArenaFeed';
 import { useDialog } from './inputs';
+import { MarketList } from './MarketMenu';
+import type { MarketId } from '../core/markets';
 
 export type MultiStatus =
   | { k: 'site' }                                            // not the website version (no gatekeeper here)
@@ -16,6 +18,8 @@ export type MultiStatus =
 interface Props {
   mode: 'sim' | 'multi'; multi: MultiStatus;
   onMode: (m: 'sim' | 'multi', older?: boolean) => void;
+  /** The market SIM shows, its moment now, and opening another one (0.43.0). */
+  market?: { now: MarketId; at: number; pick: (m: MarketId) => void };
   /** Opens the competition's window (join, role, past ones). */
   onComp: () => void;
   /** Opens Master Control on its Competition tab (the organizer only). */
@@ -27,7 +31,7 @@ interface Props {
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, onComp, onMaster, onClose }: Props) {
+export function ModeDialog({ mode, multi, onMode, market, onComp, onMaster, onClose }: Props) {
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
@@ -49,14 +53,15 @@ export function ModeDialog({ mode, multi, onMode, onComp, onMaster, onClose }: P
         <div className="modes-body">
           <section className={'mode-card' + (mode === 'sim' ? ' on' : '')} aria-label="Sim market">
             <div className="mode-head"><b>SIM</b><span className="pill open">{mode === 'sim' ? 'You are here' : 'Ready'}</span></div>
-            <p>Your own simulated NIFTY. You control the clock: play, pause, speed.</p>
+            <p>Your own simulated market. You control the clock: play, pause, speed.</p>
+            {mode === 'sim' && market && <div className="mk-list" role="radiogroup" aria-label="Market in SIM"><MarketList now={market.now} at={market.at} role="radio" onPick={m => { onClose(); if (m !== market.now) market.pick(m); }} /></div>}
             <p className="muted small"><b>Replay:</b> any candle of its five years, with a practice account of its own.</p>
             {mode !== 'sim' && <button className="btn primary" onClick={() => go('sim')}>Open SIM</button>}
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
               <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: 'Live now', paused: 'Market closed', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
-            <p>One simulated NIFTY for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
+            <p>One simulated market for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
             {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
             {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}
             {g?.older && <div className="mode-comp"><span><b>{g.older}</b><br /><small className="muted">older kind: real clock, Mon–Fri 09:15–15:30</small></span>{g.here !== 'older' && <button className={'btn' + (h || g.organizer && g.version >= 4 ? '' : ' primary')} onClick={() => { onClose(); onMode('multi', true); }}>Open</button>}</div>}

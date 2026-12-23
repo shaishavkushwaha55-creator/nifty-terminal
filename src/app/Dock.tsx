@@ -8,18 +8,20 @@ import { pro } from './Positions';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
 import { f2, speedLabel } from './format';
-import { Turnover, lotsShort } from './Market';
+import { ContractsToday, Turnover, lotsShort } from './Market';
 import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
 import { MarketLab } from './MarketLab';
 import type { DayLimits } from '../core/calc/guard';
 import { TradePanel, type TicketPreset } from './TradePanel';
+import { FxPanel } from './FxPanel';
 import type { AutoPatch } from './Positions';
 import type { RiskPrefs } from '../core/patch';
 import { ObjectTree } from './ObjectTree';
 import { DataWindow } from './DataWindow';
 import type { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
+import type { FxPrefs } from '../core/markets';
 
 /** The last "open this tab" that was done: showing the panel again later does not repeat it. */
 let lastOpen = 0;
@@ -63,18 +65,21 @@ interface Props {
   openTab?: { tab: 'objects' | 'trade'; n: number } | null;
   /** A trade that fills gets its patch on the chart by itself (0.40.0). */
   autoPatch: AutoPatch;
+  /** The Lab of a market in dollars: another rate, lot, margin or commission (0.43.0). */
+  onMoney?: (v: FxPrefs) => string | null;
 }
 
 /** "09:15 to 15:30 (Kolkata)": the session on the market's day, in the player's time zone (0.39.0). */
 const hours = (src: SimSource) => { const mk = src.mk, g = mk.now().d * mk.DAY; return `${mk.clock(g)} to ${mk.clock(g + mk.DAY - 1, 60)} (${cityOf(shownZone())})`; };
-export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null, autoPatch }: Props) {
+export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null, autoPatch, onMoney }: Props) {
+  const name = src.def.name, chainOf = src.def.options;                 // a market without options has no chain (0.43.0)
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;
   // 0.26.0: the tab stays when the terminal reopens the market (a following device switching to the market of the device that
   // runs it) or the page is reloaded; kept for this browser tab only
   type DockTab = 'trade' | 'chain' | 'objects' | 'lab' | 'sim' | 'cup' | 'desk';
   const [tab, setTabState] = useState<DockTab>(() => { try { const t = sessionStorage.getItem('maarg-dock-tab'); return t === 'trade' || t === 'objects' || t === 'lab' || t === 'sim' || t === 'cup' || t === 'desk' ? t : 'chain'; } catch { return 'chain'; } });
   const setTab = (t: DockTab) => { setTabState(t); try { sessionStorage.setItem('maarg-dock-tab', t); } catch { /* storage off: the tab is not remembered */ } };
-  useEffect(() => { if (((multi || replay) && tab === 'lab') || (!arena && tab === 'cup') || (!desk && tab === 'desk')) setTabState(arena ? 'cup' : 'chain'); else if (arena && tab === 'sim') setTabState('cup'); }, [multi, replay, tab, arena, desk]);   // Multiplayer and a replay have no Lab
+  useEffect(() => { if (((multi || replay) && tab === 'lab') || (!arena && tab === 'cup') || (!desk && tab === 'desk')) setTabState(arena ? 'cup' : chainOf ? 'chain' : 'trade'); else if (arena && tab === 'sim') setTabState('cup'); else if (!chainOf && tab === 'chain') setTabState('trade'); }, [multi, replay, tab, arena, desk, chainOf]);   // Multiplayer and a replay have no Lab
   const [preset, setPreset] = useState<TicketPreset | null>(null);
   useEffect(() => { if (openTab && openTab.n > lastOpen) { lastOpen = openTab.n; setTab(openTab.tab); } }, [openTab?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const [data, setData] = useState(false);                          // Objects: the tree, or the data window (0.32.0)
@@ -93,14 +98,14 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
     <aside className="dock" aria-label="Side panel">
       <div className="seg full" role="tablist" aria-label="Panels">
         <button role="tab" aria-selected={tab === 'trade'} className={tab === 'trade' ? 'on' : ''} onClick={() => setTab('trade')}>Trade</button>
-        <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')} aria-label="Option Chain" title="Option Chain">Chain</button>
+        {chainOf && <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'on' : ''} onClick={() => setTab('chain')} aria-label="Option Chain" title="Option Chain">Chain</button>}
         <button role="tab" aria-selected={tab === 'objects'} className={tab === 'objects' ? 'on' : ''} onClick={() => setTab('objects')}>Objects</button>
         {!multi && !replay && <button role="tab" aria-selected={tab === 'lab'} className={tab === 'lab' ? 'on' : ''} onClick={() => setTab('lab')} aria-label="Market Lab" title="Market Lab: market events and intensity">Lab</button>}
         {arena ? <button role="tab" aria-selected={tab === 'cup'} className={tab === 'cup' ? 'on' : ''} onClick={() => setTab('cup')} title="The competition: ranking, news, where the money went">Ranking</button>
           : <button role="tab" aria-selected={tab === 'sim'} className={tab === 'sim' ? 'on' : ''} onClick={() => setTab('sim')} title="Simulation status">Status</button>}
         {desk && <button role="tab" aria-selected={tab === 'desk'} className={tab === 'desk' ? 'on' : ''} onClick={() => setTab('desk')} title="The tools of your role">Desk</button>}
       </div>
-      {tab === 'chain' && (
+      {tab === 'chain' && chainOf && (
         <section className="card" aria-label="Option chain">
           <div className="head"><h2>Option Chain</h2>
             <select className="ch-exp" aria-label="Expiry" value={expIdx} onChange={e => setExpIdx(Number(e.target.value))}>
@@ -129,24 +134,26 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
         </section>
       )}
-      {tab === 'trade' && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
+      {tab === 'trade' && src.fx && <FxPanel src={src} ds={ds} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} autoPatch={autoPatch} />}
+      {tab === 'trade' && !src.fx && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} autoPatch={autoPatch} />}
       {tab === 'cup' && arena && <><CupTab feed={arena} onAsk={() => onAskRole?.()} /><Turnover src={src} /></>}
       {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} autoPatch={autoPatch} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
       {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
         {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}
-      {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} />}
+      {tab === 'lab' && !multi && !replay && <MarketLab src={src} xray={xray} tickKey={tickKey} locked={following} onMoney={onMoney} />}
       {tab === 'sim' && replay && (
         <section className="card" aria-label="Replay status">
           <div className="head"><h2>Bar Replay</h2><span className="pill sim rp">REPLAY</span></div>
           <dl className="kv">
             <dt>Replay time</dt><dd className="mono">{replay.when}</dd>
             <dt>Started at</dt><dd className="mono">{replay.started}</dd>
-            <dt>NIFTY then</dt><dd className="mono">{f2(tick.spot)}</dd>
+            <dt>{name} then</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>Closed trades</dt><dd className="mono">{src.closedTrades().length}</dd>
             <dt>Drawings</dt><dd className="mono">{replay.drawings}</dd>
           </dl>
-          <p className="note">Candles, option prices and IV are those of the replay's moment; nothing after it is used. Inside a minute the path is not recorded: price is taken to go from the open to the nearer extreme, then to the other one, then to the close, so that decides whether a target or a stop came first. {multi ? 'A replay never touches your competition account.' : ''}</p>
+          <p className="note">{chainOf ? 'Candles, option prices and IV are' : 'Candles are'} those of the replay's moment; nothing after it is used. Inside a minute the path is not recorded: price is taken to go from the open to the nearer extreme, then to the other one, then to the close, so that decides whether a target or a stop came first. {multi ? 'A replay never touches your competition account.' : ''}</p>
         </section>
       )}
       {tab === 'sim' && multi && !replay && (
@@ -155,26 +162,26 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
           <dl className="kv">
             <dt>Competition</dt><dd>{multi.name || 'Multiplayer market'}</dd>
             <dt>Market time</dt><dd className="mono">{tick.date} · <SimClock src={src} /></dd>
-            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · {hours(src)}, Monday to Friday (NSE holidays closed)</dd>
-            <dt>NIFTY MULTI</dt><dd className="mono">{f2(tick.spot)}</dd>
+            <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · {hours(src)}, Monday to Friday ({src.def.id === 'nifty' ? 'NSE' : 'US'} holidays closed)</dd>
+            <dt>{name} MULTI</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>Players</dt><dd className="mono">{multi.players}</dd>
           </dl>
-          <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Your orders are filled by the gatekeeper at the price of that moment, with the same option model as this chain; stops and targets are checked there too, even while you are away. Not real NIFTY data.</p>
+          <p className="note">One simulated market for every player, run by the organizer's gatekeeper on the real clock. Nobody, not even this screen, receives a price before it happens. Your orders are filled by the gatekeeper at the price of that moment, with the same option model as this chain; stops and targets are checked there too, even while you are away. Not real {name} data.</p>
         </section>
       )}
-      {tab === 'sim' && !multi && !replay && <Turnover src={src} />}
+      {tab === 'sim' && !multi && !replay && <><Turnover src={src} /><ContractsToday src={src} /></>}
       {tab === 'sim' && !multi && !replay && (
         <section className="card" aria-label="Simulation status">
           <div className="head"><h2>Simulation</h2><span className="pill sim">SIMULATED</span></div>
           <dl className="kv">
             <dt>Sim date and time</dt><dd className="mono">{tick.date} · <SimClock src={src} /></dd>
             <dt>Market</dt><dd>{tick.market === 'closed' ? 'Closed' : 'Open'} · {hours(src)}</dd>
-            <dt>NIFTY SIM</dt><dd className="mono">{f2(tick.spot)}</dd>
+            <dt>{name} SIM</dt><dd className="mono">{f2(tick.spot)}</dd>
             <dt>State</dt><dd>{playing ? `Running at ${speedLabel(speed)}` : 'Paused'}</dd>
             <dt>World seed</dt><dd className="mono">{seed}</dd>
             <dt>Engine steps</dt><dd className="mono">{steps.toLocaleString('en-IN')}</dd>
           </dl>
-          <p className="note">This market is simulated by bots. It is not real NIFTY data, and results here do not prove an edge in the real market.</p>
+          <p className="note">This market is simulated by bots. It is not real {name} data, and results here do not prove an edge in the real market.</p>
         </section>
       )}
     </aside>

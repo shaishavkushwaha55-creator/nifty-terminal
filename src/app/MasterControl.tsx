@@ -9,16 +9,20 @@ import { useDialog } from './inputs';
 import { ArenaControl } from './ArenaControl';
 import { Invites } from './Invites';
 import type { Hello } from '../core/arena/ArenaFeed';
+import { FxEditor } from './FxSettings';
+import { MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 
 interface User { uid: string; id: string; name: string; role: 'admin' | 'player'; created: number; disabled: boolean; devices: number; lastSeen: number; mustChange: boolean; /** gatekeeper 4 */ email?: string }
 interface Act { t: number; uid: string; id: string; name: string; event: string; detail: string; session: string }
-type Tab = 'players' | 'activity' | 'invites' | 'multi';
+type Tab = 'players' | 'activity' | 'invites' | 'multi' | 'markets';
 type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 
 const when = (ms: number) => (ms ? dayTime(ms) : '–');
 const dayOf = (ms: number) => (ms ? dayYear(ms) : '–');
 
-export function MasterControl({ account, onClose, start = 'players', onHello, onOpenArena }: { account: Account; onClose: () => void; start?: Tab;
+export function MasterControl({ account, onClose, start = 'players', onHello, onOpenArena, fx }: { account: Account; onClose: () => void; start?: Tab;
+  /** The numbers of the markets in dollars (0.43.0): what a new market or competition starts with, and using them in the SIM market on the screen. */
+  fx: { saved: Partial<Record<MarketId, Partial<FxPrefs>>>; save: (m: MarketId, v: FxPrefs) => void; now: { id: MarketId; use: (v: FxPrefs) => string | null } | null };
   /** Competitions with a live market (0.30.0): news about it for the top bar, and opening its market. */
   onHello: (h: Hello | null) => void; onOpenArena: () => void }) {
   const v4 = account.profile.version >= 4, [gone, setGone] = useState<{ user: User; typed: string } | null>(null);     // an account to be deleted
@@ -64,7 +68,7 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
           <button className="icon-btn" onClick={onClose} aria-label="Close Master Control">×</button></div>
         <div className="dialog-body">
           <nav className="side-tabs" role="tablist" aria-label="Master Control sections">
-            {([...(v4 ? [['multi', 'Competition']] : []), ['players', v4 ? 'Accounts' : 'Players'], ['activity', 'Activity'], ['invites', v4 ? 'Registration' : 'Invite codes'], ...(v4 ? [] : [['multi', 'Multiplayer']])] as [Tab, string][]).map(([id, label]) =>
+            {([...(v4 ? [['multi', 'Competition']] : []), ['players', v4 ? 'Accounts' : 'Players'], ['activity', 'Activity'], ['invites', v4 ? 'Registration' : 'Invite codes'], ['markets', 'Markets'], ...(v4 ? [] : [['multi', 'Multiplayer']])] as [Tab, string][]).map(([id, label]) =>
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setTab(id); setMsg(null); setAsk(null); }}>{label}</button>)}
           </nav>
           <div className="tab-body">
@@ -142,6 +146,10 @@ export function MasterControl({ account, onClose, start = 'players', onHello, on
             </>)}
 
             {tab === 'invites' && <Invites gate={gate} v4={v4} say={setMsg} />}
+            {tab === 'markets' && Object.values(MARKETS).filter(d => d.money !== '₹').map(d => (<section key={d.id} aria-label={d.name}><h3>{d.name} <small className="muted">{d.full}</small></h3>
+              <FxEditor def={d} value={fxPrefsOf(fx.saved[d.id], d)} save="Save" onSave={v => fx.save(d.id, v)} note="A new SIM market and a new competition start with these numbers. One that is running keeps its own: the rate and the rules never change in the middle of a trade."
+                also={fx.now?.id === d.id ? { label: 'Use in my SIM market now', run: v => { fx.save(d.id, v); return fx.now!.use(v); } } : undefined} /></section>))}
+            {tab === 'markets' && <p className="note">NIFTY has its own settings: charges and size in the competition, size in the Lab tab of SIM.</p>}
             {tab === 'multi' && v4 && <ArenaControl gate={gate} users={users || []} me={{ uid: account.profile.uid, name: account.profile.name }} onHello={onHello} onOpen={onOpenArena} onCopy={(t, d) => void copy(t, d)} />}
             {tab === 'multi' && v4 && mp?.mp?.on && (
               <section className="ac-old"><h3>Older competition: {mp.mp.name || 'no name'}</h3><p className="note tight">Made before 0.30.0: real clock, Mon–Fri 09:15–15:30, prices made in advance; trades do not move them. It runs next to the new kind and is opened from the Markets window (click REAL).</p>

@@ -10,6 +10,7 @@ import type { Drawing, Folder, MagnetMode, Preset, ToolDefault, ToolKind } from 
 import type { AlertPrefs } from '../alerts';
 import type { SoundPrefs } from '../sounds';
 import type { Workspace } from '../workspaces';
+import type { FxPrefs, MarketId } from '../markets';
 
 export type ThemeName = 'graphite' | 'paper' | 'midnight' | 'contrast';
 export interface ChartColors { bg: string; grid: string; text: string; up: string; down: string }
@@ -66,6 +67,10 @@ export interface SettingsV2 {
   sounds?: SoundPrefs;
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
   layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
+  /** Which market SIM shows (0.43.0), the same on every device; absent: NIFTY. */
+  market?: MarketId;
+  /** A market in dollars (0.43.0): the rate, lot, margin, commission and contracts a day that a new one, or a new competition, starts with (Master Control). */
+  fx?: Partial<Record<MarketId, Partial<FxPrefs>>>;
   /** Saved layouts, and the one that was opened or saved last (0.32.0). */
   workspaces?: Workspace[]; workspace?: string;
 }
@@ -97,6 +102,8 @@ export interface SimWorldV2 extends SimWorldV1 {
   actions: WorldAction[];
   /** Paper account (R4, app 0.7.0): positions, orders and closed trades at the saved step. New field, no version bump. */
   paper?: PaperSnapshot | null;
+  /** Another market than NIFTY (0.43.0), and the rate, lot, margin and contracts a day it was started with: they stay for its whole life. */
+  market?: MarketId; fx?: FxPrefs;
 }
 
 export const SIM_WORLD: DocDef<SimWorldV2> = {
@@ -141,3 +148,6 @@ export const REPLAY: DocDef<ReplayDoc> = { schema: 'replay', version: 1,
 export const replayPrefix = (wk: string) => `replay/${wk}/`;
 
 export const PATHS = { settings: 'settings/main', world: 'sim/worlds/default', live: 'sim/live' };
+/** Every market of SIM has its own saved world (0.43.0); drawings, journal and replays hang on it. Where the running market is (sim/live) is one place for all:
+ *  one market runs at a time, it says which one it is (k), and the gatekeeper keeps exactly this path in its fast memory. */
+export const worldPath = (m: MarketId = 'nifty') => (m === 'nifty' ? PATHS.world : `sim/worlds/${m}`);

@@ -5,10 +5,10 @@ import { useMemo, useState } from 'react';
 import type { ClosedTrade } from '../core/data/SimSource';
 import {
   AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, FEW_TRADES, JOURNAL_ENTRY, LOSS_CATEGORIES, PSYCHOLOGY, byMistake, byRules, bySetup, journalCsv, journalStats,
-  netOf, niftyPts, rMultiple, verdict, withStops, type GroupRow, type JournalEntryV1
+  netOf, niftyPts, rMultiple, rPts, verdict, withStops, type GroupRow, type JournalEntryV1
 } from '../core/journal';
 import type { Journal } from './useJournal';
-import { f2, inr, sgn } from './format';
+import { f2, inr, sgn, usd } from './format';
 import { HOME_ZONE, shownStamp } from '../core/time';
 
 export type BookId = 'paper' | 'replay';
@@ -20,6 +20,8 @@ interface Props {
   chargesInPnl: boolean; onCharges: (on: boolean) => void; download: (name: string, text: string, mime: string) => void;
   /** Multiplayer (0.25.0): the badge says MULTI; each competition has its own journal. */
   multi?: boolean;
+  /** The market's name; fx: priced in $, so the result in $ stands beside the ₹ (0.43.0). */
+  name?: string; fx?: boolean; /** the zone of its stamps */ zone?: string;
   /** Opens the replay a trade was made in, on the chart. */
   onOpenReplay: (t: ClosedTrade) => void;
 }
@@ -27,7 +29,7 @@ const pnlClass = (v: number | null) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 
 const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 
-export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInPnl, onCharges, download, multi, onOpenReplay }: Props) {
+export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInPnl, onCharges, download, multi, name = 'NIFTY', fx = false, zone = HOME_ZONE, onOpenReplay }: Props) {
   const { trades, journal, stops, no } = books[book], replay = book === 'replay', { loaded } = journal;
   const entries = useMemo(() => withStops(journal.entries, stops), [journal.entries, stops]);      // for the numbers; a review keeps only what was typed
   const [filter, setFilter] = useState<'all' | 'todo'>('all');
@@ -36,7 +38,7 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
   const stats = useMemo(() => journalStats(trades, entries, chargesInPnl), [trades, trades.length, entries, chargesInPnl]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = filter === 'todo' ? trades.filter(t => !entries[t.id]?.reviewedAt) : trades;
   const t = trades.find(x => x.id === sel) ?? null;
-  const csv = () => download(`maarg-${replay ? 'replay' : multi ? 'multiplayer' : 'paper'}-journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl, no), 'text/csv');
+  const csv = () => download(`maarg-${fx ? name.toLowerCase() + '-' : ''}${replay ? 'replay' : multi ? 'multiplayer' : 'paper'}-journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl, no, name), 'text/csv'), fees = fx ? 'commission' : 'charges';
   const head = (
     <div className="head j-head"><h2>Journal</h2>
       <div className="seg" role="group" aria-label="Which trades">
@@ -60,13 +62,13 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
           <div className="tiles">
             <Tile label="Trades" value={String(stats.trades)} sub={`${stats.reviewed} reviewed`} />
             <Tile label="Win rate" value={pct(stats.winRate)} sub={`${stats.wins} won · ${stats.losses} lost`} />
-            <Tile label={chargesInPnl ? 'Net P&L (after charges)' : 'Net P&L (before charges)'} value={inr(stats.net)} cls={pnlClass(stats.net)} sub={`Charges ${inr(stats.charges)}`} />
+            <Tile label={`Net P&L (${chargesInPnl ? 'after' : 'before'} ${fees})`} value={inr(stats.net)} cls={pnlClass(stats.net)} sub={`${fx ? 'Commission' : 'Charges'} ${inr(stats.charges)}`} />
             <Tile label="Average win / loss" value={`${stats.avgWin == null ? '–' : inr(stats.avgWin)} / ${stats.avgLoss == null ? '–' : inr(stats.avgLoss)}`} />
             <Tile label="Profit factor" value={stats.profitFactor == null ? '–' : stats.profitFactor.toFixed(2)} sub={`Per trade ${stats.expectancy == null ? '–' : inr(stats.expectancy)}`} />
             <Tile label="Longest losing streak" value={String(stats.maxLossStreak)} cls={stats.maxLossStreak > 3 ? 'down' : ''}
               sub={stats.maxLossStreak > 3 ? 'More than 3 in a row: breaks your rule' : `Now ${stats.currentLossStreak} · your limit is 3`} />
-            <Tile label="R (NIFTY points)" value={stats.totalR == null ? '–' : sgn(stats.totalR) + 'R'} cls={pnlClass(stats.totalR)}
-              sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : replay ? 'Trade a patch, or add a NIFTY stop, to see R' : 'Add a planned SL to see R'} />
+            <Tile label={`R (${name} points)`} value={stats.totalR == null ? '–' : sgn(stats.totalR) + 'R'} cls={pnlClass(stats.totalR)}
+              sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : replay ? `Trade a patch, or add a ${name} stop, to see R` : 'Add a planned SL to see R'} />
           </div>
           <Breakdown view={brk} onView={setBrk} rows={brk === 'setup' ? bySetup(trades, entries, chargesInPnl) : brk === 'rules' ? byRules(trades, entries, chargesInPnl) : byMistake(trades, entries, chargesInPnl)} />
           <p className="note">{replay ? 'Bar Replay of the simulated market: every replay together.' : multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
@@ -79,23 +81,23 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
               <button className={filter === 'todo' ? 'on' : ''} aria-pressed={filter === 'todo'} onClick={() => setFilter('todo')}>To review ({trades.length - stats.reviewed})</button>
             </div>
             <div className="row-gap tight">
-              <label className="check small"><input type="checkbox" checked={chargesInPnl} onChange={e => onCharges(e.target.checked)} /> After charges</label>
+              <label className="check small"><input type="checkbox" checked={chargesInPnl} onChange={e => onCharges(e.target.checked)} /> After {fees}</label>
               <button className="btn small" onClick={csv}>Download CSV</button>
             </div>
           </div>
           <div className="table-box">
             <table className="j-table">
-              <thead><tr><th scope="col">#</th><th scope="col">Closed</th><th scope="col">Instrument</th><th scope="col">Side</th><th scope="col">Pts</th><th scope="col">Net ₹</th><th scope="col">NIFTY pts</th><th scope="col">R</th><th scope="col">Verdict</th><th scope="col"><span className="sr">Reviewed</span>✓</th></tr></thead>
+              <thead><tr><th scope="col">#</th><th scope="col">Closed</th><th scope="col">Instrument</th><th scope="col">Side</th><th scope="col">Pts</th><th scope="col">Net ₹</th><th scope="col">{fx ? 'Net $' : 'NIFTY pts'}</th><th scope="col">R</th><th scope="col">Verdict</th><th scope="col"><span className="sr">Reviewed</span>✓</th></tr></thead>
               <tbody>
                 {shown.map(x => {
                   const e = entries[x.id], n = netOf(x, chargesInPnl), np = niftyPts(x), r = rMultiple(x, e);
                   return (
                     <tr key={x.id} className={x.id === sel ? 'sel' : ''} onClick={() => onSel(x.id)} tabIndex={0} onKeyDown={ev => { if (ev.key === 'Enter') onSel(x.id); }} aria-selected={x.id === sel}>
-                      <td className="mono muted">{no(x)}</td><td className="mono">{shownStamp(x.closedAt, HOME_ZONE, null, x.at1)}</td><td>{x.name.replace('NIFTY ', '')}</td>
+                      <td className="mono muted">{no(x)}</td><td className="mono">{shownStamp(x.closedAt, zone, null, x.at1)}</td><td>{x.name.replace('NIFTY ', '')}</td>
                       <td>{x.dir > 0 ? 'Long' : 'Short'} {x.lots}</td>
                       <td className={'mono ' + pnlClass(x.pts)}>{sgn(x.pts)}</td>
                       <td className={'mono ' + pnlClass(n)}>{inr(n)}</td>
-                      <td className={'mono ' + pnlClass(np)}>{np == null ? '–' : sgn(np)}</td>
+                      {fx ? <td className={'mono ' + pnlClass(n)}>{x.usd == null ? '–' : usd(n / (x.rate || 1), true)}</td> : <td className={'mono ' + pnlClass(np)}>{np == null ? '–' : sgn(np)}</td>}
                       <td className={'mono ' + pnlClass(r)}>{r == null ? '–' : sgn(r) + 'R'}</td>
                       <td className="small-text">{e?.entryCl ? <b>{e.entryCl}{' '}</b> : null}{verdict(n, e?.rulesFollowed ?? null) || (e?.category ?? '')}</td>
                       <td>{e?.reviewedAt ? '✓' : ''}</td>
@@ -108,7 +110,7 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
         </section>
       </div>
 
-      {t ? <Review key={t.id} t={t} no={no(t)} e={journal.entries[t.id]} stop={stops[t.id]} chargesInPnl={chargesInPnl} edit={p => journal.edit(t.id, p)} saveMsg={journal.msg}
+      {t ? <Review key={t.id} t={t} no={no(t)} e={journal.entries[t.id]} stop={stops[t.id]} chargesInPnl={chargesInPnl} edit={p => journal.edit(t.id, p)} saveMsg={journal.msg} name={name} fx={fx} zone={zone}
         onOpenReplay={replay ? () => onOpenReplay(t) : undefined} /> :
         <aside className="card j-detail"><p className="note">Choose a trade to review it.</p></aside>}
     </div>
@@ -156,8 +158,8 @@ function Tile({ label, value, sub, cls }: { label: string; value: string; sub?: 
   return <div className="tile"><span className="muted">{label}</span><b className={'mono ' + (cls ?? '')}>{value}</b>{sub && <small className={cls === 'down' ? 'down' : 'muted'}>{sub}</small>}</div>;
 }
 
-/** stop: the NIFTY stop planned when the trade was opened (points), used while no planned SL is typed. */
-function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: { t: ClosedTrade; no: number; e: JournalEntryV1 | undefined; stop?: number; chargesInPnl: boolean; edit: (p: Partial<JournalEntryV1>) => void; saveMsg: string; onOpenReplay?: () => void }) {
+/** stop: the stop on the chart planned when the trade was opened (points), used while no planned SL is typed. */
+function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, name, fx, zone, onOpenReplay }: { name: string; fx: boolean; zone: string; t: ClosedTrade; no: number; e: JournalEntryV1 | undefined; stop?: number; chargesInPnl: boolean; edit: (p: Partial<JournalEntryV1>) => void; saveMsg: string; onOpenReplay?: () => void }) {
   const v = e ?? JOURNAL_ENTRY.defaults(), slPts = v.plannedSlPts ?? stop ?? null;
   const n = netOf(t, chargesInPnl), np = niftyPts(t), r = rMultiple(t, { ...v, plannedSlPts: slPts });
   const [sl, setSl] = useState(v.plannedSlPts == null ? '' : String(v.plannedSlPts));
@@ -166,12 +168,13 @@ function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: {
     <aside className="card j-detail" aria-label={`Review of trade ${no}`}>
       <div className="head"><h2>Trade {no}: {t.name.replace('NIFTY ', '')}</h2><span className={'mono ' + pnlClass(n)}>{inr(n)}</span></div>
       <dl className="kv j-facts">
-        <dt>Side</dt><dd>{t.dir > 0 ? 'Long' : 'Short'} {lotsWord(t.lots)} ({t.qty} qty)</dd>
-        <dt>Opened → closed (sim)</dt><dd className="mono">{shownStamp(t.openedAt, HOME_ZONE, null, t.at0)} → {shownStamp(t.closedAt, HOME_ZONE, null, t.at1)}</dd>
+        <dt>Side</dt><dd>{t.dir > 0 ? 'Long' : 'Short'} {lotsWord(t.lots)}{fx ? '' : ` (${t.qty} qty)`}</dd>
+        <dt>Opened → closed (sim)</dt><dd className="mono">{shownStamp(t.openedAt, zone, null, t.at0)} → {shownStamp(t.closedAt, zone, null, t.at1)}</dd>
         <dt>{t.inst?.type === 'FUT' ? 'Price' : 'Premium'}</dt><dd className="mono">{f2(t.entry)} → {f2(t.exit)} ({sgn(t.pts)} pts)</dd>
-        <dt>Gross · charges</dt><dd className="mono">{inr(t.gross)} · {t.charges == null ? 'not counted (futures)' : inr(t.charges)}</dd>
-        {t.fees && <dd className="j-fees"><FeeTable cols={[{ head: 'Entry and exit', fees: t.fees }]} /></dd>}
-        <dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd>
+        {fx && t.usd != null && <><dt>Result in $</dt><dd className="mono">{usd(t.usd, true)} · $1 = ₹{t.rate}</dd></>}
+        <dt>Gross · {fx ? 'commission' : 'charges'}</dt><dd className="mono">{inr(t.gross)} · {t.charges == null ? 'not counted (futures)' : inr(t.charges)}</dd>
+        {t.fees && !fx && <dd className="j-fees"><FeeTable cols={[{ head: 'Entry and exit', fees: t.fees }]} /></dd>}
+        {!fx && <><dt>NIFTY</dt><dd className="mono">{t.spotIn == null ? 'not recorded (older trade)' : `${f2(t.spotIn)} → ${f2(t.spotOut!)} (${sgn(np!)} pts in the trade's direction)`}</dd></>}
         <dt>Exit</dt><dd>{t.exitWhy || '–'}</dd>
       </dl>
       {onOpenReplay && <button className="btn small" onClick={onOpenReplay} title="The chart, the drawings and the patches of that replay, where it was left">Open this replay on the chart</button>}
@@ -183,10 +186,10 @@ function Review({ t, no, e, stop, chargesInPnl, edit, saveMsg, onOpenReplay }: {
       <div className="t-grid">
         <label className="j-field">Entry<select value={v.entryCl} onChange={ev => edit({ entryCl: ev.target.value as JournalEntryV1['entryCl'] })}>
           <option value="">–</option>{ENTRY_CL.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-        <label className="j-field">Planned SL (NIFTY points)<input inputMode="decimal" value={sl} placeholder={stop != null ? `${stop} (planned at entry)` : ''}
+        <label className="j-field">Planned SL ({name} points)<input inputMode="decimal" value={sl} placeholder={stop != null ? `${stop} (planned at entry)` : ''}
           onChange={ev => { const s = ev.target.value.replace(/[^0-9.]/g, ''); setSl(s); const x = Number(s); edit({ plannedSlPts: s && x > 0 ? x : null }); }} /></label>
       </div>
-      <p className="note tight">{r == null ? (np == null ? 'R needs the NIFTY levels, which older trades do not have.' : 'Add the planned SL to see the result in R.') : <>Result: <b className={pnlClass(r)}>{sgn(r)}R</b> ({sgn(np!)} NIFTY pts ÷ {slPts} SL{v.plannedSlPts == null ? ', the stop planned at entry' : ''})</>}</p>
+      <p className="note tight">{r == null ? (np == null ? `R needs the ${name} levels, which older trades do not have.` : 'Add the planned SL to see the result in R.') : <>Result: <b className={pnlClass(r)}>{sgn(r)}R</b> ({sgn(rPts(t)!)} {name} pts ÷ {slPts} SL{v.plannedSlPts == null ? ', the stop planned at entry' : ''})</>}</p>
 
       <h3>After the trade</h3>
       {AFTER_FIELDS.map(([k, label]) => (

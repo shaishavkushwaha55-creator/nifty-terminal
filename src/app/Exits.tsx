@@ -16,16 +16,16 @@ export async function dropOrder(src: SimSource, id: number, say: Say) { if (src.
 
 /** Exit, and with the arrow a part: "Exit 2 of 5 lots". */
 export function ExitControl({ t, x, disabled, onSay, onChanged }: { t: Trades; x: Pos; disabled: boolean; onSay: Say; onChanged: () => void }) {
-  const lots = Math.abs(x.lots), [part, setPart] = useState<string | null>(null), [busy, setBusy] = useState(false), n = Number(part), ok = Number.isInteger(n) && n >= 1 && n <= lots, can = t.can && !disabled && !busy;
+  const lots = Math.abs(x.lots), [part, setPart] = useState<string | null>(null), [busy, setBusy] = useState(false), n = Number(part), { min, step } = t.src.fx ?? { min: 1, step: 1 }, snap = (v: number) => Math.round(Math.round(v / step) * step * 1e4) / 1e4, ok = part !== '' && Math.abs(snap(n) - n) < 1e-9 && n >= min && n <= lots, can = t.can && !disabled && !busy;
   const go = async (k?: number) => { setBusy(true); onSay('Closing…', false); const r = await t.src.exitLots(x.key, k); setBusy(false); if (r.ok) setPart(null); onSay(r.ok ? `${x.name}: ${r.message ?? (k && k < lots ? `${lotsWord(k)} closed at market.` : 'closed at market.')}` : r.message || 'Not closed.', !r.ok); onChanged(); };
   return (<>
     <span className="exit-ctl">
       <button className="btn small" disabled={!can} onClick={() => void go()} title={`Closes all ${lotsWord(lots)} at market`}>Exit</button>
-      {lots > 1 && t.src.canExitPart && <button className={'btn small arrow' + (part != null ? ' on' : '')} disabled={!can} aria-expanded={part != null} aria-label={`Exit a part of ${x.name}`} title="Exit a part" onClick={() => setPart(part == null ? String(Math.floor(lots / 2)) : null)}>▾</button>}
+      {lots > min && t.src.canExitPart && <button className={'btn small arrow' + (part != null ? ' on' : '')} disabled={!can} aria-expanded={part != null} aria-label={`Exit a part of ${x.name}`} title="Exit a part" onClick={() => setPart(part == null ? String(step < 1 ? Math.max(min, snap(lots / 2)) : Math.floor(lots / 2)) : null)}>▾</button>}
     </span>
     {part != null && <div className="exit-part">
-      <label>Exit <input className="mono" inputMode="numeric" value={part} aria-label="Lots to exit" onFocus={e => e.target.select()} onChange={e => setPart(e.target.value.replace(/\D/g, ''))} onKeyDown={e => { if (e.key === 'Enter' && ok) void go(n); if (e.key === 'Escape') setPart(null); }} autoFocus /> of {lotsWord(lots)}</label>
-      {[0.25, 0.5, 0.75].map(q => Math.round(lots * q)).filter((v, i, a) => v >= 1 && v < lots && a.indexOf(v) === i).map(v => <button key={v} type="button" className={'btn small' + (n === v ? ' on' : '')} onClick={() => setPart(String(v))}>{v}</button>)}
+      <label>Exit <input className="mono" inputMode={step < 1 ? 'decimal' : 'numeric'} value={part} aria-label="Lots to exit" onFocus={e => e.target.select()} onChange={e => setPart(e.target.value.replace(step < 1 ? /[^\d.]/g : /\D/g, ''))} onKeyDown={e => { if (e.key === 'Enter' && ok) void go(n); if (e.key === 'Escape') setPart(null); }} autoFocus /> of {lotsWord(lots)}</label>
+      {[0.25, 0.5, 0.75].map(q => snap(lots * q)).filter((v, i, a) => v >= min && v < lots && a.indexOf(v) === i).map(v => <button key={v} type="button" className={'btn small' + (n === v ? ' on' : '')} onClick={() => setPart(String(v))}>{v}</button>)}
       <button type="button" className="btn small primary" disabled={!can || !ok} onClick={() => void go(n)}>Exit {ok ? lotsWord(n) : ''}</button>
     </div>}
   </>);
@@ -59,7 +59,7 @@ export function OrderHistory({ src }: { src: SimSource }) {
   const [open, setOpen] = useState(false), [one, setOne] = useState<number | null>(null), H = open ? src.orderHistory(40) : [];
   return (<section className="card" aria-label="Order history"><button className="head hist-head" aria-expanded={open} onClick={() => setOpen(!open)}><h2>Order history</h2><span className="muted" aria-hidden="true">{open ? '▴' : '▾'}</span></button>
     {open && (!H.length ? <p className="note">No orders were filled yet.</p> : H.map((h, i) => (<div className="t-row" key={i}>
-      <div><b>{h.side > 0 ? 'Buy' : 'Sell'} {lotsWord(h.qty / src.lotSize)}</b> <span className="muted">{h.name}</span><br /><small className="muted mono">{src.shown(h.t)} · {f2(h.px)}{h.fills.length > 1 ? ' on average' : ''}{h.why ? ` · ${h.why}` : ''}{h.ch != null ? ` · charges ₹${f2(h.ch)}` : ''}</small></div>
+      <div><b>{h.side > 0 ? 'Buy' : 'Sell'} {lotsWord(h.qty / src.lotSize)}</b> <span className="muted">{h.name}</span><br /><small className="muted mono">{src.shown(h.t)} · {f2(h.px)}{h.fills.length > 1 ? ' on average' : ''}{h.why ? ` · ${h.why}` : ''}{h.ch != null && (h.ch || !src.fx) ? ` · ${src.fx ? 'commission' : 'charges'} ₹${f2(h.ch)}` : ''}</small></div>
       {h.fills.length > 1 ? <button className="link-btn" aria-expanded={one === i} onClick={() => setOne(one === i ? null : i)}>{h.fills.length} fills</button> : <span />}
       {one === i && <ul className="fills mono">{h.fills.map((f, j) => <li key={j}><span>{src.shownFill(h.t, f[0])}</span><span>{lotsWord(f[1] / src.lotSize)}</span><span>{f2(f[2])}</span></li>)}</ul>}
     </div>)))}</section>);

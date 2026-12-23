@@ -5,7 +5,7 @@ import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { openPnl } from '../core/calc/pnl';
 import { ExitBoxes } from './ExitBoxes';
 import { ExitAll, ExitControl, Filling } from './Exits';
-import { f2, inr, sgn } from './format';
+import { f2, inr, sgn, usd, usdText } from './format';
 import { patchOf, showPatch, type Pos, type Trades } from './tradeLines';
 
 const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -17,14 +17,14 @@ export const pro = (feed: ArenaFeed | null | undefined) => !!feed && (feed.view.
 
 export function PositionsCard({ t, arena, charges, sending = false, onChanged }: { t: Trades; arena: ArenaFeed | null; charges: boolean; sending?: boolean; onChanged: () => void }) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null), say = (text: string, bad: boolean) => setMsg(text ? { ok: !bad, text } : null);
-  const { src } = t, list = src.positionsDetailed(), row = (p: Pos) => (p.type === 'FUT' ? p.pnl : openPnl(p, charges)), total = list.reduce((a, p) => a + openPnl(p, charges), 0), waiting = src.openOrders().filter(o => !o.exit).length + (arena?.acct?.adv ?? []).filter(x => (x.st === 'on' || x.st === 'paused') && x.k !== 'lad').length;
+  const { src } = t, fx = src.fx, list = src.positionsDetailed(), row = (p: Pos) => (p.type === 'FUT' ? p.pnl : openPnl(p, charges)), total = list.reduce((a, p) => a + openPnl(p, charges), 0), waiting = src.openOrders().filter(o => !o.exit).length + (arena?.acct?.adv ?? []).filter(x => (x.st === 'on' || x.st === 'paused') && x.k !== 'lad').length;
   return (
     <section className="card" aria-label="Open positions">
-      <div className="head"><h2>Positions</h2>{list.length > 0 && <span className="pos-total"><small className="muted">{charges ? 'after charges' : 'before charges'}</small> <span className={'mono ' + tone(total)}>{inr(total)}</span></span>}</div>
+      <div className="head"><h2>Positions</h2>{list.length > 0 && <span className="pos-total"><small className="muted">{charges ? 'after' : 'before'} {fx ? 'commission' : 'charges'}</small> <span className={'mono ' + tone(total)}>{inr(total)}</span></span>}</div>
       {!list.length ? <p className="note">No open positions.</p> : list.map(p => (
         <div className="t-row" key={p.key}>
           <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small><br /><PatchToggle t={t} x={p} onSay={say} onChanged={onChanged} /></div>
-          <div className="t-right" title={p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span><br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
+          <div className="t-right" title={fx ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty} lots × ${usdText(fx.usd)} = ${usd(p.usd ?? 0)}; ₹${fx.rate} for one $${charges && fx.fee ? `; after commission ${inr(openPnl(p, true))}` : ''}` : p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span>{p.usd != null && <><br /><small className={'mono ' + tone(p.usd)}>{usd(p.usd, true)}</small></>}<br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
           <ExitControl key={'e' + p.key + (p.n ?? '')} t={t} x={p} disabled={sending} onSay={say} onChanged={onChanged} />
           <Filling t={t} x={p} onSay={say} onChanged={onChanged} />
           <ExitBoxes key={p.key + (p.n ?? '')} t={t} x={p} onSay={say} onChanged={onChanged} />

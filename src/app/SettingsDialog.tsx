@@ -15,13 +15,14 @@ import { limitsOf } from '../core/calc/guard';
 import type { Account } from './App';
 import { SaveNote, useDialog } from './inputs';
 import type { SaveSign } from './saveSign';
+import { MARKETS, type MarketDef } from '../core/markets';
 
 type Tab = 'general' | 'chart' | 'alerts' | 'sounds' | 'simulation' | 'data' | 'account' | 'invite' | 'diagnostics';
 
 interface Props {
   /** The part to begin with (the sign "Saved to Drive" opens Data & Backup). */
   start?: 'data';
-  settings: SettingsV2; seed: number; storageKind: string; account: Account | null;
+  settings: SettingsV2; seed: number; storageKind: string; account: Account | null; /** the market SIM shows (0.43.0) */ def: MarketDef;
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
   following?: boolean;
@@ -36,7 +37,7 @@ interface Props {
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ start, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ start, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>(start ?? 'general'), [say, setSay] = useState<string | null>(null);
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -145,7 +146,7 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
             {tab === 'sounds' && <SoundsTab prefs={soundPrefsOf(settings.sounds, settings.alerts)} onChange={s => onChange({ ...settings, sounds: s })} />}
             {tab === 'simulation' && (<>
               <h3>SIM market hours</h3>
-              <p className="note">Like NIFTY: each session runs 09:15 to 15:30 Indian time on trading days. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
+              <p className="note">Like {def.name}: each session runs {def.id === 'nifty' ? '09:15 to 15:30 Indian time on trading days' : '9:30 to 16:00 New York time on US trading days, and to 13:00 on days that close early'}. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
               <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { ...settings.sim, breakSec: Number(breakSec) } }))}>
                 <label className="check"><input type="checkbox" checked={!!settings.sim.timer} onChange={e => onChange({ ...settings, sim: { ...settings.sim, timer: e.target.checked } })} /> Timer between sessions</label>
                 <p className="note">{settings.sim.timer ? 'After the close a countdown runs, then the next session opens.' : 'Off: after the close the next session opens at once, and the market runs until you press Pause.'}</p>
@@ -159,7 +160,7 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
                 <h3>Your SIM market</h3>
                 <p className="note">{notSim === 'multi' ? 'You are in Multiplayer: this market belongs to the competition, and only the Master changes it. To start a new market of your own, switch to SIM first.' : 'A Bar Replay is open. Leave it to start a new market.'}</p>
               </> : <>
-              <h3>Current simulated market</h3>
+              <h3>Current simulated market: {def.name}</h3>
               <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>
               <h3>Start a new simulated market</h3>
               {following && <p className="note warn-note">This market runs on another device. Take it over first ("Use the market here").</p>}
@@ -167,7 +168,7 @@ export function SettingsDialog({ start, settings, seed, storageKind, account, sa
               {!sure
                 ? <button className="btn danger" disabled={!newSeed || following} onClick={() => setSure(true)}>Start new market</button>
                 : <div className="confirm" role="alert">
-                    <p>Start a new simulated market with seed {newSeed}? Everything of the current market goes: its 5-year chart, drawings, open positions{trades ? `, and its ${trades === 1 ? '1 closed trade with its Journal review' : `${trades} closed trades with their Journal reviews`}` : ''}. The balance starts again at {inr(settings.paper.capital)}. Settings and templates stay.{trades ? ' To keep the trades, download a backup first.' : ''}</p>
+                    <p>Start a new simulated market with seed {newSeed}? Everything of the current market goes: its 5-year chart, drawings, open positions{trades ? `, and its ${trades === 1 ? '1 closed trade with its Journal review' : `${trades} closed trades with their Journal reviews`}` : ''}. The balance starts again at {inr(settings.paper.capital)}. Settings and templates stay{Object.keys(MARKETS).length > 1 ? `, and so does your other market` : ''}.{trades ? ' To keep the trades, download a backup first.' : ''}</p>
                     <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button>{!!trades && <button className="btn" onClick={onExport}>Download backup</button>}<button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
                   </div>}
               </>}

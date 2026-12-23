@@ -3,7 +3,7 @@
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import { HeatMap, type HeatShown, type HeatView } from './heat';
 import type { Heat } from '../core/arena/flow';
-import { tfMinutes, tfName, type TF } from './timeframes';
+import { setSession, tfMinutes, tfName, type TF } from './timeframes';
 import { INDS, IndCache, showsOn, titleOf, type Indicator } from './indicators';
 import { drawOnPrice, drawPane, lineNear, paneRange, valuesAt, type IndEnv, type LowPane } from './drawInd';
 import type { ChartPalette } from './themes';
@@ -26,8 +26,10 @@ export interface FeedBar { g: number; d: number; m: number; o: number; h: number
 export interface ChartFeed {
   TF: Record<string, number>;
   bars(tf: TF): { bars: FeedBar[]; n: number };
-  /** Trading days (their dates in the market's own zone); minutes of a full session: g = day × DAY + minute. */
-  days: Date[]; DAY: number; MON: string[]; WD: string[];
+  /** Trading days (their dates in the market's own zone); minutes of a full session: g = day × DAY + minute; of a day that ends early (0.43.0). */
+  days: Date[]; DAY: number; dayLen?(day: number): number; MON: string[]; WD: string[];
+  /** The market's price step: drawings stand on it (0.43.0). */
+  step?: number;
   /** The moment a minute begins (UTC, ms), the first minute at or after a moment, and clock and date of a minute as the player reads them (0.39.0). */
   utc(g: number): number; gAt(ms: number): number; clock(g: number): string; date(g: number, year?: boolean): string;
   /** The minute for a date and a time as the player writes them: before the opening the first of that day, after the close its last, on a holiday the next opening. */
@@ -39,6 +41,18 @@ export interface ChartFeed {
   /** the order book of this moment (0.36.0) */
   book?(): Heat | null;
   label: string;
+}
+/** A price label on the axis, 18 pixels high. */
+export interface AxisTag { y: number; col: string; txt: string }
+/** Where the labels stand (0.43.0): the last price keeps its place (low: how far its label and countdown reach down), the others move just so far that they stand
+ *  clear of it and of each other. The same price is written once; a label that would have to go more than 60 pixels stays where it is, under the others. */
+export function placeTags(tags: AxisTag[], last: { y: number; low: number; txt: string } | null): AxisTag[] {
+  const seen = new Set(last ? [last.txt] : []), list = tags.filter(t => !seen.has(t.txt) && !!seen.add(t.txt)).map((t, i) => ({ t, i })), out: AxisTag[] = [], far: AxisTag[] = [], put = (t: AxisTag, y: number) => { if (Math.abs(y - t.y) > 60) { far.push(t); return false; } out.push({ ...t, y }); return true; };
+  const split = last ? last.y : -1e9; let edge = last ? last.y - 9 : 0;
+  for (const { t } of list.filter(x => x.t.y <= split).sort((a, b) => b.t.y - a.t.y || b.i - a.i)) { const y = Math.min(t.y, edge - 9); if (put(t, y)) edge = y - 9; }
+  edge = last ? last.y + last.low : -1e9;
+  for (const { t } of list.filter(x => x.t.y > split).sort((a, b) => a.t.y - b.t.y || a.i - b.i)) { const y = Math.max(t.y, edge + 9); if (put(t, y)) edge = y + 9; }
+  return [...far, ...out];
 }
 export interface Overlay { p: number; color?: string; dash?: number[]; label?: string }
 /** What the chart writes on a Long/Short patch; the numbers come from src/core/patch.ts. */
@@ -170,13 +184,15 @@ export class Chart {
     this.cv.setAttribute('role', 'img');
     this.cv.setAttribute('aria-label', 'Price chart');
     host.appendChild(this.cv);
-    this.ctx = this.cv.getContext('2d')!;
+    this.ctx = this.cv.getContext('2d')!; this.market();
     this.bind();
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(host);
   }
   destroy() { this.hold([]); this.ro.disconnect(); cancelAnimationFrame(this.raf); this.stopGlide(); this.endPress(); this.offKeys(); this.cv.remove(); }
   setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
-  setFeed(f: ChartFeed) { this.feed = f; this.st.views = {}; this.draw(); }
+  setFeed(f: ChartFeed) { this.feed = f; this.market(); this.st.views = {}; this.draw(); }
+  /** The time axis counts candles in the sessions of this market (0.43.0). */
+  private market() { const f = this.feed; setSession(f.DAY, f.dayLen, f.step); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.draw(); }
   setDrawings(ds: DrawingSet | null) { this.ds = ds; this.draw(); }
   /** Show the crosshair of another chart (same time and price), or remove it (0.17.1). */
@@ -427,20 +443,21 @@ export class Chart {
     let lastX = -1e9; tlabels.forEach(([x, t, day]) => { if (x - lastX > 60 && x > 20 && x < pw - 10) { ctx.fillStyle = day ? C.text : K.axisText ?? C.axis; ctx.fillText(t, x, ax + axisH / 2); lastX = x; } });
     ctx.textAlign = 'left';
     this.axisMarks();
-    ov.forEach(o => { if (o.p >= G.ymin && o.p <= G.ymax) this.axisTag(o.p, o.color || C.you, K.scale === 'linear' || K.scale === 'log' ? this.fmt0(o.p) : this.axisText(o.p)); });
+    const tags: AxisTag[] = [], tag = (p: number | undefined, col: string, txt?: string) => { if (p != null && p >= G.ymin && p <= G.ymax) tags.push({ y: this.yOfP(p), col, txt: txt ?? this.axisText(p) }); };      // drawn together, so that none covers another one (0.43.0)
+    ov.forEach(o => tag(o.p, o.color || C.you, K.scale === 'linear' || K.scale === 'log' ? this.fmt0(o.p) : undefined));
     for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
       if (isPatch(d.kind)) {                                           // selected patch: entry, TP and SL on the axis
-        if (this.sel.length === 1 && d.id === this.sel[0]) ([[d.pts[0].p, C.lbl], [d.pts[1].p, TP_COL], [d.pts[2].p, SL_COL]] as [number, string][])
-          .forEach(([p, col]) => { if (p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.axisText(p), false, this.asideY(p)); });
+        if (this.sel.length === 1 && d.id === this.sel[0]) { tag(d.pts[0].p, C.lbl); tag(d.pts[1].p, TP_COL); tag(d.pts[2].p, SL_COL); }
         continue;
       }
-      const tags = d.kind === 'hline' || d.kind === 'hray' || d.kind === 'cross' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] && !isFree(d.kind) && !isTimeOnly(d.kind) && d.pts.length < 9 ? d.pts.map(q => q.p) : [];
-      for (const p of tags) if (p >= G.ymin && p <= G.ymax) this.axisTag(p, d.style.color, this.axisText(p), false, this.sel.includes(d.id) ? this.asideY(p) : undefined);
+      const ps = d.kind === 'hline' || d.kind === 'hray' || d.kind === 'cross' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] && !isFree(d.kind) && !isTimeOnly(d.kind) && d.pts.length < 9 ? d.pts.map(q => q.p) : [];
+      for (const p of ps) tag(p, d.style.color);
     }
-    for (const t of this.trades) if (!t.small || this.tradeSel === t.key || this.tradeHover?.key === t.key) for (const [p, col] of [[t.level, t.kind === 'order' ? '#2962ff' : C.you], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'tp' ? this.tradeDrag.level : t.tp?.level, TP_COL], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'sl' ? this.tradeDrag.level : t.sl?.level, SL_COL]] as [number | undefined, string][]) if (p != null && p >= G.ymin && p <= G.ymax) this.axisTag(p, col, this.axisText(p));
-    if (K.lastTag && lastP >= G.ymin && lastP <= G.ymax) {
-      this.axisTag(lastP, lastCol, this.axisText(lastP));
-      const cd = K.countdown ? this.countdown() : null;                                   // time left in the forming candle, like TradingView
+    for (const t of this.trades) if (!t.small || this.tradeSel === t.key || this.tradeHover?.key === t.key) for (const [p, col] of [[t.level, t.kind === 'order' ? '#2962ff' : C.you], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'tp' ? this.tradeDrag.level : t.tp?.level, TP_COL], [this.tradeDrag?.key === t.key && this.tradeDrag.what === 'sl' ? this.tradeDrag.level : t.sl?.level, SL_COL]] as [number | undefined, string][]) tag(p, col);
+    const showLast = K.lastTag && lastP >= G.ymin && lastP <= G.ymax, cd = showLast && K.countdown ? this.countdown() : null;
+    for (const t of placeTags(tags, showLast ? { y: this.yOfP(lastP), low: cd ? 27 : 9, txt: this.axisText(lastP) } : null)) this.axisTag(0, t.col, t.txt, false, t.y);
+    if (showLast) {
+      this.axisTag(lastP, lastCol, this.axisText(lastP));                                   // time left in the forming candle, like TradingView
       if (cd) { const y = this.yOfP(lastP) + 18; ctx.fillStyle = C.bg; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.fillStyle = lastCol; ctx.globalAlpha = 0.85; ctx.fillRect(G.pw + 1, y - 9, G.axisW - 2, 18); ctx.globalAlpha = 1;
         ctx.fillStyle = '#fff'; ctx.font = '11px "JetBrains Mono", Consolas, monospace'; ctx.textBaseline = 'middle'; ctx.fillText(cd, G.pw + 5, y); }
     }
@@ -457,7 +474,7 @@ export class Chart {
       let y = cr.y; const pane = this.panes.find(q => y >= q.top && y < q.top + q.h), here = Number.isFinite(y) && !pane;
       if (!ext && here && bi >= 0 && bi < NB) { const s = magnetPrice(B[bi], this.pOfY(y), this.magnetNow(), this.ppp()); if (s != null) y = this.yOfP(s); }
       ctx.strokeStyle = K.crossColor ?? C.cross; ctx.lineWidth = K.crossWidth; ctx.setLineDash(dashFor(K.cross, K.crossWidth)); ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, 0); ctx.lineTo(Math.round(cx) + 0.5, ax); if (Number.isFinite(y)) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(pw, Math.round(y) + 0.5); } ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
-      if (pane) this.axisTag(0, C.lbl, this.fmtP(pane.v(y)), true, y); else if (here) this.axisTag(this.pOfY(y), C.lbl, this.axisText(this.pOfY(y)), true);
+      if (pane) this.axisTag(0, C.lbl, this.fmtP(pane.v(y)), true, y); else if (here) this.axisTag(this.pOfY(y), C.lbl, this.axisText(tickP(this.pOfY(y))), true);
       if (heat && here && !ext && !this.drag && !this.tool) this.heatNote(heat);
       if (K.plus && here && !ext && !this.tool && !this.drag && !this.pointerTouch) this.drawPlus(y);
       if (bi >= 0 && bi < NB) {
@@ -496,7 +513,7 @@ export class Chart {
   /** Time left in the forming candle of this timeframe (sim clock; candles start at 09:15). Intraday and D only. */
   private countdown(): string | null {
     const sec = this.cb.sessionSeconds?.(); if (sec == null) return null;
-    const tf = this.st.tf, full = this.feed.DAY, n = tf === 'D' ? full : typeof tf === 'number' ? tf : 0; if (!n) return null;
+    const tf = this.st.tf, last = this.B[this.NB - 1], full = this.feed.dayLen?.(last?.d ?? 0) ?? this.feed.DAY, n = tf === 'D' ? full : typeof tf === 'number' ? tf : 0; if (!n) return null;
     const lb = this.B[this.NB - 1], m = lb && typeof tf === 'number' ? lb.m : 0, end = Math.min(Math.floor(m / n) * n + n, full);      // of the last candle on the chart
     const left = end * 60 - sec; if (left <= 0) return null;                                    // it is finished (a replay that stands between two candles)
     const h = Math.floor(left / 3600), mm = Math.floor(left % 3600 / 60), ss = left % 60;
@@ -535,11 +552,6 @@ export class Chart {
     if (!d) return;
     if (d.what === 'price') { const by = d.level - t.level; this.cb.onTrade?.({ op: 'price', key: t.key, level: d.level, ...(d.all ? { tp: t.tp ? t.tp.level + by : undefined, sl: t.sl ? t.sl.level + by : undefined } : {}) }); return; }
     const x = t.at(d.what, d.level); if (x.bad) this.cb.onTradeNote?.(x.bad); else this.cb.onTrade?.({ op: d.what, key: t.key, level: d.level });
-  }
-  /** A selected drawing's price next to the last price: its tag moves aside instead of hiding under it (0.29.0). */
-  private asideY(p: number): number {
-    const y = this.yOfP(p), l = this.yOfP(this.feed.spot()), low = l + (this.countdown() ? 27 : 9); if (l < this.G.top || l > this.G.bot || y < l - 18 || y > low + 9) return y;
-    return y <= l ? l - 18 : low + 9;
   }
   private axisTag(p: number, col: string, txt: string, cross?: boolean, at?: number) {
     const { ctx, G } = this, y = at ?? this.yOfP(p);
@@ -1322,8 +1334,8 @@ export class Chart {
     }
     const d = ds.items[g.id], from = g.pts as Anchor[]; if (!d) { this.drag = null; this.tradeDrag = null; this.hold([]); return; }
     const q = { x: p.x + g.ox, y: p.y + g.oy }, k = d.kind; let pts: Anchor[];
-    if (g.e) { const at = this.anchorAt(q.x, q.y); pts = isPatch(k) ? movePatchSide(k, from, g.e, at, this.tradeOf(d)) : moveEdge(from, g.e, at); }
-    else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at, this.tradeOf(d)) : movePatchHandle(k, from, g.h, at, this.feed.DAY, this.tradeOf(d)); }
+    if (g.e) { const at = this.anchorAt(q.x, q.y); pts = isPatch(k) ? movePatchSide(k, from, g.e, at, this.tradeOf(d), this.feed.step) : moveEdge(from, g.e, at); }
+    else if (isPatch(k)) { const at = this.anchorAt(q.x, q.y); pts = g.h === 0 ? movePatchSide(k, from, 'r', at, this.tradeOf(d), this.feed.step) : movePatchHandle(k, from, g.h, at, this.tradeOf(d), this.feed.step); }
     else if (isBox(k)) {
       const [a, b] = from, fixed: Anchor = g.h === 0 ? b : g.h === 1 ? a : g.h === 2 ? { g: b.g, p: a.p } : { g: a.g, p: b.p };
       pts = moveRectCorner(from, g.h, this.linePoint(k, fixed, q.x, q.y));

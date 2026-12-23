@@ -35,7 +35,7 @@ export function usePatchSync(src: SimSource, ds: DrawingSet, on: boolean, key: s
       const mine = pos.n && f.pn ? all : all.filter(c => c.openedAt === f.openedAt && c.spotIn === f.spotIn), r2 = (x: number) => Math.round(x * 100) / 100;
       return { ...(/stop/i.test(f.exitWhy) ? { how: 'sl' as const } : /target/i.test(f.exitWhy) ? { how: 'tp' as const } : {}), out: minuteOf(src, f.closedAt), res: [r2(mine.reduce((n, c) => n + c.gross, 0)), r2(mine.reduce((n, c) => n + (c.charges ?? 0), 0))] };
     };
-    for (const a of syncTradePatches(items, opens, risk.rr, m.day, solve, ended, auto)) {
+    for (const a of syncTradePatches(items, opens, risk.rr, m.day, solve, ended, auto, { stop: m.stop, len: m.dayLen })) {
       if (a.op === 'remove') ds.drop(a.id); else if (a.op === 'update') ds.update(a.id, a.pts ? { patch: a.patch, pts: a.pts } : { patch: a.patch }, false);
       else { const now = new Date().toISOString();
         const step = src.priceStep, grid = (p: number) => Math.round(Math.round(p / step) * step * 100) / 100;      // the sides stand where an order can stand

@@ -1052,7 +1052,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build f4e79cca02e38f53 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 79f8219283bd4e2f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -1137,6 +1137,7 @@ var MAARG_MP = (function (exports) {
         23,
         21
     ];
+    const LOTS_A_DAY = 44400;
     const NIFTY_DAY = {
         DAY: 375,
         open: 555,
@@ -1146,10 +1147,10 @@ var MAARG_MP = (function (exports) {
         word: "lots"
     };
     function makeSim(seed, opts) {
-        var _a;
+        var _a, _b, _c;
         opts = opts || {};
-        const X = (_a = opts.market) !== null && _a !== void 0 ? _a : NIFTY_DAY, U = X.unit;
-        let shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;
+        const X = (_a = opts.market) !== null && _a !== void 0 ? _a : NIFTY_DAY, VOL = (_b = X.vol) !== null && _b !== void 0 ? _b : 1, NEWS = (_c = X.news) !== null && _c !== void 0 ? _c : 1;
+        let U = X.unit, sold = 0, due = 0, shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;
         let rs = seed >>> 0 || 1;
         const rnd = () => {
             rs |= 0;
@@ -1321,7 +1322,8 @@ var MAARG_MP = (function (exports) {
                 S.hiStep = px;
             if (px < S.loStep)
                 S.loStep = px;
-            const n = f * U;
+            const n = U === 1 ? f : Math.max(1, Math.round(f * U));
+            sold += f;
             c.h = Math.max(c.h, px);
             c.l = Math.min(c.l, px);
             c.c = px;
@@ -1490,10 +1492,21 @@ var MAARG_MP = (function (exports) {
         function newCandle() {
             const t = S.candles.length, m = minute++;
             if (X.busy) {
-                if (m === 0)
-                    today = Math.exp(randn() * .16 - .0128);
+                if (m === 0) {
+                    today = Math.exp(randn() * .16 - .0128) * (due ? clamp(1 - (sold / due - 1) * .8, .75, 1.3) : 1);
+                    due += LOTS_A_DAY * X.len(S.dayN) / X.DAY;
+                }
                 hot *= .8;
-                B = X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot));
+                size = S.deep = USUAL;
+                if (!S.P.hg)
+                    S.P.hg = {
+                        q: 0,
+                        c: 0
+                    };
+                if (S.ctl.per)
+                    U = S.ctl.per / LOTS_A_DAY;
+                S.unit = U;
+                B = size * X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot));
             }
             else if (S.ctl.fut) {
                 if (m === 0 || sized !== S.ctl.fut) {
@@ -1749,10 +1762,10 @@ var MAARG_MP = (function (exports) {
             log("push", `Hedge fund${forced ? " (on your command)" : ""}: expects retail stop-losses ${dir < 0 ? "below" : "above"} ${fmt(target)} (${why}). Stops are not visible, so the guess comes from obvious levels. Starts aggressive ${dir < 0 ? "selling" : "buying"} to push the price there`);
         }
         function newDay() {
-            var _a, _b;
+            var _a, _b, _c;
             S.dayN++;
             S.prevClose = S.last;
-            let g = randn() * (size ? .0032 : .0045) * S.last;
+            let g = randn() * ((_a = X.night) !== null && _a !== void 0 ? _a : (size ? .0032 : .0045)) * S.last;
             if (rnd() < .1)
                 g += (rnd() < .5 ? -1 : 1) * ri(60, 150);
             g = Math.round(g);
@@ -1772,7 +1785,7 @@ var MAARG_MP = (function (exports) {
                 "nz"
             ].forEach((o) => S.day0[o] = pnl(o));
             log("open", `New trading day. The pre-open auction opened the market ${g >= 0 ? "gap up" : "gap down"} by ${Math.abs(g)} pts (${fmt(S.prevClose)} → ${fmt(S.last)}). Stop-losses left overnight can trigger now`);
-            if (S.ctl.smart && ((_a = S.ctl.bp) !== null && _a !== void 0 ? _a : 1) > 0 && (!S.bp || S.bp.st !== "work") && rnd() < .25 * Math.min(2, (_b = S.ctl.bp) !== null && _b !== void 0 ? _b : 1))
+            if (S.ctl.smart && ((_b = S.ctl.bp) !== null && _b !== void 0 ? _b : 1) > 0 && (!S.bp || S.bp.st !== "work") && rnd() < .25 * Math.min(2, (_c = S.ctl.bp) !== null && _c !== void 0 ? _c : 1))
                 startProgram(rnd() < .6 ? g >= 0 ? 1 : -1 : -(g >= 0 ? 1 : -1), true, false);
         }
         function cmd(name, a) {
@@ -2062,7 +2075,7 @@ var MAARG_MP = (function (exports) {
             var _a, _b;
             const nf = (_a = S.ctl.news) !== null && _a !== void 0 ? _a : 1, ef = (_b = S.ctl.events) !== null && _b !== void 0 ? _b : 1, D = DAY_STEPS();
             if (nf > 0 && rnd() < nf * 1.5 / D) {
-                const j = sgn() * ri(8, 22);
+                const j = Math.round(sgn() * ri(8, 22) * NEWS);
                 S.fair += j;
                 hot += .9;
                 log("news", `Minor news: fair value shifts ${j > 0 ? "up" : "down"} about ${Math.abs(j)} pts`);
@@ -2073,7 +2086,7 @@ var MAARG_MP = (function (exports) {
                 flash(0, false);
         }
         function bigNews(dir, forced) {
-            const j = dir * ri(90, 190);
+            const j = Math.round(dir * ri(90, 190) * NEWS);
             if (!forced && S.ctl.hfOn && rnd() < .4) {
                 S.pending = {
                     at: S.step + ri(80, 130),
@@ -2112,7 +2125,7 @@ var MAARG_MP = (function (exports) {
             }
             const prev = S.last;
             S.hiStep = S.loStep = prev;
-            S.fair += randn() * 2.4 * tod(S.cur.m) * S.ctl.vol + (S.ctl.drift || 0);
+            S.fair += randn() * 2.4 * VOL * tod(S.cur.m) * S.ctl.vol + (S.ctl.drift || 0);
             if (S.ctl.smart)
                 eventsStep();
             else if (!S.pending && rnd() < 9e-4)
@@ -2137,6 +2150,7 @@ var MAARG_MP = (function (exports) {
             S.flow *= .9;
             shove *= .97;
             S.step++;
+            S.over = S.step % S.SPC === 0 && minute >= X.len(S.dayN);
             if (S.step % 5 === 0)
                 lookAtBook();
             if (S.step % S.SPC === 0)
@@ -2187,8 +2201,13 @@ var MAARG_MP = (function (exports) {
                 th: perMin
             };
         }
+        const toClose = () => {
+            const r = S.step % S.SPC;
+            return S.over || !S.step ? X.len(S.step ? S.dayN + 1 : 0) * S.SPC : (X.len(S.dayN) - minute) * S.SPC + (r ? S.SPC - r : 0);
+        };
         S.fn = {
             step,
+            toClose,
             market,
             limit,
             addStop,
@@ -3911,7 +3930,8 @@ var MAARG_MP = (function (exports) {
                 to: 24e3,
                 last: "2026-11-27",
                 vol: 1
-            }
+            },
+            stop: 30
         },
         nas100: {
             id: "nas100",
@@ -3938,27 +3958,51 @@ var MAARG_MP = (function (exports) {
                 from: 16e3,
                 to: 27900,
                 last: "2026-12-21",
-                vol: 1.25
+                vol: 1.25,
+                days: 1256
+            },
+            stop: 40,
+            live: {
+                vol: 1.1,
+                news: 1.25,
+                night: .0055
             }
         }
     };
-    const FX_DEFAULTS = {
-        rate: 92.35,
-        lot: 1,
-        margin: 5,
-        volume: 3e6
+    const USD_INR = 92.35;
+    const FX_KEYS = [
+        "rate",
+        "lot",
+        "margin",
+        "fee",
+        "volume"
+    ];
+    const fxDefaults = (d) => {
+        var _a, _b, _c;
+        return ({
+            rate: USD_INR,
+            lot: 1,
+            margin: ((_a = d.margin) !== null && _a !== void 0 ? _a : .05) * 100,
+            fee: (_b = d.fee) !== null && _b !== void 0 ? _b : 0,
+            volume: (_c = d.volume) !== null && _c !== void 0 ? _c : 1e6
+        });
     };
-    const FX_LIMITS = {
-        rate: [20, 300],
-        lot: [.1, 100],
-        margin: [1, 50],
-        volume: [2e5, 2e7]
+    const fxLimits = (d) => {
+        var _a;
+        const v = (_a = d.volume) !== null && _a !== void 0 ? _a : 1e6;
+        return {
+            rate: [20, 300],
+            lot: [.1, 100],
+            margin: [1, 50],
+            fee: [0, 100],
+            volume: [Math.round(v / 15), Math.round(v * 20 / 3)]
+        };
     };
-    function fxPrefsOf(saved) {
-        const s = saved && typeof saved === "object" ? saved : {}, out = Object.assign({}, FX_DEFAULTS);
-        for (const k of Object.keys(FX_DEFAULTS)) {
-            const v = Number(s[k]), [a, b] = FX_LIMITS[k];
-            if (v >= a && v <= b)
+    function fxPrefsOf(saved, d) {
+        const s = saved && typeof saved === "object" ? saved : {}, out = fxDefaults(d), lim = fxLimits(d);
+        for (const k of FX_KEYS) {
+            const v = Number(s[k]), [a, b] = lim[k];
+            if (s[k] != null && v >= a && v <= b)
                 out[k] = v;
         }
         return out;
@@ -4611,9 +4655,9 @@ var MAARG_MP = (function (exports) {
         }
     };
     function makeMarket(seed, opt) {
-        var _a, _b, _c, _d;
+        var _a, _b, _c;
         opt = opt || {};
-        const def = (_a = opt.market) !== null && _a !== void 0 ? _a : MARKETS.nifty, NIFTY = def.id === "nifty", money = fxPrefsOf(opt.fx), perDay = def.volume == null ? null : money.volume;
+        const def = (_a = opt.market) !== null && _a !== void 0 ? _a : MARKETS.nifty, NIFTY = def.id === "nifty", money = fxPrefsOf(opt.fx, def), perDay = def.volume == null ? null : money.volume;
         let rs = seed >>> 0 || 1;
         const rnd = () => {
             rs |= 0;
@@ -4851,14 +4895,7 @@ var MAARG_MP = (function (exports) {
             };
         });
         const FIRST_INTRA_G = INTRA0 * DAY;
-        const eng = (_c = opt.engine) !== null && _c !== void 0 ? _c : makeSim(seed * 7 + 3, Object.assign({ start: M[M.length - 1].c }, NIFTY ? {} : { market: {
-                DAY,
-                open: OPEN,
-                len: (k) => lenOf(LIVE0 + k),
-                busy: def.busy,
-                unit: perDay == null ? 1 : Math.max(1, Math.round(perDay / 39300)),
-                word: def.unit
-            } }));
+        const eng = (_c = opt.engine) !== null && _c !== void 0 ? _c : makeSim(seed * 7 + 3, Object.assign({ start: M[M.length - 1].c }, NIFTY ? {} : { market: Object.assign({ DAY, open: OPEN, len: (k) => lenOf(LIVE0 + k), busy: def.busy, unit: perDay == null ? 1 : perDay / 44400, word: def.unit }, def.live) }));
         let engN = 0;
         function sync() {
             while (engN < eng.candles.length) {
@@ -4897,7 +4934,7 @@ var MAARG_MP = (function (exports) {
             for (let i = 0; i < n; i++) {
                 eng.fn.step();
                 optStep();
-                if (A.orders.length) {
+                if (A.orders.length || A.fx && busy()) {
                     sync();
                     S.cursor = frontierG();
                     check$1(true);
@@ -5398,6 +5435,7 @@ var MAARG_MP = (function (exports) {
                 (_a = eng.ctl.opt) !== null && _a !== void 0 ? _a : 0
             ];
         }
+        const unit = () => { var _a; return NIFTY ? 1 : ((_a = eng.unit) !== null && _a !== void 0 ? _a : 1) / money.lot; };
         function depth(i, n = 20) {
             if (!isLive() || opt.engine)
                 return null;
@@ -5405,7 +5443,10 @@ var MAARG_MP = (function (exports) {
                 return O ? O.depth(i, n) : null;
             if (!eng.deep)
                 return null;
-            const f = (m, px) => px.slice(0, n).map((p) => [p, m.get(p).reduce((x, r) => x + r.q, 0)]);
+            const f = (m, px) => px.slice(0, n).map((p) => {
+                const q = m.get(p).reduce((x, r) => x + r.q, 0);
+                return [p, NIFTY ? q : Math.max(1, Math.round(q * unit()))];
+            });
             return {
                 b: f(eng.bids, eng.bidPx),
                 a: f(eng.asks, eng.askPx)
@@ -5414,7 +5455,7 @@ var MAARG_MP = (function (exports) {
         function dealAt(i, side, qty, best, take) {
             if (!isLive() || opt.engine || (i.type === "FUT" ? !eng.deep : !O))
                 return best;
-            const lots = qty / A.lot, s = side > 0 ? 1 : -1;
+            const lots = qty / A.lot / unit(), s = side > 0 ? 1 : -1;
             let left = lots, val = 0, last = best;
             if (i.type === "FUT") {
                 const m = s > 0 ? eng.asks : eng.bids;
@@ -5443,10 +5484,38 @@ var MAARG_MP = (function (exports) {
                 return best;
             return lots > 0 ? Math.round((val + left * last) / lots * 1e4) / 1e4 : best;
         }
+        function contracts() {
+            var _a, _b, _c;
+            if (perDay == null || !eng.cur)
+                return null;
+            let n = 0;
+            for (let i = eng.candles.length - 1; i >= 0 && eng.candles[i].day === eng.cur.day; i--)
+                n += eng.candles[i].v;
+            const L = lenOf(LIVE0 + eng.cur.day), at = eng.cur.m + ((eng.step - 1) % eng.SPC + 1) / eng.SPC;
+            let a = 0, all = 0;
+            for (let m = 0; m < L; m++) {
+                const w = (_b = (_a = def.busy) === null || _a === void 0 ? void 0 : _a.call(def, m, L)) !== null && _b !== void 0 ? _b : 1;
+                all += w;
+                a += w * Math.max(0, Math.min(1, at - m));
+            }
+            return {
+                n,
+                want: Math.round(((_c = eng.ctl.per) !== null && _c !== void 0 ? _c : perDay) * L / DAY),
+                part: a / all
+            };
+        }
         let histV = null, histD = null, histK = 1;
         function historyFor(fut) {
-            const n = rawMin.length, k = Math.round(fut * 1e7 / (M[n - 1].c * A.lot) / HISTORY_LOTS * 1e3) / 1e3;
-            if (!NIFTY || !(k > 0) || k === histK)
+            if (NIFTY)
+                scaleHistory(fut * 1e7 / (M[rawMin.length - 1].c * A.lot) / HISTORY_LOTS);
+        }
+        function historyPer(per) {
+            if (perDay != null)
+                scaleHistory(per / perDay);
+        }
+        function scaleHistory(x) {
+            const n = rawMin.length, k = Math.round(x * 1e3) / 1e3;
+            if (!(k > 0) || k === histK)
                 return;
             histK = k;
             histV !== null && histV !== void 0 ? histV : (histV = Uint32Array.from({ length: n }, (_, i) => M[i].v));
@@ -5459,7 +5528,7 @@ var MAARG_MP = (function (exports) {
             vw.pv.length = vw.v.length = 0;
             S.gen++;
         }
-        const A = NIFTY ? newAccount(opt.lot || 65, 5e5) : newAccount(1, 5e5, {
+        const rules = () => ({
             rate: money.rate,
             value: money.rate * def.pointValue * money.lot,
             min: def.minLot,
@@ -5467,8 +5536,19 @@ var MAARG_MP = (function (exports) {
             max: 1e4,
             margin: money.margin / 100,
             closeOut: def.closeOut,
-            fee: ((_d = def.fee) !== null && _d !== void 0 ? _d : 0) * money.lot
+            fee: money.fee
         });
+        const A = NIFTY ? newAccount(opt.lot || 65, 5e5) : newAccount(1, 5e5, rules());
+        function setMoney(p, force = false) {
+            if (!A.fx)
+                return "This market is in ₹.";
+            if (!force && busy())
+                return "Close your position and cancel your orders first: a trade keeps the rate and the rules it began with.";
+            Object.assign(money, fxPrefsOf(Object.assign(Object.assign(Object.assign({}, money), p), { volume: money.volume }), def));
+            A.fx = rules();
+            A.ver++;
+            return null;
+        }
         const ikey$1 = ikey;
         const iname = (i) => i.type === "FUT" ? NIFTY ? "NIFTY SIM FUT" : def.name : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
         const stamp = () => {
@@ -5557,11 +5637,14 @@ var MAARG_MP = (function (exports) {
             quote,
             chain,
             turnover,
+            contracts,
             depth,
             dealAt,
             optionsFrom,
             optSet,
             historyFor,
+            historyPer,
+            setMoney,
             get options() {
                 return O;
             },

@@ -1,6 +1,10 @@
 import { USUAL, tfName, type TF } from '../chart/timeframes';
 export const inr = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
 export const f2 = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** $1, $0.50, $1,234: an amount in a sentence. */
+export const usdText = (v: number) => '$' + v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(Math.round(v * 100) / 100) ? 0 : 2, maximumFractionDigits: 2 });
+/** $1,234.50 / −$40.00; plus: +$40.00 (a result). */
+export const usd = (v: number, plus = false) => { const r = Math.round(v * 100) / 100; return (r < 0 ? '−$' : plus && r > 0 ? '+$' : '$') + Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
 /** +1.25 / −1.25 / 0.00 (no "+-0.00" for tiny negatives that round to zero). */
 export const sgn = (v: number, d = 2) => { const r = Number(v.toFixed(d)); return (r > 0 ? '+' : r < 0 ? '−' : '') + Math.abs(r).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }); };
 export const pct = (v: number) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + '%';

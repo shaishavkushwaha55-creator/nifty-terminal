@@ -42,11 +42,15 @@ export interface Controls {
   /** 0.42.0: ₹ crore that trade on an average day in futures and in options. With `fut` the market has a deep book, busy hours, and nobody trades with
    *  himself; a market saved before goes on as it was up to the step at which it was set. */
   fut?: number; opt?: number;
+  /** 0.43.0, a market that counts contracts (NAS100): how many trade on an average day. It changes the size of the orders, never a price. */
+  per?: number;
 }
 export interface BPState { st: 'idle' | 'work'; until: number; dir?: number; total?: number; start?: number; end?: number; every?: number; next?: number; q0?: number; lastQ?: number; px0?: number }
 
 export interface SimFns {
   step(): void;
+  /** Steps until this session closes; right after a close: until the next one does (0.43.0). */
+  toClose?(): number;
   market(owner: Owner, s: number, q: number): number;
   limit(owner: Owner, s: number, p: number, q: number, extra?: Partial<BookOrder> | null, postOnly?: boolean): number | null;
   addStop(owner: Owner, s: number, trig: number, q: number, extra?: Partial<StopOrder>): number;
@@ -75,6 +79,10 @@ export interface SimState {
   pending: { at: number; j: number } | null; you: { avg: number; real: number };
   /** The size of the deep market (0.42.0); absent or 0: the one before it. */
   deep?: number;
+  /** The session is over, the next step opens the next one (0.43.0: some sessions are shorter than others). */
+  over?: boolean;
+  /** Contracts that one lot of the bots stands for, in a market that counts contracts. */
+  unit?: number;
   bp?: BPState;
   /** A competition's live market (0.30.0): the option market maker's shift of volatility, and the best bid and ask in the book. */
   ivx?: number; touch?: [number, number] | null;
@@ -85,14 +93,16 @@ export interface SimState {
 const DEEP_LOTS = 67_500, USUAL = 0.617;
 /** Its market maker's ladder at size 1. */
 const DEEP = [32, 41, 49, 53, 57, 58, 58, 58, 57, 55, 53, 50, 47, 44, 41, 37, 34, 31, 29, 28, 26, 24, 23, 21];
-/** Lots the bots trade on an average day when the size of their orders goes through the day (measured over 100 days, lab/nq2). */
-export const LOTS_A_DAY = 39_300;
+/** Lots the bots trade on an average full day in a market with its own hours, such as NAS100 (measured over 400 days, lab/walk.lab.ts): so many contracts stand
+ *  for each of them that the day brings what the market's settings say. */
+export const LOTS_A_DAY = 44_400;
 /** What the engine has to know of a market (0.40.0): the minutes of a full session and of each live day, the opening, how the size of the bots' orders goes through
- *  the day (null: always the same), and how many contracts one lot of the bots is. */
-export interface EngineMarket { DAY: number; open: number; len(day: number): number; busy: ((m: number, n: number) => number) | null; unit: number; word: string }
+ *  the day (null: always the same), and how many contracts one lot of the bots is. vol, news, night: how much it moves in a minute, at news and from one session to the
+ *  next, against NIFTY (nights: in parts of the price). */
+export interface EngineMarket { DAY: number; open: number; len(day: number): number; busy: ((m: number, n: number) => number) | null; unit: number; word: string; vol?: number; news?: number; night?: number }
 const NIFTY_DAY: EngineMarket = { DAY: 375, open: 555, len: () => 375, busy: null, unit: 1, word: 'lots' };
 export function makeSim(seed: number, opts?: { start?: number; market?: EngineMarket }): SimState {
-  opts = opts || {}; const X = opts.market ?? NIFTY_DAY, U = X.unit; let shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;      // size: of the deep market (0: the one before 0.42.0), and the ₹ crore it was worked out for. shove: how far pushes and stops hold the price away from fair value just now (deep market). B: how busy this minute is: the shape of a day, this day against others, and news that came just now
+  opts = opts || {}; const X = opts.market ?? NIFTY_DAY, VOL = X.vol ?? 1, NEWS = X.news ?? 1; let U = X.unit, sold = 0, due = 0, shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;      // size: of the deep market (0: the one before 0.42.0), and the ₹ crore it was worked out for. shove: how far pushes and stops hold the price away from fair value just now (deep market). B: how busy this minute is: the shape of a day, this day against others, and news that came just now
   let rs = (seed >>> 0) || 1;
   const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const randn = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
@@ -136,7 +146,7 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
   function trade(px: number, f: number, s: number, taker: Owner, maker: Owner, fromStop: boolean) {
     S.last = px; const c = S.cur!;
     if (px > S.hiStep) S.hiStep = px; if (px < S.loStep) S.loStep = px;
-    const n = f * U; c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += n;      // the size of this trade in lots or contracts
+    const n = U === 1 ? f : Math.max(1, Math.round(f * U)); sold += f; c.h = Math.max(c.h, px); c.l = Math.min(c.l, px); c.c = px; c.v += n;      // the size of this trade in lots or contracts
     const b = c.fp[px] || (c.fp[px] = [0, 0]); b[s > 0 ? 0 : 1] += n;
     c.agg[taker] = (c.agg[taker] || 0) + n; c.pas[maker] = (c.pas[maker] || 0) + n; if (fromStop) c.stopV += n;
     if (s > 0) c.buyV += n; else c.sellV += n;
@@ -202,7 +212,11 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
   function cancelStop(id: number) { const i = S.stops.findIndex(s => s.id === id); if (i >= 0) S.stops.splice(i, 1); }
 
   function newCandle() {
-    const t = S.candles.length, m = minute++; if (X.busy) { if (m === 0) today = Math.exp(randn() * 0.16 - 0.0128); hot *= 0.8; B = X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot)); }
+    const t = S.candles.length, m = minute++; if (X.busy) {                                            // a market of its own (NAS100): always the deep one, the shape of its day, louder right after news
+      if (m === 0) { today = Math.exp(randn() * 0.16 - 0.0128) * (due ? clamp(1 - (sold / due - 1) * 0.8, 0.75, 1.3) : 1); due += LOTS_A_DAY * X.len(S.dayN) / X.DAY; }      // after busy days quieter ones, so the average stays what it should be
+      hot *= 0.8; size = S.deep = USUAL; if (!S.P.hg) S.P.hg = { q: 0, c: 0 }; if (S.ctl.per) U = S.ctl.per / LOTS_A_DAY; S.unit = U;
+      B = size * X.busy(m, X.len(S.dayN)) * today * (1 + Math.min(2.2, hot));
+    }
     else if (S.ctl.fut) {
       if (m === 0 || sized !== S.ctl.fut) { size = clamp(S.ctl.fut * 1e7 / (S.last * 65) / DEEP_LOTS, 0.1, 6); if (m === 0 || sized < 0) today = Math.exp(randn() * 0.1 - 0.005); sized = S.ctl.fut; S.deep = size; if (!S.P.hg) S.P.hg = { q: 0, c: 0 }; }
       B = size * today * tod(m) / 0.877;
@@ -318,7 +332,7 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
   }
   function newDay() {
     S.dayN++; S.prevClose = S.last;
-    let g = randn() * (size ? 0.0032 : 0.0045) * S.last;      // 0.42.0: a night moves the price by as much as the option prices count for it (arena/engine.ts: GAP)
+    let g = randn() * (X.night ?? (size ? 0.0032 : 0.0045)) * S.last;      // 0.42.0: a night moves the price by as much as the option prices count for it (arena/engine.ts: GAP)
     if (rnd() < 0.1) g += (rnd() < 0.5 ? -1 : 1) * ri(60, 150);
     g = Math.round(g); S.fair += g;
     cancelWhere(() => true); S.stops = S.stops.filter(st => st.kind === 'sl');
@@ -492,12 +506,12 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
    *  every 12 trading days (40 % of it leaks to the hedge fund first), flash moves about once every 8 trading days. */
   function eventsStep() {
     const nf = S.ctl.news ?? 1, ef = S.ctl.events ?? 1, D = DAY_STEPS();
-    if (nf > 0 && rnd() < nf * 1.5 / D) { const j = sgn() * ri(8, 22); S.fair += j; hot += 0.9; log('news', `Minor news: fair value shifts ${j > 0 ? 'up' : 'down'} about ${Math.abs(j)} pts`); }
+    if (nf > 0 && rnd() < nf * 1.5 / D) { const j = Math.round(sgn() * ri(8, 22) * NEWS); S.fair += j; hot += 0.9; log('news', `Minor news: fair value shifts ${j > 0 ? 'up' : 'down'} about ${Math.abs(j)} pts`); }
     if (nf > 0 && !S.pending && rnd() < nf / (12 * D)) bigNews(sgn(), false);
     if (ef > 0 && rnd() < ef / (8 * D)) flash(0, false);
   }
   function bigNews(dir: number, forced: boolean) {
-    const j = dir * ri(90, 190);
+    const j = Math.round(dir * ri(90, 190) * NEWS);
     if (!forced && S.ctl.hfOn && rnd() < 0.4) {
       S.pending = { at: S.step + ri(80, 130), j }; if (S.hf.st === 'idle') S.hf.until = 0;
       log('leak', `Only the hedge fund knows: big ${j > 0 ? 'good' : 'bad'} news is coming in about 4–6 minutes`);
@@ -524,14 +538,14 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
     }
     const prev = S.last;
     S.hiStep = S.loStep = prev;
-    S.fair += randn() * 2.4 * tod(S.cur!.m) * S.ctl.vol + (S.ctl.drift || 0);
+    S.fair += randn() * 2.4 * VOL * tod(S.cur!.m) * S.ctl.vol + (S.ctl.drift || 0);
     if (S.ctl.smart) eventsStep();
     else if (!S.pending && rnd() < 0.0009) S.pending = { at: S.step + ri(70, 130), j: (rnd() < 0.5 ? -1 : 1) * ri(18, 40) };
     if (S.pending && S.step >= S.pending.at) { const j = S.pending.j; S.pending = null; S.fair += j; hot += Math.abs(j) > 60 ? 2.2 : 1; log('news', `News is out: fair value shifts ${j > 0 ? 'up' : 'down'} (~${Math.abs(j)} pts). The market maker moves its quotes that way and informed traders hit with market orders`); }
     mmStep(); nzStep(); rtStep(); hfStep(); if (S.ctl.smart) bpStep();
     S.volEW = 0.94 * S.volEW + 0.06 * Math.abs(S.last - prev);
     S.flow *= 0.9; shove *= 0.97;
-    S.step++;
+    S.step++; S.over = S.step % S.SPC === 0 && minute >= X.len(S.dayN);
     if (S.step % 5 === 0) lookAtBook();
     if (S.step % S.SPC === 0) candleClose();
   }
@@ -549,7 +563,8 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
     const perMin = thY / (252 * X.DAY);
     return type === 'CE' ? { p: c, d: N(d1), g, th: perMin } : { p, d: N(d1) - 1, g, th: perMin };
   }
-  S.fn = { step, market, limit, addStop, cancel, cancelStop, cancelWhere, bestBid, bestAsk, pnl, clock, bs, fmt, clusters, hfLevels, cmd };
+  const toClose = () => { const r = S.step % S.SPC; return S.over || !S.step ? X.len(S.step ? S.dayN + 1 : 0) * S.SPC : (X.len(S.dayN) - minute) * S.SPC + (r ? S.SPC - r : 0); };
+  S.fn = { step, toClose, market, limit, addStop, cancel, cancelStop, cancelWhere, bestBid, bestAsk, pnl, clock, bs, fmt, clusters, hfLevels, cmd };
   (['mm', 'hf', 'rt', 'nz'] as Owner[]).forEach(o => S.day0[o] = 0);
   return S;
 }

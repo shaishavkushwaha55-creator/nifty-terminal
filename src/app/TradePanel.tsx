@@ -3,18 +3,17 @@ import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { marginOf } from '../core/arena/margin';
 import { myPrices } from './Arena';
 import { OrderBook } from './Market';
-import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
-import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
+import type { MarkBook } from './TradeMarks';
+import { ClosedTrades, OpenOrders } from './TradeLists';
 import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
-import { f2, inr, sgn } from './format';
-import { NSE_RATES } from '../core/calc/charges';
+import { f2, inr } from './format';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
 import { NO_LIMITS, dayState, guardMessage, type DayLimits } from '../core/calc/guard';
-import { OrderHistory, WorkingOrder } from './Exits';
-import { FeeEstimate, TradeFees } from './Charges';
+import { OrderHistory } from './Exits';
+import { FeeEstimate } from './Charges';
 import { AutoPatchSwitch, PositionsCard, type AutoPatch } from './Positions';
 import type { Trades } from './tradeLines';
 import type { DrawingSet } from '../chart/drawings';
@@ -58,7 +57,6 @@ const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null, autoPatch }: Props) {
   const [sending, setSending] = useState(false);                     // one order at a time: a second click while the first is on its way does nothing
-  const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
   const expiries = src.expiryList();
@@ -74,7 +72,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   const [bmode0, setBmode] = useState<'premium' | 'nifty'>('premium');
   const [tgt, setTgt] = useState('');
   const [stop, setStop] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string; /** the card with the button that was pressed (0.30.1); without it the order ticket */ at?: 'pos' | 'ord' } | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => { if (msg && !msg.ok) sound('rejected'); }, [msg]);      // also what the ticket refuses by itself (0.38.0)
   const [patchEnd, setPatchEnd] = useState<number | null>(null);       // the patch's end, when the ticket came from a patch
 
@@ -172,16 +170,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   const trades: Trades = { src, ds, m: src.patchMarket(), risk, can: canTrade };
   const positions = src.positionsDetailed();
   const held = positions.find(p => (kind === 'FUT' ? p.type === 'FUT' : p.type === kind && p.K === strike && p.exp === exp)), closes = !!held && Math.sign(held.qty) === -side && qty <= Math.abs(held.qty);      // this order only makes a position smaller
-  const orders = src.openOrders();
   const closed = src.closedTrades();
-  const net = (c: { gross: number; charges: number | null }) => c.gross - (chargesInPnl && c.charges != null ? c.charges : 0);
-  const closedPnl = closed.reduce((a, c) => a + net(c), 0);
-  const wins = closed.filter(c => net(c) > 0).length;
-  const anyFut = closed.some(c => c.charges == null);
-  // the newest trade's marks stay open until both are set (entry type and rules); a click on another trade's marks opens those
-  const e0 = marks && closed[0] ? marks.journal.entries[marks.idOf(closed[0])] : undefined;
-  const openMark = markId ?? (marks && closed[0] && !(e0?.entryCl && e0.rulesFollowed != null) ? closed[0].id : null);
-  useEffect(() => setMarkId(null), [closed[0]?.id, src]); // eslint-disable-line react-hooks/exhaustive-deps
   const bal = src.getBalance().available;
   const day = dayState(dayLimits, { day: src.dayStamp(), closed, open: positions, chargesInPnl });
 
@@ -253,7 +242,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
             </div>)}
           <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} disabled={sending} onClick={() => place()}>{sending ? 'Sending… ' : ''}{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>
-        {msg && !msg.at && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
       {!replay && <OrderBook src={src} contract={inst} name={kind === 'FUT' ? 'Futures' : `${strike.toLocaleString('en-IN')} ${kind}`} order={otype === 'MKT' && lotN > 0 ? { side, lots: lotN } : null}
@@ -261,40 +250,11 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
 
       <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
 
-      <section className="card" aria-label="Open orders">
-        <div className="head"><h2>Open orders</h2><span className="muted">{orders.length || ''}</span></div>
-        {!orders.length ? <p className="note">No open orders.</p> : orders.map(o => (o.working ? <WorkingOrder key={o.id} t={trades} o={o} onSay={(text, bad) => setMsg({ ok: !bad, text, at: 'ord' })} /> :
-          <div className="t-row" key={o.id}>
-            <div><b>{o.exit ? 'Exit' : sideWord(o.side)} {lotsWord(o.qty / src.lotSize)}</b> <span className="muted">{o.name}</span><br />
-              <small className="muted mono">{o.type === 'LMT' ? `${o.exit ? 'Target' : 'Limit'} ${f2(o.price!)}` : o.type === 'SL' ? `Stop ${f2(o.trigger!)}` : `At NIFTY ${f2(o.level!)}`}{o.exit ? ' · bracket' : ''}</small></div>
-            <button className="btn small" disabled={!canTrade} onClick={() => { if (src.multi) void src.cancelRemote(o.id).then(r => { if (!r.ok) setMsg({ ok: false, text: r.message || 'Not cancelled.', at: 'ord' }); }); else src.cancelOrder(o.id); }}>Cancel</button>
-          </div>
-        ))}
-        {msg?.at === 'ord' && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
-      </section>
+      <OpenOrders src={src} t={trades} />
 
       <OrderHistory src={src} />
 
-      <section className="card" aria-label="Closed trades">
-        <div className="head"><h2>Closed trades</h2>
-          <label className="check small"><input type="checkbox" checked={chargesInPnl} onChange={e => onCharges(e.target.checked)} /> After charges</label></div>
-        {!closed.length ? <p className="note">No closed trades yet. Every closed paper trade is listed here with its result.</p> : (<>
-          <p className="note tight">{closed.length} trade{closed.length === 1 ? '' : 's'} · {wins} in profit · total <b className={pnlClass(closedPnl)}>{inr(closedPnl)}</b>{chargesInPnl ? ' after charges' : ' before charges'}</p>
-          {closed.slice(0, 20).map(c => { const jid = marks ? marks.idOf(c) : 0, je = marks?.journal.entries[jid], r = rMultiple(c, { ...JOURNAL_ENTRY.defaults(), plannedSlPts: je?.plannedSlPts ?? marks?.stops[jid] ?? null }); return (
-            <div className="t-row" key={c.id}>
-              <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {src.shown(c.closedAt, c.at1)}</small>
-                {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-              <div className="t-right"><span className={'mono ' + pnlClass(net(c))}>{inr(net(c))}</span><br /><small className={'mono ' + pnlClass(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
-                {r != null && <><br /><small className={'mono ' + pnlClass(r)} title="NIFTY points ÷ the stop planned at entry">{sgn(r)}R</small></>}</div>
-              <div className="t-fees"><TradeFees charges={c.charges} fees={c.fees} /></div>
-              {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
-                : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
-                    {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}</span>)}
-            </div>); })}
-          {anyFut && chargesInPnl && <p className="note">Older futures trades are listed without charges: they are counted since version 0.30.0.</p>}
-        </>)}
-        <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} {src.rates.off ? 'This competition has no charges.' : src.rates === NSE_RATES ? 'Charges follow Zerodha’s rates (December 2026).' : 'Charges follow the rates of this competition.'} Results here do not prove an edge in the real market.</p>
-      </section>
+      <ClosedTrades src={src} charges={chargesInPnl} onCharges={onCharges} replay={replay} marks={marks} />
     </div>
   );
 }

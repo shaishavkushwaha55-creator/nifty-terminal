@@ -56,11 +56,12 @@ export function niftyPts(t: ClosedTrade): number | null {
 }
 /** The NIFTY stop planned when a trade was opened, in points (0.28.0): from the patch linked to it, which keeps the entry and the
  *  stop of that moment. Trades without a planned stop, or older than 0.28.0, have none; a value typed in the review always wins. */
-export function plannedStops(trades: ClosedTrade[], drawings: { patch?: { pos?: { key: string; in?: number; sl?: number } } }[]): Record<number, number> {
-  const by = new Map<string, number>(), out: Record<number, number> = {};
-  for (const d of drawings) { const p = d.patch?.pos; if (p?.in != null && p.sl != null) by.set(p.key + '@' + p.in, Math.round(Math.abs(p.in - p.sl) * 100) / 100); }
+export function plannedStops(trades: ClosedTrade[], drawings: { patch?: { pos?: { key: string; in?: number; sl?: number; n?: number } } }[]): Record<number, number> {
+  const by = new Map<string, number>(), no = new Map<string, number>(), out: Record<number, number> = {};
+  for (const d of drawings) { const p = d.patch?.pos; if (p?.in != null && p.sl != null) { const v = Math.round(Math.abs(p.in - p.sl) * 100) / 100; by.set(p.key + '@' + p.in, v); if (p.n) no.set(p.key + '#' + p.n, v); } }
   if (by.size) for (const t of trades) {
-    if (!t.inst || t.inst.type === 'FUT' || t.spotIn == null) continue;
+    const fut = t.inst?.type === 'FUT', own = fut && t.pn ? no.get(`FUT#${t.pn}`) : undefined; if (own) { out[t.id] = own; continue; }      // futures and NAS100 (0.43.0): the patch knows the number of its trade
+    if (!t.inst || fut || t.spotIn == null) continue;
     const pts = by.get(`${t.inst.exp}|${t.inst.K}|${t.inst.type}@${t.spotIn}`); if (pts) out[t.id] = pts;
   }
   return out;
@@ -72,8 +73,10 @@ export function withStops(entries: Record<number, JournalEntryV1 | undefined>, s
   return out;
 }
 
+/** The points that count for R: futures (and NAS100) by their own prices, options by what NIFTY did. */
+export const rPts = (t: ClosedTrade): number | null => (t.inst?.type === 'FUT' ? t.pts : niftyPts(t));
 export function rMultiple(t: ClosedTrade, e: JournalEntryV1 | undefined): number | null {
-  const pts = niftyPts(t), sl = e?.plannedSlPts;
+  const pts = rPts(t), sl = e?.plannedSlPts;
   return pts == null || !sl || sl <= 0 ? null : Math.round(pts / sl * 100) / 100 || 0;
 }
 
@@ -162,16 +165,17 @@ export function byMistake(trades: ClosedTrade[], entries: Record<number, Journal
 
 const csvCell = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 /** All trades with their review, oldest first, for Google Sheets or Excel. */
-export function journalCsv(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean, no: (t: ClosedTrade) => number = t => t.id): string {
+export function journalCsv(trades: ClosedTrade[], entries: Record<number, JournalEntryV1 | undefined>, withCharges: boolean, no: (t: ClosedTrade) => number = t => t.id, name = 'NIFTY'): string {
+  const usd = trades.some(t => t.usd != null);                 // a market priced in $: its result in $ and the rate (0.43.0)
   const head = ['Trade', 'Opened (sim)', 'Closed (sim)', 'Instrument', 'Side', 'Lots', 'Qty', 'Entry', 'Exit', 'Premium pts', 'Gross Rs', 'Charges Rs',
-    withCharges ? 'Net Rs (after charges)' : 'Net Rs (before charges)', 'NIFTY in', 'NIFTY out', 'NIFTY pts', 'Planned SL (NIFTY pts)', 'R',
-    'Rules followed', 'Verdict', 'Loss category', 'Entry CL', 'Psychology', ...ANALYSIS_FIELDS.map(f => f[1]), ...AFTER_FIELDS.map(f => f[1]), 'Notes', 'Exit reason', ...FEE_NAMES.map(n => n + ' Rs')];
+    withCharges ? 'Net Rs (after charges)' : 'Net Rs (before charges)', `${name} in`, `${name} out`, `${name} pts`, `Planned SL (${name} pts)`, 'R',
+    'Rules followed', 'Verdict', 'Loss category', 'Entry CL', 'Psychology', ...ANALYSIS_FIELDS.map(f => f[1]), ...AFTER_FIELDS.map(f => f[1]), 'Notes', 'Exit reason', ...FEE_NAMES.map(n => n + ' Rs'), ...(usd ? ['Gross $', 'Rs for one $'] : [])];
   const rows = [...trades].reverse().map(t => {
     const e = entries[t.id], n = netOf(t, withCharges);
     return [no(t), t.openedAt, t.closedAt, t.name, t.dir > 0 ? 'Long' : 'Short', t.lots, t.qty, t.entry, t.exit, t.pts, t.gross, t.charges ?? '', Math.round(n * 100) / 100,
       t.spotIn ?? '', t.spotOut ?? '', niftyPts(t) ?? '', e?.plannedSlPts ?? '', rMultiple(t, e) ?? '',
       e?.rulesFollowed == null ? '' : e.rulesFollowed ? 'Yes' : 'No', verdict(n, e?.rulesFollowed ?? null), e?.category ?? '', e?.entryCl ?? '', (e?.psychology ?? []).join('; '),
-      ...ANALYSIS_FIELDS.map(f => e?.[f[0]] ?? ''), ...AFTER_FIELDS.map(f => e?.[f[0]] ?? ''), e?.notes ?? '', t.exitWhy, ...FEE_NAMES.map((_, i) => (t.fees ? Math.round(t.fees[i] * 100) / 100 : ''))];
+      ...ANALYSIS_FIELDS.map(f => e?.[f[0]] ?? ''), ...AFTER_FIELDS.map(f => e?.[f[0]] ?? ''), e?.notes ?? '', t.exitWhy, ...FEE_NAMES.map((_, i) => (t.fees ? Math.round(t.fees[i] * 100) / 100 : '')), ...(usd ? [t.usd ?? '', t.rate ?? ''] : [])];
   });
   return [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }

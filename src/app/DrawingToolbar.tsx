@@ -281,7 +281,7 @@ export function SelectionBar({ alerts, ds, ids, version, onStyle, onEditText, on
       {hasLevels(d.kind) && <button className="sb-i" disabled={locked} title="Levels: show, hide, add, colours" onClick={onLevels}>Levels…</button>}
       <span className="sb-sep" />
       {onSettings && <button className="sb-i" onClick={onSettings} title="All settings (double-click the drawing)" aria-label="Drawing settings">{ICON.gear}</button>}
-      {alerts && canAlert(d.kind) && <button className={'sb-i' + (d.alert ? ' on' : '')} aria-pressed={!!d.alert} aria-label="Alert" title={d.alert ? 'Alert is on: rings when NIFTY touches it' : 'Alert: ring when NIFTY touches it'} onClick={() => ds.update(id, { alert: d.alert ? undefined : true })}>{ICON.bell}</button>}
+      {alerts && canAlert(d.kind) && <button className={'sb-i' + (d.alert ? ' on' : '')} aria-pressed={!!d.alert} aria-label="Alert" title={d.alert ? 'Alert is on: rings when price touches it' : 'Alert: ring when price touches it'} onClick={() => ds.update(id, { alert: d.alert ? undefined : true })}>{ICON.bell}</button>}
       <button className={'sb-i' + (d.locked ? ' on' : '')} aria-pressed={d.locked} aria-label={d.locked ? 'Locked' : 'Lock'} title={d.locked ? 'Locked: click to unlock' : 'Lock: it cannot be moved or deleted'} onClick={() => ds.update(id, { locked: !d.locked })}>{d.locked ? ICON.lock : ICON.unlock}</button>
       <button className="sb-i danger" disabled={locked} aria-label="Delete" title="Delete (Del)" onClick={onDelete}>{ICON.bin}</button>
       {btn('more', 'More', ICON.more)}

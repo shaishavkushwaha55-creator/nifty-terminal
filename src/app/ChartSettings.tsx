@@ -50,7 +50,7 @@ export function ChartSettings({ settings, onChange, onClose, second, flow }: Pro
               {check("sTitle", "Name and timeframe")}{check("sOhlc", "Open, high, low, close")}{check("sChange", "Change since the candle before")}{check("sVol", "Volume")}{flow && check("sFlow", "Δ: bought minus sold volume (simulator)")}</>}
             {tab === 'scales' && <>
               {seg("Price scale", look.scale, [['linear', 'Regular'], ['log', 'Log'], ['percent', 'Percent'], ['index', 'Index 100']] as [ScaleMode, string][], v => put({ scale: v }))}
-              <p className="note tight">{look.scale === 'percent' ? 'Change since the first candle on the screen.' : look.scale === 'index' ? 'The first candle on the screen is 100.' : look.scale === 'log' ? 'The same % is the same height at every price: useful over years.' : 'NIFTY points.'}</p>
+              <p className="note tight">{look.scale === 'percent' ? 'Change since the first candle on the screen.' : look.scale === 'index' ? 'The first candle on the screen is 100.' : look.scale === 'log' ? 'The same % is the same height at every price: useful over years.' : 'Points.'}</p>
               {check("invert", "Upside down (inverted scale)", "A falling market looks like a rising one")}
               <h3>Lines and labels</h3>
               {check("lastLine", "Line at the last price")}{check("lastTag", "Last price on the axis")}{check("countdown", "Time left in the candle")}{check("hiLo", "High and low of what is on the screen")}{check("plus", "⊕ at the price axis: order, line or copy at that price")}

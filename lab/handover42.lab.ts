@@ -10,15 +10,16 @@ const OUT = process.env.OUT ?? '/tmp/str/handover42.txt', out: string[] = [], n 
 it('handover42', () => {
   const c = cup(4200), h = c.h, E = h.E as any; c.join(1); c.join(2, 'big'); c.join(3, 'hedge');
   // ---- 5. a whole day: from the opening of the next one to its close
-  c.go(DAY_STEPS - h.step); c.now += 61_000; h.tick(c.now); const lag = h.step; let fl = 0, fv = 0, self = 0, ol = 0, ov = 0, oself = 0, fn = 0, on = 0; const by: Record<string, number> = {}, sizes: number[] = [];
+  c.go(DAY_STEPS - h.step); const lag = h.step;      // the last step of the first day: the market is closed, nothing of the new day has been traded
+   let fl = 0, fv = 0, self = 0, ol = 0, ov = 0, oself = 0, fn = 0, on = 0; const by: Record<string, number> = {}, sizes: number[] = [];
   const t0 = E.trade.bind(E); E.trade = (px: number, f: number, s: number, taker: string, m: any, ref: number, tag: string) => { if (taker === m.o) self++; fl += f; fv += f * px; fn++; sizes.push(f); by[taker] = (by[taker] ?? 0) + f; by[m.o] = (by[m.o] ?? 0) + f; return t0(px, f, s, taker, m, ref, tag); }; h.O.tap = (b, s, _k, q, v) => { if (b === s) oself++; ol += q; ov += v; on++; };
-  const w0 = h.turnover(), marks: string[] = []; let ms = 0, worst = 0, last = w0; const hours = [0, 0, 0, 0, 0, 0, 0]; const end = DAY_STEPS * Math.ceil((h.step + 1) / DAY_STEPS);
+  c.now += 60_000; h.tick(c.now); if (h.E.d.bt || h.step % DAY_STEPS) throw new Error('the new day has begun already'); const w0 = [0, 0, 0, 0], marks: string[] = []; let ms = 0, worst = 0, last: number[] = w0; const hours = [0, 0, 0, 0, 0, 0, 0]; const end = DAY_STEPS * Math.ceil((h.step + 1) / DAY_STEPS);
   while (h.step < end - 1) {
     const s = h.step % DAY_STEPS; if (s > 200 && s % 900 < 1) { const k = Math.floor(s / 900); c.ask(who(1), k % 2 ? buy(ce(c), 5) : { a: 'exitAll' }); c.ask(who(2), k % 2 ? buy(FUT, 120) : { a: 'exitAll' }); c.ask(who(3), k % 2 ? sell(FUT, 200) : { a: 'exitAll' }); }
     const t = performance.now(); c.go(1); const d = performance.now() - t; ms += d; worst = Math.max(worst, d); if ((h.step % DAY_STEPS) % 1200 === 0) { const x = h.turnover(), k = Math.floor(((h.step - 1) % DAY_STEPS) / 1200); hours[k] = x[1] + x[3] - last[1] - last[3]; last = x; }
   }
   const x = h.turnover(), k = Math.floor((DAY_STEPS - 1) / 1200); hours[k] = x[1] + x[3] - last[1] - last[3]; const bars = h.s.today!.bars.reduce((a, b) => a + b[4], 0) + h.s.cur.reduce((a, b) => a + b[3], 0), state = JSON.stringify(h.dump()).length;
-  out.push(`One market day, 3 players and the bots (day ${Math.floor(h.step / DAY_STEPS) + 1}, started ${lag % DAY_STEPS} steps after its opening):`);
+  out.push(`One market day, 3 players and the bots (day ${Math.floor(h.step / DAY_STEPS) + 1}, counted from its first trade on):`);
   out.push(`  futures  ₹${n(x[1], 0)} crore in ${n(x[0])} lots · options ₹${n(x[3], 0)} crore premium in ${n(x[2])} lots (${n(x[2] / 1e7, 2)} crore lots) · together ₹${n(x[1] + x[3])} crore`);
   out.push(`  counted trade by trade: futures ${n(fl)} lots in ${n(fn)} trades, ₹${n(fv * 65 / 1e7)} crore · options ${n(ol)} lots in ${n(on)} trades, ₹${n(ov / 20 * 65 / 1e7)} crore · volume of the candles ${n(bars)} lots`);
   out.push(`  the market says the same: futures ${x[0] - w0[0] === fl} · options ${x[2] - w0[2] === ol} · candles ${bars === x[0]} · trades of somebody with himself: ${self + oself} · money that appeared or got lost: ₹${n(Math.abs(h.leak()), 2)}`);
