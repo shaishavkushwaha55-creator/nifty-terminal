@@ -9,6 +9,7 @@ import { LOTS_A_DAY, makeSim, type Candle, type SimState } from './engine';
 import { newAccount, ikey as paperIkey, place as paperPlace, check as paperCheck, cancelOrder as paperCancel, closePos as paperClose, setExits as paperExits, moveOrder as paperMove, mtm as paperMtm, stateOf, setState, tidy, type PaperMarket } from './paper';
 import type { ExitChange } from '../exits';
 import { clockText, dateText, shownZone, two, utcOf, wallOf } from '../time';
+import { breath } from '../arena/breath';
 import { OPT_LEVELS, OptionMarket, type OptInst } from '../arena/optionMarket';
 import { HISTORY_LOTS } from './history';
 import { EVEN, SIM_VOL, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, modelOf, newVol, optionQuote, skewIv, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
@@ -293,6 +294,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   }
 
   // ---------- the size of the real market (0.42.0): options with books of their own, volume in ₹, the depth of a contract ----------
+  /** The beats of 0.2 seconds that have gone by since the last step of 3 seconds (0.50.0): the books of that moment are shown, and an order takes from them. The market itself does not know it. */
+  let since: () => number = () => 0; const within = (f: () => number) => { since = f; }, look = () => { if (O) O.ahead = since(); return O; };
   let O: OptionMarket | null = null, optFrom = 0, ivNow = { step: -1, last: NaN, v: 0 };
   /** Volatility at the last price of the live market, wherever the chart's cursor stands. */
   const ivLive = () => { if (ivNow.step === eng.step && ivNow.last === eng.last) return ivNow.v; sync(); if (base()) { ivNow = { step: eng.step, last: eng.last, v: volLive() }; return ivNow.v; } const i = M.length - 1, v = ivAtmAt(i, k => { let x = k < i ? ivMin.get(M[k].g) : undefined; if (x === undefined) { x = ivAt(k); if (k < i) ivMin.set(M[k].g, x); } return x; }); ivNow = { step: eng.step, last: eng.last, v }; return v; };
@@ -306,7 +309,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   /** Today's option market. It begins with the day; when the size was set in the middle of one, the minutes before that are worked out first, at their own
    *  prices. ahead: beats of the last step that are still to come. */
   function optNow(ahead: number): OptionMarket | null {
-    if (!NIFTY || opt!.engine || !eng.ctl.opt || eng.step <= optFrom) return null; const d = LIVE0 + eng.cur!.day; if (O && O.d.day === d) return O;
+    if (!NIFTY || opt!.engine || !eng.ctl.opt || eng.step <= optFrom) return null; const d = LIVE0 + eng.cur!.day; if (O) O.ahead = 0; if (O && O.d.day === d) return O;
     const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead; sync(); const first = M.length - 1 - eng.cur!.m, minute = (i: number) => ({ i, last: M[i].c, m: M[i].m, iv: base() ? volIn(i) : ivAtmAt(i, k => { let x = ivMin.get(M[k].g); if (x === undefined) ivMin.set(M[k].g, x = ivAt(k)); return x; }) });
     if (first < M.length - 1) then = minute(first); O = new OptionMarket({ seed: Math.imul(seed * 31 + d, 0x9E3779B1) >>> 0, want: eng.ctl.opt }, world, A.lot); O.begin(d);
     for (let i = first; i < M.length - 1; i++) { then = minute(i); O.run(300, 120); } then = null; if (at > O.d.bt) O.run(at - O.d.bt, Math.max(1, Math.round((at - O.d.bt) / 2.5))); return O;
@@ -323,16 +326,18 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   /** The order book of a contract: the best n prices of both sides with their lots. null: none is known here. */
   /** Lots, as the player counts them, that one lot of the bots stands for: 1 in NIFTY. */
   const unit = () => (NIFTY ? 1 : (eng.unit ?? 1) / money.lot);
+  /** Lots at the l-th price of the futures' book at this moment. s: 1 for a bid. */
+  const stands = (s: 1 | -1, p: number, l: number) => Math.max(1, Math.round((s > 0 ? eng.bids : eng.asks).get(p)!.reduce((x, r) => x + r.q, 0) * breath(p, l, s, eng.step * 15 + since())));
   function depth(i: Instrument, n = 20): { b: number[][]; a: number[][] } | null {
-    if (!isLive() || opt!.engine) return null; if (i.type !== 'FUT') return O ? O.depth(i, n) : null; if (!eng.deep) return null;
-    const f = (m: typeof eng.bids, px: number[]) => px.slice(0, n).map(p => { const q = m.get(p)!.reduce((x, r) => x + r.q, 0); return [p, NIFTY ? q : Math.max(1, Math.round(q * unit()))]; }); return { b: f(eng.bids, eng.bidPx), a: f(eng.asks, eng.askPx) };
+    if (!isLive() || opt!.engine) return null; if (i.type !== 'FUT') return look()?.depth(i, n) ?? null; if (!eng.deep) return null;
+    const f = (s: 1 | -1) => (s > 0 ? eng.bidPx : eng.askPx).slice(0, n).map((p, l) => { const q = stands(s, p, l); return [p, NIFTY ? q : Math.max(1, Math.round(q * unit()))]; }); return { b: f(1), a: f(-1) };
   }
   /** The average price of a market order of this size in the book as it stands. take: it is done; in the options its lots are gone from the book until the
    *  market makers are back. In the futures nothing moves: the private market must stay the same market when it is worked out again. */
   function dealAt(i: any, side: number, qty: number, best: number, take: boolean): number {
     if (!isLive() || opt!.engine || (i.type === 'FUT' ? !eng.deep : !O)) return best; const lots = qty / A.lot / unit(), s = side > 0 ? 1 as const : -1 as const; let left = lots, val = 0, last = best;
-    if (i.type === 'FUT') { const m = s > 0 ? eng.asks : eng.bids; for (const p of s > 0 ? eng.askPx : eng.bidPx) { const f = Math.min(left, m.get(p)!.reduce((x, r) => x + r.q, 0)); val += f * p; left -= f; last = p; if (left <= 0) break; } }
-    else if (O) { for (const [p, x] of O.depth(i, OPT_LEVELS)[s > 0 ? 'a' : 'b']) { const f = Math.min(left, x); val += f * p; left -= f; last = p; if (left <= 0) break; } if (take) O.take('you', i, s, lots); } else return best;
+    if (i.type === 'FUT') { let l = 0; for (const p of s > 0 ? eng.askPx : eng.bidPx) { const f = Math.min(left, stands(s > 0 ? -1 : 1, p, l++)); val += f * p; left -= f; last = p; if (left <= 0) break; } }
+    else if (look() && O) { for (const [p, x] of O.depth(i, OPT_LEVELS)[s > 0 ? 'a' : 'b']) { const f = Math.min(left, x); val += f * p; left -= f; last = p; if (left <= 0) break; } if (take) O.take('you', i, s, lots); } else return best;
     return lots > 0 ? Math.round((val + left * last) / lots * 1e4) / 1e4 : best;      // a book that is too small: the rest at its last price
   }
   /** Contracts traded today and on an average day, in a market that counts them. null: NIFTY counts lots and ₹ crore (turnover). */
@@ -384,6 +389,6 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
 
   S.gen = 0;
   return { def, fx: money, lenOf, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
+    bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

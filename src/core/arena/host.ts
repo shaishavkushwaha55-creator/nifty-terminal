@@ -644,7 +644,7 @@ export class ArenaHost {
   }
   private does(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
     const s = this.s; if (s.st === 'ended') return no('This competition is over.');
-    this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.');
+    this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.'); this.P.last = this.E.d.last;      // a futures order in this same fifth of a second may have moved the price: an option order after it knows that, as it does after a restart (0.50.0)
     // days in which nobody looked are worked out in pieces: until then the prices are not those of now
     if ((this.real || s.conf.alone) && s.st === 'live' && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && !['join', 'end', 'leave'].includes(a)) return no('The market is catching up with the time when nobody was here. Try again in a few seconds.');
     this.mark = s.on ?? 0; try { return this.ask(w, a, m, now, A, inIt); } finally { this.mark = Infinity; }

@@ -80,7 +80,7 @@ export class SimSource implements DataSource {
     this.mk = market ? market : multi
       ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices })
       : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
-    if (this.mk.A.fx) this.priceStep = this.mk.def.step;
+    if (this.mk.A.fx) this.priceStep = this.mk.def.step; if (!multi) this.mk.within?.(() => this.since);
   }
   /** Which market this is: its name, hours, money and rules (0.43.0). */
   get def(): MarketDef { return this.mk.def ?? MARKETS.nifty; }
@@ -183,10 +183,14 @@ export class SimSource implements DataSource {
     const mk = this.mk, g = mk.S.cursor;
     if (!mk.isLive()) return mk.clock(g, 0, true);
     if (this.atClose) return mk.clock(g, 60, true);
-    const inMin = this.inMinute;
-    const part = this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : this.acc;
-    return mk.clock(g, Math.floor((inMin + part) * (60 / this.stepsPerTick)), true);
+    return mk.clock(g, Math.floor((this.inMinute + this.part) * (60 / this.stepsPerTick)), true);
   }
+  /** How much of the next step has gone by, 0 to 1. While it is paused: where it stopped. */
+  private get part() { return this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : Math.min(0.999, this.acc); }
+  /** The same in beats of 0.2 seconds of the market, 0 to 14: between two steps only the sizes in the order books move (0.50.0). */
+  private get since() { return Math.floor(this.part * 15); }
+  /** Counts these beats: while this number stays the same, so do the order books. */
+  get bookBeat() { return this.multi ? 0 : this.mk.eng.step * 15 + this.since; }
   /** Something changed between two steps (a competition's price): the screens look again. */
   refresh() { this.mk.liveSteps(0); this.emit(); }
   protected emit() { const t = this.tick(); this.listeners.forEach(fn => fn(t)); }

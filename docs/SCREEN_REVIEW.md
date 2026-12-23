@@ -121,6 +121,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control → Live server (0.49.0) | Naya ✓ | Cloudflare wala server jodne ka ek hi panna: address (0.49.1 se pehle se bhara), Connect, jawab ka time millisecond mein, naye competition kahan chalein. Darbaan 13 lagne tak nahi dikhta. |
 | New competition: "Live server" ya "Google" (0.49.0) | Naya ✓ | Live server: order turant bharta hai, price ek second mein paanch baar. Sirf tab dikhta hai jab live server juda ho. |
 | Neeche "Live server · 38 ms" (0.49.0) | Naya ✓ | Is competition ka server kitni der mein jawab deta hai. Google wali competition mein nahi dikhta. |
+| Order book (0.50.0) | Improve ✓ | Har price ke lots lagataar badalte hain, jaise asli market mein. Pehle SIM mein 18 second tak sab thama rehta tha. Price aur volume wahi hain. |
 | Upar ki patti chhoti window mein (0.49.2) | Improve ✓ | Aadhi screen, tablet, laptop: price hamesha poora dikhta hai, kuch bahar nahi nikalta. Jagah kam ho to pehle save ke shabd, phir competition ka naam, phir MAARG ka naam, phir balance hatta hai. |
 | Chart ke neeche ki patti (0.49.2) | Improve ✓ | Hamesha ek line. Chart chhota ho to pehle "Buy" shabd, phir 3M, 6M, YTD, phir %, log, auto (wo Chart settings mein bhi hain). CE aur PE ka price aur time zone hamesha rehte hain. |
 | Competition ka nishaan (0.49.2) | Improve ✓ | Chalta hua competition pehle, khatam ho chuka baad mein. |

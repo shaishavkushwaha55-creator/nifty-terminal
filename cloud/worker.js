@@ -1,6 +1,33 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build b5b96463ebeeae78
+// build d20c5f6111d26699
 import { DurableObject } from "cloudflare:workers";
+// src/core/arena/breath.ts
+const mix = (x) => {
+	x = Math.imul(x ^ x >>> 15, 739982445);
+	x = Math.imul(x ^ x >>> 12, 695872825);
+	return (x ^ x >>> 15) >>> 0;
+};
+const PLACES$2 = 24;
+const N$1 = 48;
+const EVERY = new Int32Array(N$1);
+const FIRST$1 = new Int32Array(N$1);
+const WIDE = new Float64Array(N$1);
+for (let i = 0; i < N$1; i++) {
+	const l = i >> 1, h = mix(i + 1), n = l < 5 ? 2 + h % 7 : 6 + h % 25;
+	EVERY[i] = n;
+	FIRST$1[i] = (h >>> 8) % n;
+	WIDE[i] = l === 0 ? .42 : l < 3 ? .3 : l < 6 ? .22 : .16;
+}
+function breath(key, l, s, beat) {
+	const i = (l < PLACES$2 ? l : 23) * 2 + (s > 0 ? 1 : 0);
+	return 1 + WIDE[i] * (mix(key ^ Math.imul(Math.floor((beat + FIRST$1[i]) / EVERY[i]) + 7, 0x9e3779b1)) / 0x80000000 - 1);
+}
+const now = [];
+function turning(beat) {
+	now.length = 0;
+	for (let i = 0; i < N$1; i++) if ((beat + FIRST$1[i]) % EVERY[i] === 0) now.push(i);
+	return now;
+}
 // src/core/arena/flow.ts
 const b36 = (n) => Math.round(n).toString(36);
 const n36 = (s) => parseInt(s, 36);
@@ -712,7 +739,10 @@ var ArenaEngine = class {
 		const v = this.X.vol, gap = d.fair + clamp$1(d.flow / z * .04, -7, 7) - clamp$1(inv * .006, -8, 8) - k.mid;
 		k.mid += clamp$1(gap * .2, -.5 * v, .5 * v);
 		const at = Math.floor(k.mid), half = (Math.abs(gap) > 40 * v ? 2 : Math.abs(gap) > 14 * v ? 1 : 0) + (m < 1 ? Math.round((1 / Math.max(.2, m) - 1) * 1.2) : 0);
-		if (!k.stir && at === k.at && half === k.half) return;
+		if (!k.stir && at === k.at && half === k.half) {
+			this.breathe();
+			return;
+		}
 		k.at = at;
 		k.half = half;
 		k.stir = 0;
@@ -729,13 +759,28 @@ var ArenaEngine = class {
 		let own = 0;
 		for (let i = 0; i < 5; i++) own += (this.mmB.get(low - i)?.q ?? 0) + (this.mmA.get(high + i)?.q ?? 0);
 		const others = (this.lotsTo(-1, low - 4) + this.lotsTo(1, high + 4) - own) / 2, share = clamp$1(1.15 - others / (NEAR * liq * z), .6, 1);
-		const bf = inv > 1e3 ? .5 : inv > 500 ? .75 : 1, af = inv < -1e3 ? .5 : inv < -500 ? .75 : 1, t = Math.floor(d.step / 20);
+		const bf = inv > 1e3 ? .5 : inv > 500 ? .75 : 1, af = inv < -1e3 ? .5 : inv < -500 ? .75 : 1, t = Math.floor(d.step / 20), W = k.w = [
+			liq * share * z * bf,
+			liq * share * z * af,
+			t
+		], beat = d.step * 15 + d.bt;
 		for (let i = 0; i < DEEP$1; i++) {
-			const base = LADDER[i] * liq * share * z;
-			this.quote(1, low - i, base * bf * uneven$1(low - i, t));
-			this.quote(-1, high + i, base * af * uneven$1(high + i, t));
+			this.quote(1, low - i, this.usual(W, i, 1, low - i, beat));
+			this.quote(-1, high + i, this.usual(W, i, -1, high + i, beat));
 		}
 		k.stir = 0;
+	}
+	usual(w, i, s, p, beat) {
+		return LADDER[i] * (s > 0 ? w[0] : w[1]) * uneven$1(p, w[2]) * breath(p, i, s, beat);
+	}
+	breathe() {
+		const k = this.d.mk, w = k.w;
+		if (!w) return;
+		const beat = this.d.step * 15 + this.d.bt, low = k.at - k.half, high = k.at + 1 + k.half;
+		for (const x of turning(beat)) {
+			const i = x >> 1, s = x & 1 ? 1 : -1, p = s > 0 ? low - i : high + i, r = i < DEEP$1 ? (s > 0 ? this.mmB : this.mmA).get(p) : void 0;
+			if (r) r.q = Math.max(1, Math.round(this.usual(w, i, s, p, beat)));
+		}
 	}
 	quote(s, p, size) {
 		const own = s > 0 ? this.mmB : this.mmA, r = own.get(p), opp = s > 0 ? this.bestAsk() : this.bestBid(), q = Math.max(1, Math.round(size));
@@ -2045,6 +2090,7 @@ var OptionMarket = class {
 	w;
 	lot;
 	d;
+	ahead = 0;
 	tap = null;
 	list = [];
 	sum = [];
@@ -2218,12 +2264,16 @@ var OptionMarket = class {
 			this.far = 6;
 		}
 	}
-	at(x, s, p, l, t) {
-		return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven(p * 2 + (s > 0 ? 1 : 0) + x.i.K * 7 + (x.i.type === "CE" ? 3 : 0), t)));
+	get beat() {
+		return this.d.bt + this.ahead;
+	}
+	at(x, s, p, l, b) {
+		const c = x.i.K * 7 + (x.i.type === "CE" ? 3 : 0), n = p * 2 + (s > 0 ? 1 : 0) + c;
+		return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven(n, Math.floor(b / 300)) * breath(n, l, s, b + c)));
 	}
 	gone(k, s) {
 		const e = this.d.eat[k];
-		return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(.5, this.d.bt - e[2])) : 0;
+		return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(.5, this.beat - e[2])) : 0;
 	}
 	depth(i, n = 20) {
 		const q = this.w.quote(i);
@@ -2231,7 +2281,7 @@ var OptionMarket = class {
 			b: [],
 			a: []
 		};
-		const x = this.line(i, true), t = Math.floor(this.d.bt / 300);
+		const x = this.line(i, true), t = this.beat;
 		const f = (s) => {
 			let left = this.gone(x.k, s);
 			const best = tick(s > 0 ? q.ask : q.bid), out = [];
@@ -2276,7 +2326,7 @@ var OptionMarket = class {
 		return this.walk(who, DESKS.indexOf(who), this.line(i), q, s, lots, n, lim);
 	}
 	walk(who, me, x, q, s, lots, n, lim) {
-		const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = Math.floor(d.bt / 300), was = this.gone(x.k, s);
+		const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = this.beat, was = this.gone(x.k, s);
 		let left = lots, val = 0, off = was, seen = 0;
 		for (let l = 0; l < 24 && left > 0 && seen < n; l++) {
 			const p = best + s * l;
@@ -2328,11 +2378,11 @@ var OptionMarket = class {
 		d.eat[x.k] = s > 0 ? [
 			was + f,
 			o,
-			d.bt
+			t
 		] : [
 			o,
 			was + f,
-			d.bt
+			t
 		];
 		return {
 			f,
@@ -6150,6 +6200,7 @@ var ArenaHost = class ArenaHost {
 		if (s.st === "ended") return no("This competition is over.");
 		this.tick(now);
 		if (s.st === "ended") return no("This competition is over.");
+		this.P.last = this.E.d.last;
 		if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
 			"join",
 			"end",
@@ -8726,6 +8777,13 @@ function makeMarket(seed, opt) {
 			spot: Sp
 		};
 	}
+	let since = () => 0;
+	const within = (f) => {
+		since = f;
+	}, look = () => {
+		if (O) O.ahead = since();
+		return O;
+	};
 	let O = null, optFrom = 0, ivNow = {
 		step: -1,
 		last: NaN,
@@ -8789,6 +8847,7 @@ function makeMarket(seed, opt) {
 	function optNow(ahead) {
 		if (!NIFTY || opt.engine || !eng.ctl.opt || eng.step <= optFrom) return null;
 		const d = LIVE0 + eng.cur.day;
+		if (O) O.ahead = 0;
 		if (O && O.d.day === d) return O;
 		const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead;
 		sync();
@@ -8857,17 +8916,18 @@ function makeMarket(seed, opt) {
 		];
 	}
 	const unit = () => NIFTY ? 1 : (eng.unit ?? 1) / money.lot;
+	const stands = (s, p, l) => Math.max(1, Math.round((s > 0 ? eng.bids : eng.asks).get(p).reduce((x, r) => x + r.q, 0) * breath(p, l, s, eng.step * 15 + since())));
 	function depth(i, n = 20) {
 		if (!isLive() || opt.engine) return null;
-		if (i.type !== "FUT") return O ? O.depth(i, n) : null;
+		if (i.type !== "FUT") return look()?.depth(i, n) ?? null;
 		if (!eng.deep) return null;
-		const f = (m, px) => px.slice(0, n).map((p) => {
-			const q = m.get(p).reduce((x, r) => x + r.q, 0);
+		const f = (s) => (s > 0 ? eng.bidPx : eng.askPx).slice(0, n).map((p, l) => {
+			const q = stands(s, p, l);
 			return [p, NIFTY ? q : Math.max(1, Math.round(q * unit()))];
 		});
 		return {
-			b: f(eng.bids, eng.bidPx),
-			a: f(eng.asks, eng.askPx)
+			b: f(1),
+			a: f(-1)
 		};
 	}
 	function dealAt(i, side, qty, best, take) {
@@ -8875,15 +8935,15 @@ function makeMarket(seed, opt) {
 		const lots = qty / A.lot / unit(), s = side > 0 ? 1 : -1;
 		let left = lots, val = 0, last = best;
 		if (i.type === "FUT") {
-			const m = s > 0 ? eng.asks : eng.bids;
+			let l = 0;
 			for (const p of s > 0 ? eng.askPx : eng.bidPx) {
-				const f = Math.min(left, m.get(p).reduce((x, r) => x + r.q, 0));
+				const f = Math.min(left, stands(s > 0 ? -1 : 1, p, l++));
 				val += f * p;
 				left -= f;
 				last = p;
 				if (left <= 0) break;
 			}
-		} else if (O) {
+		} else if (look() && O) {
 			for (const [p, x] of O.depth(i, 24)[s > 0 ? "a" : "b"]) {
 				const f = Math.min(left, x);
 				val += f * p;
@@ -9049,6 +9109,7 @@ function makeMarket(seed, opt) {
 		contracts,
 		depth,
 		dealAt,
+		within,
 		optionsFrom,
 		optSet,
 		historyFor,
@@ -10207,7 +10268,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 1,
+			version: 2,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10326,7 +10387,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 1
+				v: 2
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10354,7 +10415,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 1,
+			v: 2,
 			cups
 		});
 	}

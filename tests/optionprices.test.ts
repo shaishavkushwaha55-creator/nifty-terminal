@@ -1,7 +1,7 @@
 // Option prices like the real NIFTY's (0.46.0): time that counts by movement, volatility from the last hours and days, the same price on the server, on every screen, in
 // Bar Replay and in a plan; and nothing of it in a competition that began before.
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ArenaHost, type Conf, type Who } from '../src/core/arena/host';
 import { ArenaEngine, DAY_STEPS, SPC } from '../src/core/arena/engine';
 import { arenaBefore } from '../src/core/arena/history';
@@ -16,6 +16,9 @@ import { CUP_VOL, DAY, EVEN, NIGHT_MIN, SIM_VOL, VOL, bsFull, modelOf, newVol, o
 import { FUT, buy, ce, cup, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** Since 0.50.0 the sizes in all order books move all the time (breath.ts), also in competitions from before. calm: without that, to see that nothing else has changed. */
+const calm = vi.hoisted(() => ({ on: false }));
+vi.mock('../src/core/arena/breath', async orig => { const m = await orig<typeof import('../src/core/arena/breath')>(); return { breath: (...a: Parameters<typeof m.breath>) => (calm.on ? 1 : m.breath(...a)), turning: (b: number) => (calm.on ? [] : m.turning(b)) }; });
 /** The last price and the whole saved state of a competition of 0.45.0 after the steps of the test below (lab/finger.lab.ts on both sources). */
 const FINGER = [24202, 'af966f79e842f757'];
 const M = modelOf(CUP_VOL), YEAR = DAY * 252, sum = (a: number[]) => a.reduce((x, y) => x + y, 0), avg = (a: number[]) => sum(a) / a.length;
@@ -74,11 +77,12 @@ describe('against the real market', () => {
 
 describe('a competition', () => {
   it('that began before 0.46.0 goes on trade for trade as it did, with its prices, limits and size', () => {
+    calm.on = true; onTestFinished(() => { calm.on = false; });
     const c0: Conf = { id: 'c1', name: 'Lab', seed: 991, hseed: 7, start: '2026-12-22', price0: 24000, lot: 65, caps: Object.fromEntries(ROLE_LIST.map(r => [r, ROLES_1[r].capital])) as Conf['caps'], code: 'TEST-1', codeOn: true, ask: true, breakMs: 60_000, days: 0, created: 0, by: 'boss' };
     let now = 1_000_000; const h = ArenaHost.create({ conf: c0, before: arenaBefore(7, '2026-12-22', 24000), now }), b: Who = { uid: 'boss', name: 'Boss', lid: 'B', admin: true }; for (const [i, r] of (['retail', 'big', 'vol'] as const).entries()) h.req(b, { a: 'assign', uid: 'u' + i, name: 'P' + i, lid: 'P' + i, role: r }, now); h.req(b, { a: 'start' }, now);
     const P = [0, 1, 2].map(i => ({ uid: 'u' + i, name: 'P' + i, lid: 'P' + i, admin: false })); for (let i = 0; i < 400; i++) { now += 60_000; h.tick(now); const p = P[i % 3], o = { type: i % 2 ? 'CE' : 'PE', K: Math.round(h.E.d.last / 50) * 50, exp: h.P.expiries()[0].d }; h.req(p, i % 7 === 3 ? { a: 'exitAll' } : i % 40 === 5 ? { a: 'tool', t: 'vol', level: 'active' } : { a: 'order', o: { inst: i % 5 ? o : FUT, side: i % 4 ? 1 : -1, lots: p.uid === 'u1' ? 20 : 1, type: 'MKT' } }, now); if (h.s.clock.until != null) now = h.s.clock.until + 3000; }
     expect(h.P.M).toBe(EVEN); expect(h.P.news()).toBeNull(); expect(h.vol).toEqual(TURNOVER_1); expect((h.view(P[1], { G: -1, ver: -1, fn: 0, bn: -1 }, now) as any).iv).toBeUndefined();
-    expect((h.req(P[1], { a: 'order', o: { inst: FUT, side: 1, lots: 501, type: 'MKT' } }, now) as any).msg).toMatch(/at most 500|margin/i); expect([h.E.d.last, createHash('sha256').update(JSON.stringify(h.dump())).digest('hex').slice(0, 16)]).toEqual(FINGER);
+    expect((h.req(P[1], { a: 'order', o: { inst: FUT, side: 1, lots: 501, type: 'MKT' } }, now) as any).msg).toMatch(/at most 500|margin/i); expect([h.E.d.last, createHash('sha256').update(JSON.stringify(h.dump()).replace(/,"w":\[[^\]]*\]/, '')).digest('hex').slice(0, 16)]).toEqual(FINGER);
   });
   it('that begins now has the new prices, 1.5 times the limits and capital of the large roles, and ₹45,000 crore of premium a day; NAS100 has none of it', () => {
     const c = cup(5, { gen: 2 }); expect(c.h.W.prices).toBe(CUP_VOL); expect(c.h.vol).toEqual(TURNOVER); expect(TURNOVER.opt).toBe(45_000); for (const [r, x] of [['big', 750], ['hedge', 1200], ['maker', 450], ['vol', 150], ['event', 150], ['lab', 150]] as const) { expect(ROLES[r].maxLots).toBe(x); expect(ROLES[r].maxLots! / ROLES_1[r].maxLots!).toBe(1.5); expect(ROLES[r].capital / ROLES_1[r].capital).toBe(1.5); expect(rolesOf('nifty', 1, 2)[r]).toBe(ROLES[r]); expect(rolesOf()[r]).toBe(ROLES_1[r]); }

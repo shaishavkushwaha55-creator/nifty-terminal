@@ -14,6 +14,7 @@
 //
 // Money is counted in ticks of ₹0.05 × lots, in whole numbers: nothing is lost by rounding.
 import { bsFull, skewIv, type OptModel, type OptQuote } from '../sim/pricing';
+import { breath } from './breath';
 
 export type Side = 1 | -1;
 export type Desk = 'om' | 'bp' | 'hg' | 'nz' | 'rt';
@@ -71,6 +72,8 @@ interface Line { i: OptInst; k: string; L: number; unit: number }
 
 export class OptionMarket {
   d: OptData;
+  /** Beats that have gone by since the last ones that were run (0.50.0): the private market runs 15 at a time, and whoever looks in between sees the book of that moment. */
+  ahead = 0;
   tap: Tap | null = null;
   /** The contracts that the groups choose from, with the running sum of their part of the premium; and every contract looked at since then. */
   private list: Line[] = []; private sum: number[] = []; private lines = new Map<string, Line>(); private part = new Map<number, number>();
@@ -118,12 +121,14 @@ export class OptionMarket {
   }
 
   // ---------------------------------------------------------------- the book of a contract
+  /** The beat of the day that it is now. */
+  private get beat() { return this.d.bt + this.ahead; }
   /** The lots at one price of the book, the l-th one from the best, as it stands without the last trades. */
-  private at(x: Line, s: Side, p: number, l: number, t: number) { return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven(p * 2 + (s > 0 ? 1 : 0) + x.i.K * 7 + (x.i.type === 'CE' ? 3 : 0), t))); }
-  private gone(k: string, s: Side) { const e = this.d.eat[k]; return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(0.5, this.d.bt - e[2])) : 0; }
+  private at(x: Line, s: Side, p: number, l: number, b: number) { const c = x.i.K * 7 + (x.i.type === 'CE' ? 3 : 0), n = p * 2 + (s > 0 ? 1 : 0) + c; return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven(n, Math.floor(b / 300)) * breath(n, l, s, b + c))); }
+  private gone(k: string, s: Side) { const e = this.d.eat[k]; return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(0.5, this.beat - e[2])) : 0; }
   /** The best prices of both sides with their lots: [price, lots]. What was just taken is missing until the market makers are back. */
   depth(i: OptInst, n = 20): { b: [number, number][]; a: [number, number][] } {
-    const q = this.w.quote(i); if (q.expired || !this.d.tb) return { b: [], a: [] }; const x = this.line(i, true), t = Math.floor(this.d.bt / 300);
+    const q = this.w.quote(i); if (q.expired || !this.d.tb) return { b: [], a: [] }; const x = this.line(i, true), t = this.beat;
     const f = (s: Side) => { let left = this.gone(x.k, s); const best = tick(s > 0 ? q.ask : q.bid), out: [number, number][] = []; for (let l = 0; l < OPT_LEVELS && out.length < n; l++) { const p = best + s * l; if (p < 1) break; const there = this.at(x, s, p, l, t), e = Math.min(left, there); left -= e; if (there > e) out.push([p / 20, there - e]); } return out; };
     return { b: f(-1), a: f(1) };
   }
@@ -139,7 +144,7 @@ export class OptionMarket {
     const q = this.w.quote(i); if (q.expired || !(lots > 0)) return { f: 0, val: 0 }; return this.walk(who, DESKS.indexOf(who as Desk), this.line(i), q, s, lots, n, lim);
   }
   private walk(who: string, me: number, x: Line, q: OptQuote, s: Side, lots: number, n: number, lim?: number): { f: number; val: number } {
-    const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = Math.floor(d.bt / 300), was = this.gone(x.k, s); let left = lots, val = 0, off = was, seen = 0;
+    const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = this.beat, was = this.gone(x.k, s); let left = lots, val = 0, off = was, seen = 0;
     for (let l = 0; l < OPT_LEVELS && left > 0 && seen < n; l++) {
       const p = best + s * l; if (p < 1 || (lim != null && (s > 0 ? p > end : p < end))) break; let there = this.at(x, s, p, l, t); if (off > 0) { const e = Math.min(off, there); off -= e; there -= e; if (!there) continue; }
       seen++; const f = Math.min(left, Math.floor(there * free)); left -= f; val += f * p;
@@ -149,7 +154,7 @@ export class OptionMarket {
     const R = d.c[x.k] ?? (d.c[x.k] = [0, 0, 0, 0, 0, 0]), main = me === 0 ? 1 : 0; let rest = f, money = val; R[0] += f; d.lots += f; d.val += val;
     for (let g = 1; g < 5; g++) if (g !== me && g !== main) { const y = Math.floor(f * W[g] / free); if (y > 0) { const v = Math.round(val * y / f); rest -= y; money -= v; this.deal(g, x.k, R, who, s, y, v); } }
     if (rest > 0) this.deal(main, x.k, R, who, s, rest, money); if (me >= 0) { R[1 + me] += s * f; d.cash[DESKS[me]] -= s * val; }
-    const o = this.gone(x.k, -s as Side); d.eat[x.k] = s > 0 ? [was + f, o, d.bt] : [o, was + f, d.bt]; return { f, val: val / 20 };
+    const o = this.gone(x.k, -s as Side); d.eat[x.k] = s > 0 ? [was + f, o, t] : [o, was + f, t]; return { f, val: val / 20 };
   }
   /** y lots for v (ticks × lots) between desk g and the taker. */
   private deal(g: number, k: string, R: number[], who: string, s: Side, y: number, v: number) { R[1 + g] -= s * y; this.d.cash[DESKS[g]] += s * v; if (this.tap) this.tap(s > 0 ? who : DESKS[g], s > 0 ? DESKS[g] : who, k, y, v); }

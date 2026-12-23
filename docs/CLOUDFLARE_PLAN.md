@@ -1,11 +1,11 @@
 # Cloudflare plan: competition ka live market tez karna (23 Dec 2026)
 
-**Haalat (0.49.2, 24 Dec 2026): server online hai, MAARG se juda hai aur asli internet par test ho chuka hai. Naye competition abhi bhi Google par shuru hote hain, jab tak aap Master Control → Live server mein "Live server" nahi chunte.** Address: `https://maarg-live.shaishavkushwaha55.workers.dev` (secret nahi hai; login ke ticket ke bina koi andar nahi aa sakta).
+**Haalat (24 Dec 2026, 02:58): server online hai, MAARG se juda hai, asli internet par test ho chuka hai, aur naye competition ab yahin shuru hote hain (aapki haan 02:57).** Form mein har baar Google bhi chun sakte ho. Address: `https://maarg-live.shaishavkushwaha55.workers.dev` (secret nahi hai; login ke ticket ke bina koi andar nahi aa sakta).
 1. ✓ Google par server version 13 (login ka ticket Google hi deta hai): 23 Dec, 21:59.
 2. ✓ Cloudflare ka free account (aapke Google login se, card nahi maanga), GitHub par Cloudflare ki app sirf `nifty-terminal` ke liye, server online: 24 Dec, 01:04.
 3. ✓ Connect: 24 Dec, 01:26.
 4. ✓ Test competition "Live Test": 24 Dec, 01:27 se 01:35.
-5. Baaki: aapka faisla ki naye competition live server par shuru hon ya nahi.
+5. ✓ Naye competition ka default "Live server": 24 Dec, 02:58. Nas100 Cup aur Nifty Cup Google par hi khatam honge.
 
 **Asli internet par naapa (Fact, 24 Dec, aapke PC se):**
 - Click se position screen par: 102 se 114 millisecond (5 Buy aur 1 Exit, "Live Test" mein).

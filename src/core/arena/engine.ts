@@ -10,6 +10,7 @@
 // 0.42.0: as much trades as in the real NIFTY futures, in a deeper book. How much is a number that can be set (`z`: the size of every order
 // against the normal one). Every lot is a trade between two different traders: nobody trades with himself.
 
+import { breath, turning } from './breath';
 import { packFoot, type Foot } from './flow';
 
 export const SPC = 20, DAY = 375, DAY_STEPS = DAY * SPC, BEATS = 15;
@@ -52,7 +53,7 @@ export interface EngineData {
   /** Beats done in the step in progress; the highest and lowest trade since the last beat. */
   bt: number; bh: number; bl: number;
   /** The market makers: the middle of their prices, the whole point and the distance they quoted last, and whether the book has changed since. */
-  mk: { mid: number; at: number; half: number; stir: 0 | 1 };
+  mk: { mid: number; at: number; half: number; stir: 0 | 1; /** the usual size of their bids and asks now, and the minute (0.50.0) */ w?: [number, number, number] };
   /** Lots bought and sold at market in the minute in progress, by price, and the last finished minute as a text (flow.ts). */
   fp: Foot; fpo: string;
   /** The price before the step in progress. */
@@ -314,7 +315,7 @@ export class ArenaEngine {
     const d = this.d, k = d.mk, z = d.z, inv = this.lots('mm') / z, m = d.ctl.mm;
     const v = this.X.vol, gap = d.fair + clamp(d.flow / z * 0.04, -7, 7) - clamp(inv * 0.006, -8, 8) - k.mid; k.mid += clamp(gap * 0.2, -0.5 * v, 0.5 * v);
     const at = Math.floor(k.mid), half = (Math.abs(gap) > 40 * v ? 2 : Math.abs(gap) > 14 * v ? 1 : 0) + (m < 1 ? Math.round((1 / Math.max(0.2, m) - 1) * 1.2) : 0);
-    if (!k.stir && at === k.at && half === k.half) return; k.at = at; k.half = half; k.stir = 0;
+    if (!k.stir && at === k.at && half === k.half) { this.breathe(); return; } k.at = at; k.half = half; k.stir = 0;
     const liq = clamp((1.2 - d.ew / v * 0.06) * m * this.size('mm'), 0.35 * Math.min(1, m), 2.2), low = at - half, high = at + 1 + half;
     if (liq < 0.62 && d.step - d.thin > 240) { d.thin = d.step; this.say('liq', 'Volatility rose: market makers quote less and wider. Small orders move the price more now'); }
     for (const r of [...this.mmB.values()]) if (r.p > low || r.p <= low - DEEP) this.drop(r); for (const r of [...this.mmA.values()]) if (r.p < high || r.p >= high + DEEP) this.drop(r);
@@ -324,9 +325,16 @@ export class ArenaEngine {
     // when players supply liquidity near the price, the bots leave part of it to them (and fill in when nobody does)
     let own = 0; for (let i = 0; i < 5; i++) own += (this.mmB.get(low - i)?.q ?? 0) + (this.mmA.get(high + i)?.q ?? 0);
     const others = (this.lotsTo(-1, low - 4) + this.lotsTo(1, high + 4) - own) / 2, share = clamp(1.15 - others / (NEAR * liq * z), 0.6, 1);
-    const bf = inv > 1000 ? 0.5 : inv > 500 ? 0.75 : 1, af = inv < -1000 ? 0.5 : inv < -500 ? 0.75 : 1, t = Math.floor(d.step / SPC);
-    for (let i = 0; i < DEEP; i++) { const base = LADDER[i] * liq * share * z; this.quote(1, low - i, base * bf * uneven(low - i, t)); this.quote(-1, high + i, base * af * uneven(high + i, t)); }
+    const bf = inv > 1000 ? 0.5 : inv > 500 ? 0.75 : 1, af = inv < -1000 ? 0.5 : inv < -500 ? 0.75 : 1, t = Math.floor(d.step / SPC), W = k.w = [liq * share * z * bf, liq * share * z * af, t], beat = d.step * BEATS + d.bt;
+    for (let i = 0; i < DEEP; i++) { this.quote(1, low - i, this.usual(W, i, 1, low - i, beat)); this.quote(-1, high + i, this.usual(W, i, -1, high + i, beat)); }
     k.stir = 0;
+  }
+  /** What stands at the i-th price of their ladder at this beat. */
+  private usual(w: [number, number, number], i: number, s: Side, p: number, beat: number) { return LADDER[i] * (s > 0 ? w[0] : w[1]) * uneven(p, w[2]) * breath(p, i, s, beat); }
+  /** Nothing else has changed: at some of their prices another size stands all the same, as in every real book (0.50.0). Their place in the line stays. */
+  private breathe() {
+    const k = this.d.mk, w = k.w; if (!w) return; const beat = this.d.step * BEATS + this.d.bt, low = k.at - k.half, high = k.at + 1 + k.half;
+    for (const x of turning(beat)) { const i = x >> 1, s = x & 1 ? 1 : -1, p = s > 0 ? low - i : high + i, r = i < DEEP ? (s > 0 ? this.mmB : this.mmA).get(p) : undefined; if (r) r.q = Math.max(1, Math.round(this.usual(w, i, s, p, beat))); }
   }
   /** One price of the ladder. At the same price everybody else is served first: a market maker's quote goes behind him. */
   private quote(s: Side, p: number, size: number) {

@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 13 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 14 (24 Dec 2026).
+ *   v14: the sizes in the order books of competitions move all the time, at every price at its own moments, as in a real one. Prices, trades and
+ *        volume stay as they are, and a competition that is running goes on with every position and order.
  *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it
  *        signs a ticket for whoever is signed in here, and keeps the results, trades and a safe copy in the tab "_live".
  *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
@@ -42,7 +44,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 13;
+var GATE_VERSION = 14;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1155,7 +1157,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 5302933ef5eb3355 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 59c405f09300acc7 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -3229,7 +3231,7 @@ var MAARG_MP = (function (exports) {
             bars.pop();
         return bars;
     }
-    function N(x) {
+    function N$1(x) {
         const t = 1 / (1 + .2316419 * Math.abs(x));
         const p = .3989423 * Math.exp(-x * x / 2) * t * (.3193815 + t * (-.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
         return x > 0 ? 1 - p : p;
@@ -3244,10 +3246,10 @@ var MAARG_MP = (function (exports) {
                 vega: 0
             };
         const v = iv * Math.sqrt(T), d1 = (Math.log(Sp / K) + iv * iv * T / 2) / v, d2 = d1 - v, nd = Math.exp(-d1 * d1 / 2) / 2.5066283;
-        const c = Sp * N(d1) - K * N(d2), p = c - Sp + K;
+        const c = Sp * N$1(d1) - K * N$1(d2), p = c - Sp + K;
         return {
             p: Math.max(0, type === "CE" ? c : p),
-            d: type === "CE" ? N(d1) : N(d1) - 1,
+            d: type === "CE" ? N$1(d1) : N$1(d1) - 1,
             g: nd / (Sp * v),
             th: -Sp * nd * iv / (2 * Math.sqrt(T)) / 252,
             vega: Sp * nd * Math.sqrt(T) / 100
@@ -4428,6 +4430,34 @@ var MAARG_MP = (function (exports) {
             vr
         };
     }
+    const mix = (x) => {
+        x = Math.imul(x ^ x >>> 15, 739982445);
+        x = Math.imul(x ^ x >>> 12, 695872825);
+        return (x ^ x >>> 15) >>> 0;
+    };
+    const PLACES$1 = 24;
+    const N = 48;
+    const EVERY = new Int32Array(N);
+    const FIRST$1 = new Int32Array(N);
+    const WIDE = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+        const l = i >> 1, h = mix(i + 1), n = l < 5 ? 2 + h % 7 : 6 + h % 25;
+        EVERY[i] = n;
+        FIRST$1[i] = (h >>> 8) % n;
+        WIDE[i] = l === 0 ? .42 : l < 3 ? .3 : l < 6 ? .22 : .16;
+    }
+    function breath(key, l, s, beat) {
+        const i = (l < PLACES$1 ? l : 23) * 2 + (s > 0 ? 1 : 0);
+        return 1 + WIDE[i] * (mix(key ^ Math.imul(Math.floor((beat + FIRST$1[i]) / EVERY[i]) + 7, 0x9e3779b1)) / 0x80000000 - 1);
+    }
+    const now = [];
+    function turning(beat) {
+        now.length = 0;
+        for (let i = 0; i < N; i++)
+            if ((beat + FIRST$1[i]) % EVERY[i] === 0)
+                now.push(i);
+        return now;
+    }
     const DESKS = [
         "om",
         "bp",
@@ -4505,6 +4535,7 @@ var MAARG_MP = (function (exports) {
     };
     var OptionMarket = class {
         constructor(src, w, lot = 65) {
+            this.ahead = 0;
             this.tap = null;
             this.list = [];
             this.sum = [];
@@ -4691,12 +4722,16 @@ var MAARG_MP = (function (exports) {
                 this.far = 6;
             }
         }
-        at(x, s, p, l, t) {
-            return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven$1(p * 2 + (s > 0 ? 1 : 0) + x.i.K * 7 + (x.i.type === "CE" ? 3 : 0), t)));
+        get beat() {
+            return this.d.bt + this.ahead;
+        }
+        at(x, s, p, l, b) {
+            const c = x.i.K * 7 + (x.i.type === "CE" ? 3 : 0), n = p * 2 + (s > 0 ? 1 : 0) + c;
+            return Math.max(1, Math.round(x.unit * SHAPE[l] * uneven$1(n, Math.floor(b / 300)) * breath(n, l, s, b + c)));
         }
         gone(k, s) {
             const e = this.d.eat[k];
-            return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(.5, this.d.bt - e[2])) : 0;
+            return e ? Math.floor(e[s > 0 ? 0 : 1] * Math.pow(.5, this.beat - e[2])) : 0;
         }
         depth(i, n = 20) {
             const q = this.w.quote(i);
@@ -4705,7 +4740,7 @@ var MAARG_MP = (function (exports) {
                     b: [],
                     a: []
                 };
-            const x = this.line(i, true), t = Math.floor(this.d.bt / 300);
+            const x = this.line(i, true), t = this.beat;
             const f = (s) => {
                 let left = this.gone(x.k, s);
                 const best = tick(s > 0 ? q.ask : q.bid), out = [];
@@ -4756,7 +4791,7 @@ var MAARG_MP = (function (exports) {
         }
         walk(who, me, x, q, s, lots, n, lim) {
             var _a;
-            const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = Math.floor(d.bt / 300), was = this.gone(x.k, s);
+            const d = this.d, W = this.waits(x, s > 0 ? 0 : 1), free = me < 0 ? 1 : 1 - W[me], best = tick(s > 0 ? q.ask : q.bid), end = lim == null ? 0 : tick(lim), t = this.beat, was = this.gone(x.k, s);
             let left = lots, val = 0, off = was, seen = 0;
             for (let l = 0; l < 24 && left > 0 && seen < n; l++) {
                 const p = best + s * l;
@@ -4813,11 +4848,11 @@ var MAARG_MP = (function (exports) {
             d.eat[x.k] = s > 0 ? [
                 was + f,
                 o,
-                d.bt
+                t
             ] : [
                 o,
                 was + f,
-                d.bt
+                t
             ];
             return {
                 f,
@@ -5711,6 +5746,14 @@ var MAARG_MP = (function (exports) {
                 spot: Sp
             };
         }
+        let since = () => 0;
+        const within = (f) => {
+            since = f;
+        }, look = () => {
+            if (O)
+                O.ahead = since();
+            return O;
+        };
         let O = null, optFrom = 0, ivNow = {
             step: -1,
             last: NaN,
@@ -5778,6 +5821,8 @@ var MAARG_MP = (function (exports) {
             if (!NIFTY || opt.engine || !eng.ctl.opt || eng.step <= optFrom)
                 return null;
             const d = LIVE0 + eng.cur.day;
+            if (O)
+                O.ahead = 0;
             if (O && O.d.day === d)
                 return O;
             const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead;
@@ -5854,20 +5899,22 @@ var MAARG_MP = (function (exports) {
             ];
         }
         const unit = () => { var _a; return NIFTY ? 1 : ((_a = eng.unit) !== null && _a !== void 0 ? _a : 1) / money.lot; };
+        const stands = (s, p, l) => Math.max(1, Math.round((s > 0 ? eng.bids : eng.asks).get(p).reduce((x, r) => x + r.q, 0) * breath(p, l, s, eng.step * 15 + since())));
         function depth(i, n = 20) {
+            var _a, _b;
             if (!isLive() || opt.engine)
                 return null;
             if (i.type !== "FUT")
-                return O ? O.depth(i, n) : null;
+                return (_b = (_a = look()) === null || _a === void 0 ? void 0 : _a.depth(i, n)) !== null && _b !== void 0 ? _b : null;
             if (!eng.deep)
                 return null;
-            const f = (m, px) => px.slice(0, n).map((p) => {
-                const q = m.get(p).reduce((x, r) => x + r.q, 0);
+            const f = (s) => (s > 0 ? eng.bidPx : eng.askPx).slice(0, n).map((p, l) => {
+                const q = stands(s, p, l);
                 return [p, NIFTY ? q : Math.max(1, Math.round(q * unit()))];
             });
             return {
-                b: f(eng.bids, eng.bidPx),
-                a: f(eng.asks, eng.askPx)
+                b: f(1),
+                a: f(-1)
             };
         }
         function dealAt(i, side, qty, best, take) {
@@ -5876,9 +5923,9 @@ var MAARG_MP = (function (exports) {
             const lots = qty / A.lot / unit(), s = side > 0 ? 1 : -1;
             let left = lots, val = 0, last = best;
             if (i.type === "FUT") {
-                const m = s > 0 ? eng.asks : eng.bids;
+                let l = 0;
                 for (const p of s > 0 ? eng.askPx : eng.bidPx) {
-                    const f = Math.min(left, m.get(p).reduce((x, r) => x + r.q, 0));
+                    const f = Math.min(left, stands(s > 0 ? -1 : 1, p, l++));
                     val += f * p;
                     left -= f;
                     last = p;
@@ -5886,7 +5933,7 @@ var MAARG_MP = (function (exports) {
                         break;
                 }
             }
-            else if (O) {
+            else if (look() && O) {
                 for (const [p, x] of O.depth(i, 24)[s > 0 ? "a" : "b"]) {
                     const f = Math.min(left, x);
                     val += f * p;
@@ -6062,6 +6109,7 @@ var MAARG_MP = (function (exports) {
             contracts,
             depth,
             dealAt,
+            within,
             optionsFrom,
             optSet,
             historyFor,
@@ -7112,8 +7160,10 @@ var MAARG_MP = (function (exports) {
             const v = this.X.vol, gap = d.fair + clamp(d.flow / z * .04, -7, 7) - clamp(inv * .006, -8, 8) - k.mid;
             k.mid += clamp(gap * .2, -.5 * v, .5 * v);
             const at = Math.floor(k.mid), half = (Math.abs(gap) > 40 * v ? 2 : Math.abs(gap) > 14 * v ? 1 : 0) + (m < 1 ? Math.round((1 / Math.max(.2, m) - 1) * 1.2) : 0);
-            if (!k.stir && at === k.at && half === k.half)
+            if (!k.stir && at === k.at && half === k.half) {
+                this.breathe();
                 return;
+            }
             k.at = at;
             k.half = half;
             k.stir = 0;
@@ -7137,13 +7187,30 @@ var MAARG_MP = (function (exports) {
             for (let i = 0; i < 5; i++)
                 own += ((_b = (_a = this.mmB.get(low - i)) === null || _a === void 0 ? void 0 : _a.q) !== null && _b !== void 0 ? _b : 0) + ((_d = (_c = this.mmA.get(high + i)) === null || _c === void 0 ? void 0 : _c.q) !== null && _d !== void 0 ? _d : 0);
             const others = (this.lotsTo(-1, low - 4) + this.lotsTo(1, high + 4) - own) / 2, share = clamp(1.15 - others / (NEAR * liq * z), .6, 1);
-            const bf = inv > 1e3 ? .5 : inv > 500 ? .75 : 1, af = inv < -1e3 ? .5 : inv < -500 ? .75 : 1, t = Math.floor(d.step / 20);
+            const bf = inv > 1e3 ? .5 : inv > 500 ? .75 : 1, af = inv < -1e3 ? .5 : inv < -500 ? .75 : 1, t = Math.floor(d.step / 20), W = k.w = [
+                liq * share * z * bf,
+                liq * share * z * af,
+                t
+            ], beat = d.step * 15 + d.bt;
             for (let i = 0; i < DEEP; i++) {
-                const base = LADDER[i] * liq * share * z;
-                this.quote(1, low - i, base * bf * uneven(low - i, t));
-                this.quote(-1, high + i, base * af * uneven(high + i, t));
+                this.quote(1, low - i, this.usual(W, i, 1, low - i, beat));
+                this.quote(-1, high + i, this.usual(W, i, -1, high + i, beat));
             }
             k.stir = 0;
+        }
+        usual(w, i, s, p, beat) {
+            return LADDER[i] * (s > 0 ? w[0] : w[1]) * uneven(p, w[2]) * breath(p, i, s, beat);
+        }
+        breathe() {
+            const k = this.d.mk, w = k.w;
+            if (!w)
+                return;
+            const beat = this.d.step * 15 + this.d.bt, low = k.at - k.half, high = k.at + 1 + k.half;
+            for (const x of turning(beat)) {
+                const i = x >> 1, s = x & 1 ? 1 : -1, p = s > 0 ? low - i : high + i, r = i < DEEP ? (s > 0 ? this.mmB : this.mmA).get(p) : void 0;
+                if (r)
+                    r.q = Math.max(1, Math.round(this.usual(w, i, s, p, beat)));
+            }
         }
         quote(s, p, size) {
             const own = s > 0 ? this.mmB : this.mmA, r = own.get(p), opp = s > 0 ? this.bestAsk() : this.bestBid(), q = Math.max(1, Math.round(size));
@@ -9698,6 +9765,7 @@ var MAARG_MP = (function (exports) {
             this.tick(now);
             if (s.st === "ended")
                 return no("This competition is over.");
+            this.P.last = this.E.d.last;
             if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
                 "join",
                 "end",

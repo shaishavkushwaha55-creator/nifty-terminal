@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 13 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 14 (24 Dec 2026).
+ *   v14: the sizes in the order books of competitions move all the time, at every price at its own moments, as in a real one. Prices, trades and
+ *        volume stay as they are, and a competition that is running goes on with every position and order.
  *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it
  *        signs a ticket for whoever is signed in here, and keeps the results, trades and a safe copy in the tab "_live".
  *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
@@ -42,7 +44,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 13;
+var GATE_VERSION = 14;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
