@@ -83,7 +83,7 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
           {h ? (<>
             <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'])}</p>}
             {inIt ? (
-              <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market)[h.me!.role].what}</p>
+              <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market, undefined, h.gen)[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}
                 {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={onOpen}>Go to the market</button>}</section>
             ) : (<>
@@ -93,7 +93,7 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
                 <div className="row-gap tight"><label className="field"><span className="sr">Invitation code</span><input value={code} maxLength={20} placeholder="Code from the Master" className="up-case" autoComplete="off" spellCheck={false} onChange={e => setCode(e.target.value)} /></label><button className="btn primary" type="submit" disabled={busy || !code.trim()}>{busy ? 'Joining…' : 'Join'}</button></div></form>}
               {h.ask && !master && (h.asked
                 ? <section className="comp-box on"><h3>Your request is with the Master</h3><p>You asked to join as {ROLES[h.asked].name}. This window and the sign in the top bar change as soon as it is approved.</p></section>
-                : <form className="comp-box" onSubmit={e => { e.preventDefault(); void act({ a: 'join', role }); }}><h3>Ask to join</h3><p>The Master approves or turns it down. Large roles need the Master's yes.</p><RolePick value={role} onChange={setRole} market={h.market} /><button className="btn primary" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Send the request'}</button></form>)}
+                : <form className="comp-box" onSubmit={e => { e.preventDefault(); void act({ a: 'join', role }); }}><h3>Ask to join</h3><p>The Master approves or turns it down. Large roles need the Master's yes.</p><RolePick value={role} onChange={setRole} market={h.market} gen={h.gen} /><button className="btn primary" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Send the request'}</button></form>)}
               {!h.ask && !h.codeOn && !master && <p className="note">This competition takes no new players at the moment.</p>}
             </>)}
           </>) : (<section className="comp-box"><h3>No competition is running now</h3>{master ? <><p>You can start one at any time, day or night. Everybody trades in the same simulated market.</p><button className="btn primary" onClick={onMaster}>Create a competition</button></> : <p>When the Master starts one, a small sign appears in the top bar.</p>}</section>)}
@@ -105,8 +105,8 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
       </div>
     </div>);
 }
-export function RolePick({ value, onChange, roles = ROLE_LIST, market }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId }) {
-  const R = rolesOf(market);
+export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 }) {
+  const R = rolesOf(market, undefined, gen);
   return (
     <div className="role-pick" role="radiogroup" aria-label="Role">{roles.map(r => (
       <label key={r} className={value === r ? 'on' : ''}><input type="radio" name="role" checked={value === r} onChange={() => onChange(r)} /><span><b>{R[r].name}</b> <span className="muted mono">{inrWords(R[r].capital)}</span><small className="muted">{R[r].what}</small></span></label>))}</div>);
@@ -257,7 +257,7 @@ export function RoleDialog({ feed, onClose, onDone }: { feed: ArenaFeed; onClose
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <form className="dialog comp" role="dialog" aria-modal="true" aria-label="Ask for another role" tabIndex={-1} ref={dlg} onSubmit={async e => { e.preventDefault(); if (busy) return; setBusy(true); const r = await feed.send({ a: 'askRole', role }); setBusy(false); if (r.ok) onDone(r.msg ?? 'Sent.'); else setMsg(r.msg); }}>
         <div className="dialog-head"><h2>Ask for another role</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
-        <div className="comp-body"><p>You are {ROLES[now].name} now. If the Master agrees, your open positions are closed at market and you start with the new role's capital from zero.</p><RolePick value={role} onChange={setRole} roles={list} market={feed.mp.market} />
+        <div className="comp-body"><p>You are {ROLES[now].name} now. If the Master agrees, your open positions are closed at market and you start with the new role's capital from zero.</p><RolePick value={role} onChange={setRole} roles={list} market={feed.mp.market} gen={feed.mp.gen} />
           {msg && <p className="note err" role="status">{msg}</p>}<div className="row-gap tight"><button className="btn primary" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Ask the Master'}</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div></div>
       </form>
     </div>);

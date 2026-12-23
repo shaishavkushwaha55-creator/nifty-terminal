@@ -1,13 +1,13 @@
 // Roles stay hidden (0.36.0): everything that a competition's server sends to another player, from the first look to the last, searched for
 // anything that tells who has a role, what he owns, or that an order was an iceberg. The Master sees it all, and at the end everybody does.
 import { describe, expect, it } from 'vitest';
-import { boss, buy, cup, FUT, who } from './arenaCup';
+import { boss, buy, cup, FUT, R, who } from './arenaCup';
 import { ROLES, type Role } from '../src/core/arena/rules';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const big: Role[] = ['big', 'hedge', 'maker', 'vol', 'event', 'lab'];
-const told = [...big.map(r => ROLES[r].name), ...big.map(r => `"${r}"`), '"group":"inst"', '"k":"inst"', '"group":"control"', '"k":"control"', 'Institutions', 'Market controls', 'iceberg', 'Iceberg', 'TWAP', 'VWAP', 'Ladder', '"adv"', '"ice"', '"lad"', ...big.map(r => `:${ROLES[r].capital},`)];
-const look = (c: ReturnType<typeof cup>, w: any, F: number | undefined = -1) => c.h.view(w, { G: -2, ver: -1, fn: 0, bn: -1, ...(F === undefined ? {} : { F }) } as any, c.now) as any;
+const told = [...big.map(r => ROLES[r].name), ...big.map(r => `"${r}"`), '"group":"inst"', '"k":"inst"', '"group":"control"', '"k":"control"', 'Institutions', 'Market controls', 'iceberg', 'Iceberg', 'TWAP', 'VWAP', 'Ladder', '"adv"', '"ice"', '"lad"', ...big.map(r => `:${R[r].capital},`)];
+const look = (c: ReturnType<typeof cup>, w: any, F: number | undefined = -1) => c.h.view(w, { G: -2, ver: -1, fn: 0, bn: -1, mk: 2, ...(F === undefined ? {} : { F }) } as any, c.now) as any;
 
 describe('hidden roles', () => {
   for (const old of [false, true]) it(`nothing that another player receives gives a role away until the end${old ? ' (a screen from before 0.36.0)' : ''}`, () => {

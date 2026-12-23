@@ -10,7 +10,7 @@ import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
-const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0 };
+const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
 async function world(speed = 1) {
   const g = loadGatekeeper(), admin = g.post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string, S = { down: 0 }; g.post({ op: 'adminReg', token: admin, open: true });
   const gate = (token: string) => ({ call: async (op: string, body: any = {}) => { if (S.down > 0) { S.down--; throw new GatewayError('offline', 'No connection.'); } const r = g.post({ op, token, ...body }); if (!r.ok) throw new GatewayError(r.code, r.code); return r; } }) as unknown as Gateway;
@@ -30,7 +30,7 @@ describe('a player\'s screen and the server', () => {
       w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); const h = w.host(); expect(f.src.steps).toBe(h.step); expect(f.src.tick().spot).toBe(h.E.d.last);
       const exp = h.P.expiries(); expect(f.src.expiryList().map(e => e.d - f.src.mk.LIVE0)).toEqual(exp.map(e => e.d)); const K0 = Math.round(h.E.d.last / 50) * 50;
       for (const e of exp.slice(0, 2)) for (const K of [K0 - 300, K0, K0 + 150]) for (const type of ['CE', 'PE'] as const) { const s = h.P.option({ type, K, exp: e.d }), c = f.src.quote({ type, strike: K, expiry: e.d + f.src.mk.LIVE0 }); expect([c.ltp, c.bid, c.ask]).toEqual([s.ltp, s.bid, s.ask]); checked++; }
-      const q = f.src.quote({ type: 'FUT' }); expect([q.bid, q.ask]).toEqual([h.E.bestBid(), h.E.bestAsk()]); expect(f.src.getBalance().available).toBe(Math.round(h.money(h.s.accts[f.uid]).free));
+      const q = f.src.quote({ type: 'FUT' }); expect([q.bid, q.ask]).toEqual([h.E.bestBid(), h.E.bestAsk()]); expect(f.src.getBalance().available).toBe(Math.round(Math.round(h.money(h.s.accts[f.uid]).free * 100) / 100));      // as the server sends it: in paise
       if (i === 20) expect((await f.send({ a: 'order', o: { inst: { type: 'CE', K: K0, exp: exp[0].d }, side: 1, lots: 3, type: 'MKT' } })).ok).toBe(true); if (i === 60) expect((await f.src.exitRemote(f.src.positionsDetailed()[0].key)).ok).toBe(true);
     }
     expect(checked).toBeGreaterThan(1000); expect(f.src.closedTrades()).toHaveLength(1);

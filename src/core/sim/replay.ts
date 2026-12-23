@@ -9,7 +9,7 @@ import type { Bar, Instrument, Market, Quote } from './market';
 import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
-import { expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, optionQuote, skewIv, timeToExpiry } from './pricing';
+import { EVEN, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, modelOf, optionQuote, skewIv, volAt, type OptModel } from './pricing';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -110,27 +110,31 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     return out;
   }
   const minsLeft = (expD: number) => { const n = now(); return minsLeftAt(expD, n.d, n.m); };
-  const T = (expD: number) => { const n = now(); return timeToExpiry(expD, n.d, n.m); };
+  /** Options cost here what they cost in the market that is replayed (0.46.0). */
+  const model = (d: number): OptModel => (mk.base() ? modelOf(mk.baseOf(d), M[i].lv) : EVEN);
+  const T = (expD: number) => { const n = now(); return model(n.d).time(expD, n.d, n.m); };
+  const timeAt = (expD: number, g: number) => { const d = Math.floor(g / DAY); return model(now().d).time(expD, d, g - d * DAY); };
   const ivMin = new Map<number, number>();
   const close = (j: number) => (j === i && px != null ? px : M[j].c), dayOf = (j: number) => M[j].d;
-  let atm: { i: number; px: number | null; v: number } | null = null;
+  let atm: { i: number; px: number | null; b: unknown; v: number } | null = null;
   function ivAtm(): number {
-    if (atm && atm.i === i && atm.px === px) return atm.v;
+    if (atm && atm.i === i && atm.px === px && atm.b === mk.base()) return atm.v; if (mk.base()) { atm = { i, px, b: mk.base(), v: px == null ? mk.volIn(i) : mk.volIn(i, px) }; return atm.v; }
     if (ivMin.size > 200_000) ivMin.clear();
     const v = ivAtmAt(i, k => {
       const done = k < i || px == null; let x = done ? ivMin.get(k) : undefined;
       if (x === undefined) { x = ivAtMinute(k, close, dayOf); if (done) ivMin.set(k, x); }
       return x;
     });
-    atm = { i, px, v };
+    atm = { i, px, b: null, v };
     return v;
   }
-  const iv = (K: number, Sp: number, expD: number) => { const n = now(); return skewIv(ivAtm(), K, Sp, expD, n.d, n.m); };
+  const ivIf = (Sp: number) => (mk.base() ? volAt(ivAtm(), spot(), Sp) : ivAtm());
+  const iv = (K: number, Sp: number, expD: number) => { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model(n.d)); };
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };
     const n = now();
-    return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
+    return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model(n.d));
   }
   function chain(expD: number, width: number) {
     const Sp = spot(), at = Math.round(Sp / 50) * 50, rows: { K: number; ce: Quote; pe: Quote }[] = [];
@@ -234,7 +238,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     S: { get cursor() { return M[i].g as number; }, gen: 0 },
     isLive: () => true, frontierG: () => M[i].g as number, curIdx: () => i,
     sync: off, liveSteps: off, fwdMinute: off, backMinute: off as () => boolean, setCursor: off, goLive: off,
-    bars, spot, now, vwapAt, prevClose, expiries, T, minsLeft, iv, ivAtm, quote, chain, A,
+    bars, spot, now, vwapAt, prevClose, expiries, T, timeAt, minsLeft, iv, ivAtm, quote, chain, A,
     place: (x: any): string | null => lock(() => place(A, view, x)),
     check: () => lock(() => check(A, view, spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, useId } from 'react';
 import { askArena, resting, sendArena, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
 import { daysTake } from '../core/arena/host';
-import { ROLES, ROLE_LIST, SPEEDS, rolesOf, type Role } from '../core/arena/rules';
+import { ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
 import { MARKETS, fxLimits, fxPrefsOf, sessionAt, type FxPrefs, type MarketDef, type MarketId } from '../core/markets';
 import { WD, cityOf, clockText, dateText, shownZone, wallOf } from '../core/time';
 import type { Gateway } from '../core/storage/Gateway';
@@ -33,7 +33,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
   const take = useCallback((r: { hello: Hello | null; view?: { master?: MasterView; board?: Row[]; flows?: { k: string; name: string; v: number }[]; pot?: [number, number | null] } | null }) => {
     if (!alive.current) return; setHello(r.hello); onHello(r.hello); if (r.view?.master) setM(r.view.master); if (r.view?.board) setRows(r.view.board); if (r.view?.flows) { setFlows(r.view.flows); setPot(r.view.pot); } if (!r.hello) setM(null);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 1 };
+  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 2 };
   useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null; const loop = async () => { try { take(await askArena(gate, { cur: CUR }) as never); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); setHello(h => h ?? null); } if (alive.current) t = setTimeout(loop, 4000); }; void loop(); return () => { alive.current = false; if (t) clearTimeout(t); }; }, [gate]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR }); take(r as never); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
 
@@ -49,7 +49,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
       {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
     </div>
     <div className="ac">
-      {(!on || make) ? <Create busy={busy} version={version} fx={fx} onMarkets={onMarkets} onCreate={async b => { const ok = await act({ a: 'create', ...b }); if (ok) setMake(false); }} /> : h && m && (<>
+      {(!on || make) ? <Create busy={busy} version={version} fx={fx} onMarkets={onMarkets} onCreate={async b => { const ok = await act({ a: 'create', ...b }); if (ok) setMake(false); }} /> : h && !m ? <p className="note" role="status">{h.name} is running, but this page is older than the server. Refresh it (Ctrl + F5).</p> : h && m && (<>
         <section className="ac-now">
           <div className="ac-line"><h3>{h.name}</h3><span className={'pill ' + (h.st === 'live' && !shut ? 'open' : 'closed')}>{shut ? 'Market closed' : STATE[h.st]}</span><span className="muted small"><b>{def.name}</b> · {h.players} player{h.players === 1 ? '' : 's'} · {h.st === 'lobby' ? `day 1 begins at ${hm(def.open)}${def.zone === shownZone() ? '' : ` ${cityOf(def.zone)} time`} when you open it` : `market day ${h.day || 1}${h.days ? ' of ' + h.days : ''}`}</span></div>
           <div className="row-gap tight ac-buttons">
@@ -59,6 +59,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
             <button className="btn" onClick={onOpen}>Go to the market</button>
             <button className="btn danger" disabled={busy} onClick={() => setAsk({ text: `End "${h.name}" for everybody? Open positions are closed at the last price and the ranking becomes final. This cannot be undone.`, yes: 'Yes, end it', run: () => void act({ a: 'end' }) })}>End…</button>
           </div>
+          <p className="note tight">One competition runs at a time. For a new one, on {Object.values(MARKETS).map(d => d.name).join(' or ')}, end this one first. Its ranking and all trades stay in Past competitions and in everybody's Journal.</p>
           {real ? <p className="note tight">It follows the real {def.name} market: it opens and closes by itself, at real speed, and does not wait when nobody is connected. {realNow(def)}</p> : <>
           <div className="ac-speed"><span>Speed</span><div className="seg" role="group" aria-label="Speed">{SPEEDS.map(x => <button key={x} className={h.speed === x ? 'on' : ''} aria-pressed={h.speed === x} disabled={busy} onClick={() => void act({ a: 'speed', x })}>{x}x</button>)}</div><small className="muted">one market day takes {daysTake(h.speed, def.minutes)}{h.speed >= 5 ? '; prices move between a click and its fill' : ''}</small></div>
           <p className="note tight">Open and Close work for all players in the same moment. While it is closed, positions, orders and the clock wait.</p></>}
@@ -71,7 +72,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onHello,
           <label className="check"><input type="checkbox" checked={m.codeOn} disabled={busy} onChange={e => void act({ a: 'conf', codeOn: e.target.checked })} /> Whoever has the code joins at once as a Retail trader</label>
           <label className="check"><input type="checkbox" checked={m.ask} disabled={busy} onChange={e => void act({ a: 'conf', ask: e.target.checked })} /> Players without the code may ask; you approve each one</label>
         </section>
-        {m.vol && <section><h3>Size of the market</h3><SizeEditor value={m.vol} busy={busy} live="All players are told. It counts from this moment on." onSave={vol => void act({ a: 'conf', vol })} /></section>}
+        {m.vol && <section><h3>Size of the market</h3><SizeEditor value={m.vol} std={h.gen ? undefined : TURNOVER_1} busy={busy} live="All players are told. It counts from this moment on." onSave={vol => void act({ a: 'conf', vol })} /></section>}
         {m.fx && <section><h3>{def.name}: money and size</h3><CupMoney key={`${m.fx.fee}|${m.fx.volume}`} def={def} fx={m.fx} busy={busy} onSave={v => void act({ a: 'conf', fx: v })} /></section>}
         {m.rates && <section><h3>Charges</h3><RatesEditor rates={m.rates} busy={busy} onSave={rates => void act({ a: 'conf', rates })} /></section>}
         <Requests m={m} busy={busy} act={act} />
@@ -146,7 +147,7 @@ function EndRule({ start, onChange }: { start: number; onChange: (days: number |
 }
 
 function Create({ busy, version, fx, onMarkets, onCreate }: { busy: boolean; version: number; fx: Props['fx']; onMarkets: () => void; onCreate: (b: Record<string, unknown>) => Promise<void> }) {
-  const [market, setMarket] = useState<MarketId>('nifty'), [real, setReal] = useState(false), def = MARKETS[market], money = def.money === '₹' ? null : fxPrefsOf(fx[market], def), R = rolesOf(market, money?.lot), newer = version >= 9;
+  const [market, setMarket] = useState<MarketId>('nifty'), [real, setReal] = useState(false), def = MARKETS[market], money = def.money === '₹' ? null : fxPrefsOf(fx[market], def), R = rolesOf(market, money?.lot, version >= 10 ? 2 : undefined), newer = version >= 9;
   const [name, setName] = useState(''), [price, setPrice] = useState(String(def.history.to)), [speed, setSpeed] = useState(1), [days, setDays] = useState<number | null>(0), [mine, setMine] = useState<Role | 'none'>('retail'), [more, setMore] = useState(false), [caps, setCaps] = useState<Partial<Record<Role, string>>>({}), [codeOn, setCodeOn] = useState(true), [askOn, setAskOn] = useState(true);
   const p = num(price), bad = name.trim().length < 2 ? 'Give it a name.' : !(p >= 1000 && p <= 200000) ? 'Start price: 1,000 to 2,00,000.' : days == null ? 'Day limit: 1 to 250 market days.' : null, send = (go: boolean) => void onCreate({ name: name.trim(), price: p, speed: real ? 1 : speed, days: days ?? 0, myRole: mine, codeOn, ask: askOn, go: go || real, caps: Object.fromEntries(Object.entries(caps).filter(([, v]) => v).map(([k, v]) => [k, num(v!)])), ...(market !== 'nifty' ? { market, fx: money } : {}), ...(real ? { hours: 'real' } : {}) });
   const pick = (m: MarketId) => { if (m === market) return; setMarket(m); setPrice(String(MARKETS[m].history.to)); setCaps({}); };
@@ -158,6 +159,7 @@ function Create({ busy, version, fx, onMarkets, onCreate }: { busy: boolean; ver
         <label className={!real ? 'on' : ''}><input type="radio" name="cup-hours" checked={!real} onChange={() => setReal(false)} /><span><b>Any time</b><small className="muted">You open it when you like, also at night or on a holiday. Closed hours are skipped.</small></span></label>
         <label className={(real ? 'on' : '') + (newer ? '' : ' off')}><input type="radio" name="cup-hours" checked={real} disabled={!newer} onChange={() => setReal(true)} /><span><b>Real market hours</b><small className="muted">Opens and closes with the real market: Mon to Fri, {sessionText(def, Date.now())} ({cityOf(shownZone())} time), its holidays too.</small></span></label></div>
       {!newer && <p className="note tight">NAS100 and real market hours come with server version 9. The server on Google is version {version}.</p>}
+      {newer && version < 10 && market === 'nifty' && <p className="note tight">Option prices like the real ones and the larger limits of the roles come with server version 10. The server on Google is version {version}.</p>}
       {real && <p className="note tight">{realNow(def)} It runs from the moment you create it, always at real speed, and does not wait for anybody. The prices are simulated.</p>}
       <div className="t-grid"><label className="field">Name<input value={name} maxLength={40} placeholder="e.g. December Cup" onChange={e => setName(e.target.value)} /></label><label className="field">{def.name} starts at<input className="mono" inputMode="numeric" value={price} onChange={e => setPrice(e.target.value.replace(/[^\d,]/g, ''))} /></label></div>
       {money && <p className="note tight ac-money">$1 = ₹{money.rate.toLocaleString('en-IN')} · 1 lot = {money.lot.toLocaleString('en-IN')} contract{money.lot === 1 ? '' : 's'} · margin {money.margin}% · {money.fee ? `commission ${usd(money.fee)} a lot, each way` : 'no commission'} · {money.volume.toLocaleString('en-IN')} contracts a day. <button type="button" className="link-btn" onClick={onMarkets}>Change</button></p>}

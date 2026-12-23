@@ -14,7 +14,7 @@ import { ModeDialog, type MultiStatus } from './ModeDialog';
 import { TapeEngine } from '../core/mp/TapeEngine';
 import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { ArenaFeed, askArena, sendArena, type Hello } from '../core/arena/ArenaFeed';
-import { ROLES } from '../core/arena/rules';
+import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
 import { cupStamp } from '../core/arena/past';
 import { usePast } from './usePast';
@@ -26,7 +26,7 @@ import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
-import { REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
+import { REAL_PRICES, REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
 import { MarketMenu } from './MarketMenu';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
@@ -93,7 +93,7 @@ const MODE_KEY = 'maarg-mode';
 /** Which market SIM shows (0.43.0): saved with the settings, so every device opens the same one. */
 const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
 /** A new SIM market: smart bots in the size of the real market. */
-const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE } : { ...SMART_DEFAULTS });
+const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES } : { ...SMART_DEFAULTS });
 const simOf = (seed: number, m: MarketId, fx?: FxPrefs) => (m === 'nifty' ? new SimSource(seed) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(fx, MARKETS[m]) }));
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
@@ -214,9 +214,9 @@ function SiteApp() {
       const older = gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), newer = (joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).catch(() => askArena(gate)) : askArena(gate)).then(r => r.hello).catch(() => null);
       const [, prof, mp0, h, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null;
       remote.many = prof.version >= 4;
-      let res: Boot | null = null;
-      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) res = await bootArena(remote, gate, prof.uid, box); if (!res && mp) res = await bootMulti(remote, gate, mp, box); }
-      res ??= await boot(remote, null, new MemoryStore(), box);
+      let res: Boot | null = null, behind = false;
+      if (mode === 'multi') { if (canOpen(h, prof.role === 'admin') && !(mp && wantsOld())) { res = await bootArena(remote, gate, prof.uid, box); behind = !res; } if (!res && mp) res = await bootMulti(remote, gate, mp, box); }
+      res ??= await boot(remote, null, new MemoryStore(), box); if (behind) res.notice = `${h!.name} cannot be shown: this page is older than the server. Refresh it (Ctrl + F5). Until then this is your own SIM market.`;      // 0.46.0: the server gives no picture to a page that would show other prices
       if (live) { setAcct({ id: login.id, gate, signOut, settle }); setProfile(prof); setMpInfo(mp); setHello(h); setB(res); } else if (res.store instanceof SyncStore) res.store.retire();       // another market was chosen meanwhile
     })().catch(e => {
       if (!live) return;
@@ -399,7 +399,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   useEffect(() => {
     src.breakMs = breakMsOf(settings);
     if (!holding || multi) return;                              // another device runs this market (or the gatekeeper does)
-    if (def.id === 'nifty' && src.controls().fut == null) { src.setControls({ ...REAL_SIZE }); setToast({ text: 'New in this market: as much trades as in the real one, about ₹40,000 crore a day. The size is in the Lab tab.' }); }      // a market from before 0.42.0: from this step on
+    if (def.id === 'nifty' && src.controls().iv == null) {      // a market from before 0.46.0: from this step on
+      const c = src.controls(), held = src.getPositions().some(p => p.key !== 'FUT'); src.setControls({ ...(c.fut == null ? REAL_SIZE : c.opt === TURNOVER_1.opt ? { opt: REAL_SIZE.opt } : {}), ...REAL_PRICES });
+      setToast({ text: 'New in this market: options cost what real NIFTY options cost, on average more than before.' + (held ? ' The options you hold were priced anew just now.' : '') });
+    }
     src.play(1); setSpeedState(1); setPlaying(true);
     return () => src.pause();
   }, [src, holding]); // eslint-disable-line react-hooks/exhaustive-deps

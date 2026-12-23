@@ -32,17 +32,66 @@ export function ivAtmAt(i: number, ivAt: (k: number) => number) {
   for (let k = i; k >= 0 && k > i - 60; k--, w *= 0.9) { num += w * ivAt(k); den += w; }
   return num / den;
 }
+/** How options are priced: the time that is left, how much dearer the last sessions before an expiry are, and the minutes that a night counts as. */
+export interface OptModel { time(expD: number, d: number, m: number): number; near: number; night: number }
+/** Until 0.45.0: every minute of the session counts the same. Competitions that began with it keep it. */
+export const EVEN: OptModel = { time: timeToExpiry, near: 0.1, night: NIGHT_MIN };
 /** IV for a strike: ATM IV with the sim's term structure and skew. */
-export function skewIv(atm: number, K: number, Sp: number, expD: number, d: number, m: number) {
+export function skewIv(atm: number, K: number, Sp: number, expD: number, d: number, m: number, M: OptModel = EVEN) {
   const k = Math.log(K / Sp), td = Math.max(0.3, minsLeftAt(expD, d, m) / DAY);
-  return Math.max(0.05, atm * (1 + 0.1 * Math.exp(-td / 2)) - 0.6 * k + 4 * k * k);
+  return Math.max(0.05, atm * (1 + M.near * Math.exp(-td / 2)) - 0.6 * k + 4 * k * k);
+}
+
+// ---------- the model since 0.46.0: prices like the real NIFTY options ----------
+// Before, volatility was read off the last 40 minutes alone: in a competition it stood at its lowest value three quarters of the time, in SIM it rose and
+// fell by half within a day (India VIX moves by 6 to 9%), and a call and a put held together for one day brought 11% of their price on average, for nothing.
+// Now (held against real days and real prices, lab/optmodel.lab.ts):
+//   time   a minute counts by how much NIFTY usually moves in it: the first quarter of an hour about three times as much as one at noon
+//   level  from how much the market moved over the last hours and days, so that an option costs on average a little more than it brings
+//   price  a fall makes options dearer and a rise cheaper, as in the real market
+/** What a minute of the session counts against an average one: how much NIFTY moves in it (the curve of the history, squared; average 1). */
+const COUNTS = (() => { const x = Array.from({ length: DAY }, (_, m) => (0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp((m - DAY) / 40)) ** 2), a = x.reduce((p, q) => p + q, 0) / DAY; return x.map(v => v / a); })();
+const inDay = (m: number) => Math.max(0, Math.min(DAY - 1, m));
+/** A market's own numbers. one: how much an average minute moves the price (squared); k: how far its days go against what the single minutes make of them; late: how
+ *  much less than those say it still goes when little of a day is left (large moves take hours). */
+export interface VolBase { one: number; k: number; late: number }
+/** The private market and the years before it; a competition. */
+export const SIM_VOL: VolBase = { one: 0.00797 ** 2 / DAY, k: 1.12, late: 0.25 }, CUP_VOL: VolBase = { one: 0.00528 ** 2 / DAY, k: 1.38, late: 0.5 };
+/** Where volatility comes from, after a finished minute: how much an average minute moved the price (squared) over the last hour (f) and over the last days (s), and
+ *  the level the price came from (e, as a logarithm; it follows the market within days). */
+export interface Vol { f: number; s: number; e: number }
+/** fast, slow: how much a new minute counts (half of it is forgotten after 60 minutes and after 4 days); part: the part of the last hour; fall: how many percent dearer
+ *  after a fall of one; low, high: the limits. */
+export const VOL = { fast: 1 - 2 ** (-1 / 60), slow: 1 - 2 ** (-1 / 1500), part: 0.25, fall: 4, low: 0.05, high: 0.9 };
+export const newVol = (price: number, B: VolBase): Vol => ({ f: B.one, s: B.one, e: Math.log(price) });
+/** A minute is over: it closed at c, the one before at p (null: it was the first one of its day; the night itself only moves the price). lv: how much the market was set to
+ *  move, against normal (Market Lab, Volatility Manager): what is remembered is the normal market. */
+export function volStep(v: Vol, c: number, p: number | null, m: number, lv = 1): Vol {
+  const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / COUNTS[inDay(m)];
+  return { f: x == null ? v.f : v.f + VOL.fast * (x - v.f), s: x == null ? v.s : v.s + VOL.slow * (x - v.s), e: v.e + VOL.slow * (Math.log(c) - v.e) };
+}
+/** At-the-money volatility now: from the finished minutes and, inside a minute, from the price now (p: where the last one closed; null: none in this day). A jump counts at
+ *  once and not at the end of its minute; so does another setting of the market (lv). */
+export function volNow(v: Vol, B: VolBase, last: number, p: number | null, m: number, lv = 1): number {
+  let f = v.f, s = v.s; if (p != null && last !== p) { const x = (Math.log(last / p) / lv) ** 2 / COUNTS[inDay(m)]; if (x > f) f += VOL.fast * (x - f); if (x > s) s += VOL.slow * (x - s); }
+  return Math.min(VOL.high, Math.max(VOL.low, lv * B.k * Math.sqrt((VOL.part * f + (1 - VOL.part) * s) * DAY * 252) * Math.exp(-VOL.fall * (Math.log(last) - v.e))));
+}
+/** The same volatility if NIFTY stood at another price at this moment. */
+export const volAt = (atm: number, last: number, S: number) => (S === last ? atm : Math.min(VOL.high, Math.max(VOL.low, atm * Math.pow(last / S, VOL.fall))));
+const models = new Map<VolBase, Map<number, OptModel>>();
+/** The prices of a market: what is left of a day after each of its minutes, in average minutes; whole days; and nights. The nights do not move more or less with the
+ *  setting of the market (lv), so against the minutes of a calm market they count more. */
+export function modelOf(B: VolBase, lv = 1): OptModel {
+  let of = models.get(B); if (!of) models.set(B, of = new Map()); const had = of.get(lv); if (had) return had;
+  const left = new Array<number>(DAY), night = NIGHT_MIN / Math.max(0.2, lv) ** 2; let sum = 0; for (let m = DAY - 1; m >= 0; m--) { left[m] = sum * (1 - B.late * (1 - sum / DAY) ** 2); sum += COUNTS[m]; }
+  const M: OptModel = { near: 0.03, night, time: (expD, d, m) => (minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (DAY + night) + left[inDay(Math.floor(m))]) / (DAY * 252)) }; if (of.size > 60) of.clear(); of.set(lv, M); return M;
 }
 export const r05 = (x: number) => Math.round(x * 20) / 20;
 /** An option's quote: mid (rounded to 0.05), a 0.4% spread, the Greeks; theta per day = a session and the night after it. */
-export function optionQuote(type: 'CE' | 'PE', K: number, expD: number, Sp: number, d: number, m: number, atm: number): OptQuote {
-  const t = timeToExpiry(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m), g = bsFull(Sp, K, t, vol, type);
+export function optionQuote(type: 'CE' | 'PE', K: number, expD: number, Sp: number, d: number, m: number, atm: number, M: OptModel = EVEN): OptQuote {
+  const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
   const mid = Math.max(0.05, r05(g.p)), sp = Math.max(0.05, r05(mid * 0.004));
-  const perDay = expD > d ? (DAY + NIGHT_MIN) / DAY : 1;
+  const perDay = expD > d ? (DAY + M.night) / DAY : 1;
   return { mid, ltp: mid, bid: Math.max(0.05, r05(mid - sp / 2)), ask: r05(mid + sp / 2), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
 }
 

@@ -13,14 +13,14 @@
 // of premium). NIFTY itself does not feel the option trades.
 //
 // Money is counted in ticks of ₹0.05 × lots, in whole numbers: nothing is lost by rounding.
-import { bsFull, skewIv, timeToExpiry, type OptQuote } from '../sim/pricing';
+import { bsFull, skewIv, type OptModel, type OptQuote } from '../sim/pricing';
 
 export type Side = 1 | -1;
 export type Desk = 'om' | 'bp' | 'hg' | 'nz' | 'rt';
 export const DESKS: Desk[] = ['om', 'bp', 'hg', 'nz', 'rt'];
 export interface OptInst { type: 'CE' | 'PE'; K: number; exp: number }
 /** What the option market has to know of the market around it, at this moment. */
-export interface OptWorld { spot(): number; /** at-the-money volatility */ iv(): number; quote(i: OptInst): OptQuote; /** the expiries listed at minute m of the day (in its last one, today's is no longer among them) */ expiries(m: number): { d: number; monthly: boolean }[] }
+export interface OptWorld { spot(): number; /** at-the-money volatility, and how options are priced here */ iv(): number; model(): OptModel; quote(i: OptInst): OptQuote; /** the expiries listed at minute m of the day (in its last one, today's is no longer among them) */ expiries(m: number): { d: number; monthly: boolean }[] }
 
 export interface OptData {
   v: 1; rs: number;
@@ -87,7 +87,7 @@ export class OptionMarket {
   /** Lots of a contract against an at-the-money one of the same expiry: most near the money and a little outside it, few inside; round strikes more
    *  than the ones between them. */
   private share(i: OptInst, S: number, wide: number): number { const z = Math.log(i.K / S) / wide * (i.type === 'CE' ? 1 : -1); return (z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / 0.4)) * (i.K % 500 === 0 ? 1.4 : i.K % 100 === 0 ? 1.15 : 0.75); }
-  private T(exp: number) { return timeToExpiry(exp, this.d.day, this.d.tb![0]); }
+  private T(exp: number) { return this.w.model().time(exp, this.d.day, this.d.tb![0]); }
   private wide(exp: number) { return Math.max(0.0035, 0.12 * Math.sqrt(this.T(exp))); }
   /** Which contracts trade, how fast, and how deep their books are. Everything comes from `tb`, so a market that was saved goes on with the same list.
    *  Only what moves the market on may renew it: whoever just looks at a book (`look`) changes nothing. */
@@ -97,7 +97,7 @@ export class OptionMarket {
     this.list = []; this.sum = []; this.lines.clear(); this.part.clear(); let weeks = 0, months = 0, all = 0, n = 0;
     for (const e of this.exps.e) {
       const T = this.T(e.d); if (T <= 0) continue; const part = n++ === 0 ? NEAREST : (e.monthly ? MONTHS[months++] : WEEKS[weeks++]) ?? 0.005, wide = this.wide(e.d), by = part > 0.1 ? 50 : part > 0.05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L: [OptInst, number, number][] = []; let sum = 0;
-      for (let K = mid - far; K <= mid + far; K += by) { const vol = skewIv(iv, K, S, e.d, d.day, m0); for (const type of ['CE', 'PE'] as const) { const i: OptInst = { type, K, exp: e.d }, s = this.share(i, S, wide); if (s < 0.02) continue; const p = Math.max(0.05, bsFull(S, K, T, vol, type).p) * s; sum += p; L.push([i, s, p]); } }
+      for (let K = mid - far; K <= mid + far; K += by) { const vol = skewIv(iv, K, S, e.d, d.day, m0, this.w.model()); for (const type of ['CE', 'PE'] as const) { const i: OptInst = { type, K, exp: e.d }, s = this.share(i, S, wide); if (s < 0.02) continue; const p = Math.max(0.05, bsFull(S, K, T, vol, type).p) * s; sum += p; L.push([i, s, p]); } }
       const per = step * part / Math.max(1e-6, sum); this.part.set(e.d, per);      // lots in 3 seconds of a contract with share 1
       for (const [i, s, p] of L) if (p / sum * part > 0.0006) { const x = this.make(i, s * per); all += p / sum * part; this.list.push(x); this.sum.push(all); }
     }

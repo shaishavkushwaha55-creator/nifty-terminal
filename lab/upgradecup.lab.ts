@@ -1,0 +1,37 @@
+// The server on Google is updated while a competition runs: nobody may lose a position, an order or a rupee. The old file is the one that is live
+// (OLD=/tmp/gate4/Code.gs), the new one is server/Code.gs. Several markets, players of every role, waiting orders, targets and stops, screens that stay open.
+// (upgrade.lab.ts is the shorter rehearsal with a lost cache and a paused market.)
+//   OLD=/tmp/gate4/Code.gs SEEDS=6 npx vitest run -c lab/vitest.config.ts upgradecup
+import { beforeAll, expect, it } from 'vitest';
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { loadGatekeeper } from '../tests/gasMock';
+import { ArenaFeed } from '../src/core/arena/ArenaFeed';
+import { ArenaHost } from '../src/core/arena/host';
+import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
+const OLD = process.env.OLD ?? '/tmp/gate4/Code.gs', OUT = process.env.OUT ?? '/tmp/upgrade.txt', SEEDS = Number(process.env.SEEDS ?? 4), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 1 };
+const r0 = (x: number) => Math.round(x), log = (s: string) => { appendFileSync(OUT, s + '\n'); };
+it('a running competition goes on after the update', async () => {
+  writeFileSync(OUT, '');
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const g = loadGatekeeper([], OLD, seed), admin = g.post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string; g.post({ op: 'adminReg', token: admin, open: true });
+    const gate = (token: string) => ({ call: async (op: string, body: any = {}) => { const r = g.post({ op, token, ...body }); if (!r.ok) throw new GatewayError(r.code, r.code); return r; } }) as unknown as Gateway, ar = (token: string, m?: any, cur?: any) => g.post({ op: 'ar', token, ...(m ? { m } : {}), ...(cur !== undefined ? { cur } : {}) });
+    expect(ar(admin, { a: 'create', name: 'December Cup', speed: seed % 2 ? 1 : 10, go: true }).r.ok).toBe(true); const code = ar(admin, null, LOOK).view.master.code, uid = (t: string) => g.post({ op: 'whoami', token: t }).uid as string;
+    const names = ['Naman', 'Bharat', 'Mohit', 'Hedy', 'Mack'], P = names.map((n, i) => g.post({ op: 'signup', id: n.slice(0, 4).toUpperCase() + '000' + (i + 1), name: n, password: 'player-pass-1', email: n + '@example.com', label: 'x' }).token as string); for (const t of P) expect(ar(t, { a: 'join', code }).r.ok).toBe(true);
+    expect(ar(admin, { a: 'assign', uid: uid(P[3]), role: 'hedge' }).r.ok).toBe(true); expect(ar(admin, { a: 'assign', uid: uid(P[4]), role: 'maker' }).r.ok).toBe(true);
+    const screens: ArenaFeed[] = []; for (const t of P.slice(0, 3)) screens.push((await ArenaFeed.open(gate(t), 'dev', uid(t)))!); let s = seed * 7919; const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+    const turn = async (n: number, trade: boolean) => { let done = 0, no: string[] = []; for (let i = 0; i < n; i++) { g.clock.t += 2500; for (const f of screens) await f.poll(); if (trade && i % 7 === 3) { const k = Math.floor(rnd() * 3), f = screens[k]; (f as any).playAll(); const S = f.src.tick().spot, K = Math.round(S / 50) * 50, exp = f.src.expiryList()[0].d, up = rnd() < 0.5, fut = rnd() < 0.2, inst: any = fut ? { type: 'FUT' } : { type: up ? 'CE' : 'PE', strike: K, expiry: exp }, held = f.src.positionsDetailed(); const r = held.length > 1 || (held.length && rnd() < 0.4) ? await f.src.exitRemote(held[0].key) : await f.src.placeRemote({ instrument: inst, side: 1, lots: 1 + Math.floor(rnd() * 3), type: 'MKT', ...(!fut && rnd() < 0.6 ? { niftyTarget: r0(up ? S + 60 : S - 60), niftyStop: r0(up ? S - 40 : S + 40) } : {}) } as any); if (r.ok) done++; else no.push(String((r as any).message)); } } return [done, no] as const; };
+    for (let i = 0; i < 40; i++) { g.clock.t += 2500; ar(admin, null, LOOK); } const tools = [ar(P[3], { a: 'tool', t: 'program', side: 1, lots: 60, mins: 200 }).r, ar(P[4], { a: 'tool', t: 'quotes', on: true, gap: 2, size: 5, levels: 3, max: 60, lean: true }).r]; log(`seed ${seed}: ${tools.map(t => t.msg).join(' | ')}`); const before = await turn(seed % 2 ? 700 : 900, true);
+    // a waiting order and a position with a target and a stop at the moment of the update
+    for (const f of screens) { (f as any).playAll(); const S = f.src.tick().spot, K = Math.round(S / 50) * 50, exp = f.src.expiryList()[0].d; for (const h of f.src.positionsDetailed().slice(1)) await f.src.exitRemote(h.key); if (!f.src.positionsDetailed().length) await f.src.placeRemote({ instrument: { type: 'CE', strike: K, expiry: exp }, side: 1, lots: 2, type: 'MKT', niftyTarget: r0(S + 90), niftyStop: r0(S - 90) } as any); const q = f.src.quote({ type: 'PE', strike: K, expiry: exp } as any); await f.src.placeRemote({ instrument: { type: 'PE', strike: K, expiry: exp }, side: 1, lots: 1, type: 'LMT', price: Math.round(q.bid * 0.6 * 20) / 20 } as any); }
+    await turn(2, false); const see = () => P.map(t => { const v = ar(t, null, LOOK).view, st = v.acct.state; return { v, pos: Object.fromEntries(Object.entries(st.pos).filter(([, p]: any) => p.q).map(([k, p]: any) => [k, [p.q, p.avg]])), orders: st.orders.filter((o: any) => o.type !== 'MKT' && !o.quote).map((o: any) => [o.type, o.lots, o.px ?? o.trig ?? o.ultrig ?? null]), real: r0(st.real), ch: r0(st.ch), eq: v.bal.equity, closed: st.closed.length }; }), was = see();
+    g.update(new URL('../server/Code.gs', import.meta.url).pathname); const now = see(), host = () => { const p = JSON.parse(g.cache.get('ar:p') as string); let out = ''; for (let i = 0; i < p.n; i++) out += (g.cache.get(`ar:${p.at}:${i}`) as string).slice(p.tag.length); return new ArenaHost(JSON.parse(out).s); };
+    was.forEach((a, i) => { const b = now[i]; log(`seed ${seed} ${names[i]}: ${Object.keys(a.pos).length} open, ${a.orders.length} waiting, ${a.closed} closed, equity ${r0(a.eq)} -> ${r0(b.eq)}`); if (i < 3) { expect(b.pos, names[i]).toEqual(a.pos); expect(b.orders.length, names[i]).toBe(a.orders.length); expect([b.real, b.closed]).toEqual([a.real, a.closed]); expect(Math.abs(b.eq - a.eq)).toBeLessThan(Math.max(3000, a.eq * 0.01)); } });
+    const mid = await turn(500, true), h = host(); log(`seed ${seed}: orders before ${before[0]} (refused ${before[1].length}), after ${mid[0]} (refused ${mid[1].length}${mid[1].length ? ': ' + [...new Set(mid[1])].slice(0, 3).join(' | ') : ''}); leak ${h.leak().toFixed(2)}; can ${screens[0].view.can}; status ${screens.map(f => f.status).join()}`);
+    expect(mid[0]).toBeGreaterThan(20); expect(Math.abs(h.leak())).toBeLessThan(1); for (const f of screens) { (f as any).playAll(); expect(f.src.steps).toBe(h.step); expect(f.src.tick().spot).toBe(h.E.d.last); expect(f.src.getBalance().available).toBe(Math.round(h.money(h.s.accts[f.uid]).free)); }
+    // the end: a record with everybody, and the money adds up
+    expect(ar(admin, { a: 'end' }).r.ok).toBe(true); const rec = ar(admin, null, { open: null }), past = g.post({ op: 'ar', token: admin, past: true }).past; expect(past[0].name).toBe('December Cup'); const R = g.post({ op: 'ar', token: admin, open: past[0].id }).record; expect(R.accounts.length).toBeGreaterThanOrEqual(5); expect(Math.abs(R.flows.reduce((a: number, x: any) => a + x.v, 0))).toBeLessThan(1); void rec;
+  }
+}, 900_000);

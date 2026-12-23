@@ -1,5 +1,9 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 4 (22 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 10 (23 Dec 2026).
+ *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
+ *        roles. One that is running goes on exactly as it began.
+ *   v5 to v9: orders that fill until they are done, exits, the advanced panel, charges once per order, the volume of the real market, NAS100
+ *        and real market hours in competitions.
  *   v4: registration with a user ID of 4 letters and 4 numbers, a password and an email address; competitions with a live
  *       market that every player and every bot trades in (roles, requests, codes, pause, any hour of the day). The market
  *       code is generated from src/core/arena and works at the end of this file. Emails are seen by you only.
@@ -32,7 +36,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 9;
+var GATE_VERSION = 10;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)

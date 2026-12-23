@@ -1,5 +1,9 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 4 (22 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 10 (23 Dec 2026).
+ *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
+ *        roles. One that is running goes on exactly as it began.
+ *   v5 to v9: orders that fill until they are done, exits, the advanced panel, charges once per order, the volume of the real market, NAS100
+ *        and real market hours in competitions.
  *   v4: registration with a user ID of 4 letters and 4 numbers, a password and an email address; competitions with a live
  *       market that every player and every bot trades in (roles, requests, codes, pause, any hour of the day). The market
  *       code is generated from src/core/arena and works at the end of this file. Emails are seen by you only.
@@ -32,7 +36,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 9;
+var GATE_VERSION = 10;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1055,7 +1059,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 0a6e442ada108538 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 013666188de9a10f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -1544,6 +1548,8 @@ var MAARG_MP = (function (exports) {
                 stopV: 0,
                 ev: []
             };
+            if (S.ctl.iv && S.ctl.vol !== 1)
+                S.cur.lv = S.ctl.vol;
             S.candles.push(S.cur);
         }
         const done = (k) => S.candles.slice(Math.max(0, S.candles.length - 1 - k), S.candles.length - 1);
@@ -2665,72 +2671,114 @@ var MAARG_MP = (function (exports) {
         },
         big: {
             name: "Big Player",
-            capital: 10 * CR,
+            capital: 15 * CR,
             group: "inst",
             tools: ["adv"],
-            maxLots: 500,
-            burst: 150,
-            pace: 5,
+            maxLots: 750,
+            burst: 225,
+            pace: 8,
             charges: true,
             what: "Builds large positions: icebergs, ladders, and orders spread over time."
         },
         hedge: {
             name: "Hedge Fund",
-            capital: 25 * CR,
+            capital: 37.5 * CR,
             group: "inst",
             tools: ["adv"],
-            maxLots: 800,
-            burst: 150,
-            pace: 5,
+            maxLots: 1200,
+            burst: 225,
+            pace: 8,
             charges: true,
             what: "The largest orders, of which only a part shows; long, short and hedged."
         },
         maker: {
             name: "Market Maker",
-            capital: 10 * CR,
+            capital: 15 * CR,
             group: "inst",
             tools: ["adv", "quotes"],
-            maxLots: 300,
-            burst: 100,
-            pace: 4,
+            maxLots: 450,
+            burst: 150,
+            pace: 6,
             charges: false,
             what: "Quotes both sides all the time. Earns the spread and carries the risk of its inventory. Its quotes pay no charges."
         },
         vol: {
             name: "Volatility Manager",
-            capital: 2 * CR,
+            capital: 3 * CR,
             group: "control",
             tools: ["adv", "vol"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
+            maxLots: 150,
+            burst: 100,
+            pace: 3,
             charges: true,
             what: "Sets how much the background moves: calm, normal or active."
         },
         event: {
             name: "Event Manager",
-            capital: 2 * CR,
+            capital: 3 * CR,
             group: "control",
             tools: ["adv", "event"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
+            maxLots: 150,
+            burst: 100,
+            pace: 3,
             charges: true,
             what: "Decides when news and sudden moves come. The market decides their direction."
         },
         lab: {
             name: "Market Lab Controller",
-            capital: 2 * CR,
+            capital: 3 * CR,
             group: "control",
             tools: ["adv", "lab"],
-            maxLots: 100,
-            burst: 50,
-            pace: 2,
+            maxLots: 150,
+            burst: 100,
+            pace: 3,
             charges: true,
             what: "Has every control of the Market Lab. Each change is announced to all players."
         }
     };
     const ROLE_LIST = Object.keys(ROLES);
+    const BEFORE = {
+        big: [
+            10 * CR,
+            500,
+            150,
+            5
+        ],
+        hedge: [
+            25 * CR,
+            800,
+            150,
+            5
+        ],
+        maker: [
+            10 * CR,
+            300,
+            100,
+            4
+        ],
+        vol: [
+            2 * CR,
+            100,
+            50,
+            2
+        ],
+        event: [
+            2 * CR,
+            100,
+            50,
+            2
+        ],
+        lab: [
+            2 * CR,
+            100,
+            50,
+            2
+        ]
+    };
+    const ROLES_1 = Object.fromEntries(ROLE_LIST.map((r) => {
+        const b = BEFORE[r];
+        return [r, b ? Object.assign(Object.assign({}, ROLES[r]), { capital: b[0], maxLots: b[1], burst: b[2], pace: b[3] }) : ROLES[r]];
+    }));
     const weighs = (d) => { var _a; return ((_a = d.volume) !== null && _a !== void 0 ? _a : 41700) / 41700; };
     const two = (x) => {
         const e = 10 ** (Math.floor(Math.log10(x)) - 1);
@@ -2756,17 +2804,17 @@ var MAARG_MP = (function (exports) {
     };
     const scaled = (n, market = "nifty", lot = 1) => MARKETS[market].money === "₹" ? n : two(n * weighs(MARKETS[market])) / lot;
     const made = new Map();
-    function rolesOf(market = "nifty", lot = 1) {
+    function rolesOf(market = "nifty", lot = 1, gen) {
         var _a;
         const d = MARKETS[market];
         if (d.money === "₹")
-            return ROLES;
+            return gen ? ROLES : ROLES_1;
         const key = market + "|" + lot, had = made.get(key);
         if (had)
             return had;
         const px = d.history.to * d.pointValue * USD_INR * ((_a = d.margin) !== null && _a !== void 0 ? _a : .05), out = {};
         for (const r of ROLE_LIST) {
-            const R = ROLES[r];
+            const R = ROLES_1[r];
             if (R.maxLots == null) {
                 out[r] = Object.assign(Object.assign({}, R), { what: `Buy and sell from ${d.minLot} lots, as far as the margin allows.` });
                 continue;
@@ -2818,6 +2866,10 @@ var MAARG_MP = (function (exports) {
     ];
     const EXPOSURE = .02;
     const TURNOVER = {
+        fut: 6500,
+        opt: 45e3
+    };
+    const TURNOVER_1 = {
         fut: 6500,
         opt: 33500
     };
@@ -3132,15 +3184,92 @@ var MAARG_MP = (function (exports) {
         }
         return num / den;
     }
-    function skewIv(atm, K, Sp, expD, d, m) {
+    const EVEN = {
+        time: timeToExpiry,
+        near: .1,
+        night: 67
+    };
+    function skewIv(atm, K, Sp, expD, d, m, M = EVEN) {
         const k = Math.log(K / Sp), td = Math.max(.3, minsLeftAt(expD, d, m) / 375);
-        return Math.max(.05, atm * (1 + .1 * Math.exp(-td / 2)) - .6 * k + 4 * k * k);
+        return Math.max(.05, atm * (1 + M.near * Math.exp(-td / 2)) - .6 * k + 4 * k * k);
+    }
+    const COUNTS = (() => {
+        const x = Array.from({ length: 375 }, (_, m) => (.75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp((m - 375) / 40)) ** 2), a = x.reduce((p, q) => p + q, 0) / 375;
+        return x.map((v) => v / a);
+    })();
+    const inDay = (m) => Math.max(0, Math.min(374, m));
+    const SIM_VOL = {
+        one: .00797 ** 2 / 375,
+        k: 1.12,
+        late: .25
+    };
+    const CUP_VOL = {
+        one: .00528 ** 2 / 375,
+        k: 1.38,
+        late: .5
+    };
+    const VOL = {
+        fast: 1 - 2 ** (-1 / 60),
+        slow: 1 - 2 ** (-1 / 1500),
+        part: .25,
+        fall: 4,
+        low: .05,
+        high: .9
+    };
+    const newVol = (price, B) => ({
+        f: B.one,
+        s: B.one,
+        e: Math.log(price)
+    });
+    function volStep(v, c, p, m, lv = 1) {
+        const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / COUNTS[inDay(m)];
+        return {
+            f: x == null ? v.f : v.f + VOL.fast * (x - v.f),
+            s: x == null ? v.s : v.s + VOL.slow * (x - v.s),
+            e: v.e + VOL.slow * (Math.log(c) - v.e)
+        };
+    }
+    function volNow(v, B, last, p, m, lv = 1) {
+        let f = v.f, s = v.s;
+        if (p != null && last !== p) {
+            const x = (Math.log(last / p) / lv) ** 2 / COUNTS[inDay(m)];
+            if (x > f)
+                f += VOL.fast * (x - f);
+            if (x > s)
+                s += VOL.slow * (x - s);
+        }
+        return Math.min(VOL.high, Math.max(VOL.low, lv * B.k * Math.sqrt((VOL.part * f + (1 - VOL.part) * s) * 375 * 252) * Math.exp(-VOL.fall * (Math.log(last) - v.e))));
+    }
+    const volAt = (atm, last, S) => S === last ? atm : Math.min(VOL.high, Math.max(VOL.low, atm * Math.pow(last / S, VOL.fall)));
+    const models = new Map();
+    function modelOf(B, lv = 1) {
+        let of = models.get(B);
+        if (!of)
+            models.set(B, of = new Map());
+        const had = of.get(lv);
+        if (had)
+            return had;
+        const left = new Array(375), night = 67 / Math.max(.2, lv) ** 2;
+        let sum = 0;
+        for (let m = 374; m >= 0; m--) {
+            left[m] = sum * (1 - B.late * (1 - sum / 375) ** 2);
+            sum += COUNTS[m];
+        }
+        const M = {
+            near: .03,
+            night,
+            time: (expD, d, m) => minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (375 + night) + left[inDay(Math.floor(m))]) / 94500
+        };
+        if (of.size > 60)
+            of.clear();
+        of.set(lv, M);
+        return M;
     }
     const r05 = (x) => Math.round(x * 20) / 20;
-    function optionQuote(type, K, expD, Sp, d, m, atm) {
-        const t = timeToExpiry(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m), g = bsFull(Sp, K, t, vol, type);
+    function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN) {
+        const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
         const mid = Math.max(.05, r05(g.p)), sp = Math.max(.05, r05(mid * .004));
-        const perDay = expD > d ? 442 / 375 : 1;
+        const perDay = expD > d ? (375 + M.night) / 375 : 1;
         return {
             mid,
             ltp: mid,
@@ -4349,7 +4478,7 @@ var MAARG_MP = (function (exports) {
             return (z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / .4)) * (i.K % 500 === 0 ? 1.4 : i.K % 100 === 0 ? 1.15 : .75);
         }
         T(exp) {
-            return timeToExpiry(exp, this.d.day, this.d.tb[0]);
+            return this.w.model().time(exp, this.d.day, this.d.tb[0]);
         }
         wide(exp) {
             return Math.max(.0035, .12 * Math.sqrt(this.T(exp)));
@@ -4383,7 +4512,7 @@ var MAARG_MP = (function (exports) {
                 const part = n++ === 0 ? NEAREST : (_a = (e.monthly ? MONTHS[months++] : WEEKS[weeks++])) !== null && _a !== void 0 ? _a : .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
                 let sum = 0;
                 for (let K = mid - far; K <= mid + far; K += by) {
-                    const vol = skewIv(iv, K, S, e.d, d.day, m0);
+                    const vol = skewIv(iv, K, S, e.d, d.day, m0, this.w.model());
                     for (const type of ["CE", "PE"]) {
                         const i = {
                             type,
@@ -5346,21 +5475,79 @@ var MAARG_MP = (function (exports) {
             const n = now();
             return minsLeftAt(expD, n.d, n.m);
         }
+        const base = () => { var _a; return !NIFTY || opt.history !== "realistic" ? null : opt.engine ? (_a = opt.prices) !== null && _a !== void 0 ? _a : null : eng.ctl.iv ? SIM_VOL : null; }, level = () => { var _a, _b; return opt.engine ? (_b = (_a = eng.vs) === null || _a === void 0 ? void 0 : _a[3]) !== null && _b !== void 0 ? _b : 1 : eng.ctl.vol; }, model = () => {
+            const B = base();
+            return B ? modelOf(B, level()) : EVEN;
+        };
         function T(expD) {
             const n = now();
-            return timeToExpiry(expD, n.d, n.m);
+            return model().time(expD, n.d, n.m);
         }
+        const timeAt = (expD, g) => {
+            const d = Math.floor(g / DAY);
+            return model().time(expD, d, g - d * DAY);
+        };
         const ivMin = new Map();
         const ivAt = (k) => ivAtMinute(k, (j) => M[j].c, (j) => M[j].d);
-        function ivAtm() {
+        const known = [];
+        let knew = {
+            i: -1,
+            v: null
+        };
+        function volAfter(i) {
             var _a;
+            if (knew.v && knew.i === i)
+                return knew.v;
+            let j = knew.v && knew.i < i ? knew.i : -1, v = j >= 0 ? knew.v : null;
+            const k = Math.min(known.length - 1, Math.floor(i / DAY));
+            if (k >= 0 && k * DAY > j) {
+                j = k * DAY;
+                v = known[k];
+            }
+            while (j < i) {
+                const c = M[++j], p = j && M[j - 1].d === c.d ? M[j - 1].c : null;
+                if (!v || c.d === LIVE0 && p == null)
+                    v = newVol(c.o, c.d < LIVE0 ? SIM_VOL : (_a = base()) !== null && _a !== void 0 ? _a : SIM_VOL);
+                v = volStep(v, c.c, p, c.m, c.lv);
+                if (j % DAY === 0)
+                    known[j / DAY] = v;
+            }
+            knew = {
+                i,
+                v
+            };
+            return v;
+        }
+        const baseOf = (d) => { var _a; return d < LIVE0 ? SIM_VOL : (_a = base()) !== null && _a !== void 0 ? _a : SIM_VOL; };
+        function volIn(i, last, lv) {
+            const c = M[i], B = baseOf(c.d);
+            if (last === void 0)
+                return volNow(volAfter(i), B, c.c, c.c, c.m, c.lv);
+            const p = i && M[i - 1].d === c.d ? M[i - 1].c : null;
+            return volNow(i ? volAfter(i - 1) : newVol(c.o, B), B, last, p, c.m, lv !== null && lv !== void 0 ? lv : c.lv);
+        }
+        function volLive() {
+            const i = M.length - 1, B = base(), s = opt.engine ? eng.vs : null;
+            if (!s)
+                return volIn(i, eng.last, eng.ctl.vol);
+            const c = M[i], p = i && M[i - 1].d === c.d ? M[i - 1].c : null;
+            return volNow({
+                f: s[0],
+                s: s[1],
+                e: s[2]
+            }, B, eng.last, p, c.m, s[3]);
+        }
+        function ivAtm() {
+            var _a, _b;
             const i = curIdx();
+            if (base())
+                return i < 0 ? volNow(newVol(spot(), SIM_VOL), SIM_VOL, spot(), null, 0) : isLive() ? volLive() + ((_a = eng.ivx) !== null && _a !== void 0 ? _a : 0) : volIn(i);
             if (i < 0)
                 return ivAt(-1);
             if (ivMin.size > 2e5)
                 ivMin.clear();
             const live = isLive();
-            return (live ? (_a = eng.ivx) !== null && _a !== void 0 ? _a : 0 : 0) + ivAtmAt(i, (k) => {
+            return (live ? (_b = eng.ivx) !== null && _b !== void 0 ? _b : 0 : 0) + ivAtmAt(i, (k) => {
                 const done = k < i || !live;
                 let v = done ? ivMin.get(M[k].g) : void 0;
                 if (v === void 0) {
@@ -5371,9 +5558,10 @@ var MAARG_MP = (function (exports) {
                 return v;
             });
         }
+        const ivIf = (Sp) => base() ? volAt(ivAtm(), spot(), Sp) : ivAtm();
         function iv(K, Sp, expD) {
             const n = now();
-            return skewIv(ivAtm(), K, Sp, expD, n.d, n.m);
+            return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model());
         }
         function quote(inst, atSpot) {
             var _a, _b;
@@ -5388,7 +5576,7 @@ var MAARG_MP = (function (exports) {
                 };
             }
             const n = now();
-            return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
+            return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model());
         }
         function chain(expD, width) {
             const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows = [];
@@ -5436,6 +5624,14 @@ var MAARG_MP = (function (exports) {
             if (ivNow.step === eng.step && ivNow.last === eng.last)
                 return ivNow.v;
             sync();
+            if (base()) {
+                ivNow = {
+                    step: eng.step,
+                    last: eng.last,
+                    v: volLive()
+                };
+                return ivNow.v;
+            }
             const i = M.length - 1, v = ivAtmAt(i, (k) => {
                 let x = k < i ? ivMin.get(M[k].g) : void 0;
                 if (x === void 0) {
@@ -5456,7 +5652,8 @@ var MAARG_MP = (function (exports) {
         const world = {
             spot: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last; },
             iv: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.iv) !== null && _a !== void 0 ? _a : ivLive(); },
-            quote: (i) => { var _a, _b, _c; return optionQuote(i.type, i.K, i.exp, (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last, LIVE0 + eng.cur.day, (_b = then === null || then === void 0 ? void 0 : then.m) !== null && _b !== void 0 ? _b : eng.cur.m, (_c = then === null || then === void 0 ? void 0 : then.iv) !== null && _c !== void 0 ? _c : ivLive()); },
+            model,
+            quote: (i) => { var _a, _b, _c; return optionQuote(i.type, i.K, i.exp, (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last, LIVE0 + eng.cur.day, (_b = then === null || then === void 0 ? void 0 : then.m) !== null && _b !== void 0 ? _b : eng.cur.m, (_c = then === null || then === void 0 ? void 0 : then.iv) !== null && _c !== void 0 ? _c : ivLive(), model()); },
             expiries: (m) => {
                 const d = LIVE0 + eng.cur.day;
                 ensureDay(d + 80);
@@ -5472,6 +5669,7 @@ var MAARG_MP = (function (exports) {
             }
         }
         const optSet = () => {
+            ivNow.step = -1;
             if (!eng.step)
                 return;
             const now = optNow(0);
@@ -5492,7 +5690,7 @@ var MAARG_MP = (function (exports) {
                 i,
                 last: M[i].c,
                 m: M[i].m,
-                iv: ivAtmAt(i, (k) => {
+                iv: base() ? volIn(i) : ivAtmAt(i, (k) => {
                     let x = ivMin.get(M[k].g);
                     if (x === void 0)
                         ivMin.set(M[k].g, x = ivAt(k));
@@ -5755,6 +5953,10 @@ var MAARG_MP = (function (exports) {
             bsFull,
             expiries,
             T,
+            timeAt,
+            volIn,
+            baseOf,
+            base,
             minsLeft,
             iv,
             ivAtm,
@@ -5877,6 +6079,7 @@ var MAARG_MP = (function (exports) {
             };
             this.ivx = 0;
             this.touch = null;
+            this.vs = null;
             this.queue = [];
             this.starts = [0];
             this.half = 0;
@@ -6168,6 +6371,7 @@ var MAARG_MP = (function (exports) {
         vol: 1,
         news: 1,
         gap: .0024,
+        trends: .34,
         legs: 1,
         walk: 1,
         steady: 0,
@@ -7354,7 +7558,7 @@ var MAARG_MP = (function (exports) {
             g = Math.round(g);
             d.fair = Math.round(d.fair + g);
             d.wob = 0;
-            d.leg = Object.assign(Object.assign({}, FIRST), { bias: this.rnd() < .34 ? this.sgn() : 0 });
+            d.leg = Object.assign(Object.assign({}, FIRST), { bias: this.rnd() < X.trends ? this.sgn() : 0 });
             this.cancelWhere(() => true);
             d.stops = d.stops.filter((x) => x.pid);
             if (d.hf.st !== "idle")
@@ -7464,6 +7668,11 @@ var MAARG_MP = (function (exports) {
     };
     const moves = (o) => o[0] === "@" || o === "bp" || o === "om";
     const sizeOf = (contracts, W) => Math.round(contracts / W.size / BASE_LOTS * 1e3) / 1e3;
+    const NIFTY_REAL = {
+        gap: .0029,
+        trends: .2,
+        prices: CUP_VOL
+    };
     function worldOf(c) {
         var _a, _b;
         const def = MARKETS[(_a = c.market) !== null && _a !== void 0 ? _a : "nifty"], inr = def.money === "₹", dates = [], lens = [];
@@ -7478,7 +7687,7 @@ var MAARG_MP = (function (exports) {
         };
         const len = (k) => { var _a; return (_a = lens[k]) !== null && _a !== void 0 ? _a : (lens[k] = sessionOf(def, date(k))); }, word = (n, t) => `${t} lot${n === 1 ? "" : "s"}`;
         if (inr)
-            return Object.assign(Object.assign({}, NIFTY_WORLD), { name: def.name, DAY: 375, len,
+            return Object.assign(Object.assign(Object.assign(Object.assign({}, NIFTY_WORLD), { prices: null }), c.gen ? NIFTY_REAL : {}), { name: def.name, DAY: 375, len,
                 def,
                 inr, parts: 1, lot: c.lot, pv: 1, size: 1, margin: null, fee: null, date, n: (q) => q.toLocaleString("en-IN"), lots: (q) => word(q, q.toLocaleString("en-IN")) });
         const fx = fxPrefsOf(c.fx, def), parts = Math.round(1 / def.lotStep), size = fx.lot / parts, L = (_b = def.live) !== null && _b !== void 0 ? _b : {
@@ -7494,6 +7703,7 @@ var MAARG_MP = (function (exports) {
         return {
             def,
             inr,
+            prices: null,
             name: def.name,
             DAY: def.minutes,
             steps: def.minutes * 20,
@@ -7505,6 +7715,7 @@ var MAARG_MP = (function (exports) {
             walk: L.cup.walk,
             news: L.news,
             gap: L.night,
+            trends: NIFTY_WORLD.trends,
             steady: def.volume != null ? .86 : 0,
             words: (q) => `${Math.round(q * size).toLocaleString("en-IN")} ${def.unit}`,
             parts,
@@ -7605,10 +7816,15 @@ var MAARG_MP = (function (exports) {
                 last: NaN,
                 ivx: NaN,
                 n: -1,
+                lv: 1,
                 v: 0
             };
             this.W = W;
             this.mins = mins;
+        }
+        get M() {
+            const B = this.W.prices;
+            return B ? modelOf(B, this.mins.lv) : EVEN;
         }
         at(steps, last) {
             const s = Math.max(1, steps), D = this.W.steps;
@@ -7616,8 +7832,18 @@ var MAARG_MP = (function (exports) {
             this.m = Math.min(this.W.len(this.k) - 1, Math.floor((s - 1 - this.k * D) / 20));
             this.last = last;
         }
-        push(close, day) {
-            const M = this.mins;
+        push(close, day, lv = 1) {
+            var _a, _b;
+            const M = this.mins, B = this.W.prices;
+            if (B) {
+                const n = M.c.length, p = n && M.d[n - 1] === day ? M.c[n - 1] : null, m = p == null ? 0 : ((_a = M.n) !== null && _a !== void 0 ? _a : 0) + 1 - day * this.W.DAY;
+                M.x = volStep((_b = M.x) !== null && _b !== void 0 ? _b : newVol(close, B), close, p, m, lv);
+                M.n = day * this.W.DAY + m;
+                M.c = [close];
+                M.d = [day];
+                M.v = [];
+                return;
+            }
             M.c.push(close);
             M.d.push(day);
             M.v.push(null);
@@ -7650,15 +7876,28 @@ var MAARG_MP = (function (exports) {
             return i.type === "FUT" ? this.W.inr ? "NIFTY FUT" : this.W.name : `NIFTY ${this.label(i.exp)} ${i.K} ${i.type}`;
         }
         T(exp) {
-            return timeToExpiry(exp, this.k, this.m);
+            return this.M.time(exp, this.k, this.m);
         }
         expiries(m = this.m) {
             return expiryDays(this.k, m, (i) => localDate(this.date(i)), (x) => isTradingDay(keyOfDate(x)));
         }
         atm() {
-            const { c, d, v } = this.mins, n = c.length, q = this.memo;
-            if (q.at === this.cursor() && q.last === this.last && q.ivx === this.ivx && q.n === n)
+            var _a;
+            const { c, d, v, x, lv = 1 } = this.mins, B = this.W.prices, n = B ? (_a = this.mins.n) !== null && _a !== void 0 ? _a : -1 : c.length, q = this.memo;
+            if (q.at === this.cursor() && q.last === this.last && q.ivx === this.ivx && q.n === n && q.lv === lv)
                 return q.v;
+            if (B) {
+                const j = c.length - 1, iv = volNow(x !== null && x !== void 0 ? x : newVol(this.last, B), B, this.last, j >= 0 && d[j] === this.k ? c[j] : null, this.m, lv) + this.ivx;
+                this.memo = {
+                    at: this.cursor(),
+                    last: this.last,
+                    ivx: this.ivx,
+                    n,
+                    lv,
+                    v: iv
+                };
+                return iv;
+            }
             const close = (j) => j < n ? c[j] : this.last, day = (j) => j < n ? d[j] : this.k;
             const iv = ivAtmAt(n, (j) => {
                 var _a;
@@ -7671,15 +7910,29 @@ var MAARG_MP = (function (exports) {
                 last: this.last,
                 ivx: this.ivx,
                 n,
+                lv,
                 v: iv
             };
             return iv;
         }
+        ivIf(spot) {
+            return this.W.prices ? volAt(this.atm(), this.last, spot) : this.atm();
+        }
         option(i, spot = this.last) {
-            return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.atm());
+            return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M);
         }
         value(i, spot) {
-            return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m), i.type).p;
+            return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m, this.M), i.type).p;
+        }
+        news() {
+            const { x, lv = 1, n = -1 } = this.mins;
+            return this.W.prices && x ? [
+                x.f,
+                x.s,
+                x.e,
+                lv,
+                n
+            ] : null;
         }
     };
     const STEP_MS = 3e3;
@@ -7735,6 +7988,7 @@ var MAARG_MP = (function (exports) {
             const P = this.P, w = {
                 spot: () => P.last,
                 iv: () => P.atm(),
+                model: () => P.M,
                 quote: (i) => P.option(i),
                 expiries: (m) => P.expiries(m)
             }, c = this.s.conf, first = !this.s.opt;
@@ -7754,7 +8008,7 @@ var MAARG_MP = (function (exports) {
         }
         rules() {
             var _a;
-            const { inr, parts } = this.W, c = this.s.conf, R = rolesOf(c.market, (_a = c.fx) === null || _a === void 0 ? void 0 : _a.lot);
+            const { inr, parts } = this.W, c = this.s.conf, R = rolesOf(c.market, (_a = c.fx) === null || _a === void 0 ? void 0 : _a.lot, c.gen);
             if (inr)
                 return R;
             const u = (x) => x == null ? null : Math.round(x * parts);
@@ -7762,7 +8016,10 @@ var MAARG_MP = (function (exports) {
         }
         get vol() {
             var _a;
-            return (_a = this.s.conf.vol) !== null && _a !== void 0 ? _a : TURNOVER;
+            return (_a = this.s.conf.vol) !== null && _a !== void 0 ? _a : this.usual;
+        }
+        get usual() {
+            return this.s.conf.gen ? TURNOVER : TURNOVER_1;
         }
         resize() {
             if (!this.W.inr) {
@@ -7821,7 +8078,12 @@ var MAARG_MP = (function (exports) {
                     until: null
                 },
                 E,
-                mins: {
+                mins: W.prices ? {
+                    c: [],
+                    d: [],
+                    v: [],
+                    x: newVol(x.conf.price0, W.prices)
+                } : {
                     c: last.map((b) => b[3]),
                     d: last.map((b) => b[5]),
                     v: last.map(() => null)
@@ -7917,7 +8179,7 @@ var MAARG_MP = (function (exports) {
             const s = this.s, E = this.E, P = this.P, at = this.step;
             if (E.d.bt === 0) {
                 if (at > 0 && at % 20 === 0)
-                    P.push(E.d.cs[E.d.cs.length - 1][3], Math.floor((at - 1) / this.W.steps));
+                    P.push(E.d.cs[E.d.cs.length - 1][3], Math.floor((at - 1) / this.W.steps), E.d.ctl.vol);
                 P.at(at + 1, E.d.last);
                 if (s.plan.length)
                     for (const p of s.plan.filter((x) => at >= x.at)) {
@@ -9768,11 +10030,11 @@ var MAARG_MP = (function (exports) {
                         }
                     }
                     if (m.vol !== void 0) {
-                        const f = m.vol === null ? TURNOVER.fut : num((_d = m.vol) === null || _d === void 0 ? void 0 : _d.fut), o = m.vol === null ? TURNOVER.opt : num((_e = m.vol) === null || _e === void 0 ? void 0 : _e.opt);
+                        const f = m.vol === null ? this.usual.fut : num((_d = m.vol) === null || _d === void 0 ? void 0 : _d.fut), o = m.vol === null ? this.usual.opt : num((_e = m.vol) === null || _e === void 0 ? void 0 : _e.opt);
                         if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt)
                             return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
                         if (f !== this.vol.fut || o !== this.vol.opt) {
-                            if (f === TURNOVER.fut && o === TURNOVER.opt)
+                            if (f === this.usual.fut && o === this.usual.opt)
                                 delete s.conf.vol;
                             else
                                 s.conf.vol = {
@@ -10613,7 +10875,10 @@ var MAARG_MP = (function (exports) {
             return no(`${an(A.role, true)} does not have this tool.`);
         }
         announce(p, note, steps = 40) {
+            var _a;
             const A = this.s.accts[p.by];
+            if (((_a = p.ctl) === null || _a === void 0 ? void 0 : _a.vol) != null && this.W.prices)
+                this.s.mins.lv = p.ctl.vol;
             this.s.plan.push(Object.assign(Object.assign({}, p), { at: this.step + steps }));
             this.say("ctl", note[0].toUpperCase() + note.slice(1), A ? `${A.name}: ${note}` : note);
         }
@@ -10851,7 +11116,7 @@ var MAARG_MP = (function (exports) {
             return rows;
         }
         pot(open = true) {
-            const sum = (o) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol, bots = this.W.inr ? sum(BOT_CAPITAL) * v.fut / TURNOVER.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER.opt : (sum(BOT_CAPITAL) - BOT_CAPITAL.om) / 65 * this.E.d.z * this.W.pv;
+            const sum = (o) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol, bots = this.W.inr ? sum(BOT_CAPITAL) * v.fut / TURNOVER_1.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER_1.opt : (sum(BOT_CAPITAL) - BOT_CAPITAL.om) / 65 * this.E.d.z * this.W.pv;
             return [Math.round(bots), open ? this.live().reduce((a, A) => a + A.cap, 0) : null];
         }
         leak() {
@@ -10871,7 +11136,7 @@ var MAARG_MP = (function (exports) {
             const s = this.s, A = s.accts[w.uid];
             if (s.st === "ended" && !A && !w.admin)
                 return null;
-            return Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: (_a = s.conf.market) !== null && _a !== void 0 ? _a : "nifty" }, this.real ? {
+            return Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: (_a = s.conf.market) !== null && _a !== void 0 ? _a : "nifty" }, s.conf.gen ? { gen: s.conf.gen } : {}), this.real ? {
                 hours: "real",
                 until: s.clock.until
             } : {}), { me: A && !A.out ? Object.assign({ role: A.wind ? "retail" : A.role, cap: A.cap, want: (_b = A.want) !== null && _b !== void 0 ? _b : null }, A.wind ? { wind: true } : {}) : null, asked: (_d = (_c = s.asks[w.uid]) === null || _c === void 0 ? void 0 : _c.role) !== null && _d !== void 0 ? _d : null, out: (_e = A === null || A === void 0 ? void 0 : A.out) !== null && _e !== void 0 ? _e : null }), w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {});
@@ -10932,15 +11197,15 @@ var MAARG_MP = (function (exports) {
         view(w, cur, now) {
             var _a, _b, _c, _d, _e, _f;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-            if (!w.admin && !A || !this.W.inr && !cur.mk)
+            if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= 2))
                 return null;
-            const out = Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
-                G, speed: s.clock.speed, can: 10, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
+            const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
+                G, speed: s.clock.speed, can: 11, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
                     this.E.d.vol
-                ] } : {}), { until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === "FUT" ? 20 : 5), tv: this.turnover(), players: this.live().length });
+                ] } : {}), { until: s.clock.until, ivx: this.P.ivx }), this.W.prices ? { iv: this.P.news() } : {}), { touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === "FUT" ? 20 : 5), tv: this.turnover(), players: this.live().length });
             if (cur.bk && cur.bk !== "FUT") {
                 const [e, K, t] = String(cur.bk).split("|"), i = this.contract({
                     type: t,
@@ -10958,10 +11223,10 @@ var MAARG_MP = (function (exports) {
             const dayStart = T ? T.k * this.W.steps : 0;
             if (cur.G === -2) { }
             else if (cur.G < 0) {
-                out.mp = Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created }, s.conf.market ? {
+                out.mp = Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created }, s.conf.market ? {
                     market: s.conf.market,
                     fx: s.conf.fx
-                } : {}), s.conf.hours ? { hours: s.conf.hours } : {});
+                } : {}), s.conf.hours ? { hours: s.conf.hours } : {}), s.conf.gen ? { gen: s.conf.gen } : {});
                 out.days = s.days;
                 if (T && s.days.length <= T.k) {
                     const n = T.bars.length * 20;
@@ -11222,7 +11487,7 @@ var MAARG_MP = (function (exports) {
                 who[A.uid] = A.out ? "-" + A.out : A.role;
             for (const a of Object.values(s.asks))
                 who[a.uid] = "?" + a.role;
-            const m = Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter((A) => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0) }, s.conf.market ? { market: s.conf.market } : {}), h.real ? {
+            const m = Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter((A) => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0) }, s.conf.market ? { market: s.conf.market } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), h.real ? {
                 hours: "real",
                 until: s.clock.until
             } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
@@ -11380,7 +11645,7 @@ var MAARG_MP = (function (exports) {
             const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", out = x[0] === "-" ? x.slice(1) : null, asked = x[0] === "?" ? x.slice(1) : null;
             if (m.st === "ended" && !x && !w.admin)
                 return null;
-            return Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.hours ? {
+            return Object.assign(Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.gen ? { gen: m.gen } : {}), m.hours ? {
                 hours: m.hours,
                 until: (_c = m.until) !== null && _c !== void 0 ? _c : null
             } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
@@ -11431,7 +11696,7 @@ var MAARG_MP = (function (exports) {
             const days = Math.floor(Number((_d = m.days) !== null && _d !== void 0 ? _d : 0));
             if (!(days >= 0 && days <= 250))
                 return no("0 to 250 market days.");
-            const R0 = rolesOf(market, fx === null || fx === void 0 ? void 0 : fx.lot), caps = {}, given = (_e = m.caps) !== null && _e !== void 0 ? _e : {};
+            const R0 = rolesOf(market, fx === null || fx === void 0 ? void 0 : fx.lot, 2), caps = {}, given = (_e = m.caps) !== null && _e !== void 0 ? _e : {};
             for (const r of ROLE_LIST) {
                 const v = given[r] == null || given[r] === "" ? R0[r].capital : Number(given[r]);
                 if (!(v >= 1e4 && v <= mostCapital(market)))
@@ -11449,7 +11714,7 @@ var MAARG_MP = (function (exports) {
                 const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));
                 const conf = Object.assign(Object.assign({ id: "a" + this.d.id(), name, seed: this.d.random() || 1, hseed,
                     start, price0: price, lot: inr ? 65 : 1, caps,
-                    code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? {} : {
+                    code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 2 } : {
                     market,
                     fx
                 }), real ? { hours: "real" } : {});
@@ -11509,10 +11774,10 @@ var MAARG_MP = (function (exports) {
                     closed: A.closed
                 });
             });
-            this.d.rowPut(`arena/${id}/end`, JSON.stringify(Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? {
+            this.d.rowPut(`arena/${id}/end`, JSON.stringify(Object.assign(Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? {
                 market: s.conf.market,
                 fx: s.conf.fx
-            } : {}), { hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((d) => ({
+            } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), { hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((d) => ({
                     date: d.date,
                     open: d.open,
                     close: d.close

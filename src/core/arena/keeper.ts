@@ -24,7 +24,7 @@ export interface Disk {
 /** What one screen asks: a request (m), what is new since `cur` (null: everything), past competitions. */
 export interface Query { m?: Record<string, unknown> | null; cur?: Cursor | null; look?: boolean; past?: boolean; open?: string }
 export interface PastItem { id: string; name: string; /** absent: NIFTY (before 0.44.0) */ market?: MarketId; created: number; ended: number; days: number; players: number; winners: { group: string; name: string; ret: number }[]; me: Row | null }
-interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; asks: number; market?: MarketId; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** never in an answer: see code() */ code: string }
+interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; asks: number; market?: MarketId; gen?: 2; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** never in an answer: see code() */ code: string }
 interface Saved { seq: number; s: State }
 type Log = { q: number; w?: Who; m?: Record<string, unknown>; t: number; to?: number }[];
 
@@ -66,7 +66,7 @@ export class Keeper {
   }
   private meta(h: ArenaHost, now: number): Meta {
     const s = h.s, who: Record<string, string> = {}; for (const A of Object.values(s.accts)) who[A.uid] = A.out ? '-' + A.out : A.role; for (const a of Object.values(s.asks)) who[a.uid] = '?' + a.role;
-    const m: Meta = { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter(A => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0), ...(s.conf.market ? { market: s.conf.market } : {}), ...(h.real ? { hours: 'real' as const, until: s.clock.until } : {}), who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter(A => !A.out && A.want).length, code: s.conf.code };
+    const m: Meta = { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter(A => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0), ...(s.conf.market ? { market: s.conf.market } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(h.real ? { hours: 'real' as const, until: s.clock.until } : {}), who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter(A => !A.out && A.want).length, code: s.conf.code };
     this.d.cachePut('ar:meta', JSON.stringify(m)); return m;
   }
   private getMeta(): Meta | null { const c = this.d.cacheGet('ar:meta'); if (c === 'none') return null; const m = readJson<Meta>(c); if (m) return m; const h = this.load(); if (h) return this.meta(h, 0); this.d.cachePut('ar:meta', 'none'); return null; }
@@ -111,7 +111,7 @@ export class Keeper {
   }
   private hello(m: Meta, w: Who) {
     const x = m.who[w.uid] ?? '', out = x[0] === '-' ? x.slice(1) : null, asked = x[0] === '?' ? x.slice(1) : null; if (m.st === 'ended' && !x && !w.admin) return null;
-    return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.hours ? { hours: m.hours, until: m.until ?? null } : {}), me: x && !out && !asked ? { role: x } : null, asked, out, ...(w.admin ? { asks: m.asks } : {}) };
+    return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.gen ? { gen: m.gen } : {}), ...(m.hours ? { hours: m.hours, until: m.until ?? null } : {}), me: x && !out && !asked ? { role: x } : null, asked, out, ...(w.admin ? { asks: m.asks } : {}) };
   }
   private present(w: Who, now: number) { const s = readJson<Record<string, number>>(this.d.cacheGet('ar:seen')) ?? {}; if (now - (s[w.uid] ?? 0) > 8_000) { this.before = Math.max(0, ...Object.values(s)); s[w.uid] = now; this.d.cachePut('ar:seen', JSON.stringify(s)); } }
   /** When somebody was last here before this request. */
@@ -127,12 +127,12 @@ export class Keeper {
     const price = Math.round(Number(m.price ?? def.history.to)); if (!(price >= 1000 && price <= 200_000)) return no('Choose a start price between 1,000 and 2,00,000.');
     const speed = real ? 1 : Number(m.speed ?? 1); if (!(SPEEDS as readonly number[]).includes(speed)) return no('Choose 1x, 2x, 5x or 10x.');
     const days = Math.floor(Number(m.days ?? 0)); if (!(days >= 0 && days <= 250)) return no('0 to 250 market days.');
-    const R0 = rolesOf(market, fx?.lot), caps = {} as Record<Role, number>, given = (m.caps ?? {}) as Record<string, unknown>; for (const r of ROLE_LIST) { const v = given[r] == null || given[r] === '' ? R0[r].capital : Number(given[r]); if (!(v >= 10_000 && v <= mostCapital(market))) return no(`${R0[r].name}: capital between ₹10,000 and ₹${(mostCapital(market) / 1e7).toLocaleString('en-IN')} crore.`); caps[r] = Math.round(v); }
+    const R0 = rolesOf(market, fx?.lot, 2), caps = {} as Record<Role, number>, given = (m.caps ?? {}) as Record<string, unknown>; for (const r of ROLE_LIST) { const v = given[r] == null || given[r] === '' ? R0[r].capital : Number(given[r]); if (!(v >= 10_000 && v <= mostCapital(market))) return no(`${R0[r].name}: capital between ₹10,000 and ₹${(mostCapital(market) / 1e7).toLocaleString('en-IN')} crore.`); caps[r] = Math.round(v); }
     const r = this.d.turn(20_000, (): Reply => {
       const old = this.load(); if (old && old.s.st !== 'ended') return no(`${old.s.conf.name} is still ${old.s.st === 'lobby' ? 'waiting to start' : old.s.st}. End it first.`);
       const LET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let code = ''; for (let i = 0; i < 6; i++) code += LET[this.d.random() % LET.length];
       const hseed = (this.d.random() % 2_000_000_000) + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));      // another market's evening may be this one's morning: the session that comes next, not one that is over
-      const conf: Conf = { id: 'a' + this.d.id(), name, seed: this.d.random() || 1, hseed, start, price0: price, lot: inr ? 65 : 1, caps, code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : BREAK_MS, days, created: now, by: w.uid, ...(inr ? {} : { market, fx }), ...(real ? { hours: 'real' as const } : {}) };
+      const conf: Conf = { id: 'a' + this.d.id(), name, seed: this.d.random() || 1, hseed, start, price0: price, lot: inr ? 65 : 1, caps, code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : BREAK_MS, days, created: now, by: w.uid, ...(inr ? { gen: 2 as const } : { market, fx }), ...(real ? { hours: 'real' as const } : {}) };
       const h = ArenaHost.create({ conf, before: arenaBefore(hseed, start, price, 130, conf), now }); h.s.clock.speed = speed; h.spill = (uid, x) => this.spill(conf.id, uid, x);
       const role = m.myRole; if (role && role !== 'none') { const a = h.req(w, { a: 'assign', uid: w.uid, name: w.name, lid: w.lid, role }, now); if (!a.ok) return a; }
       const go = m.go || real ? h.req(w, { a: 'start' }, now) : null; if (go && real) h.tick(now);      // the real market does not wait: such a competition runs from the moment it is made
@@ -146,7 +146,7 @@ export class Keeper {
   private archive(h: ArenaHost, now: number) {
     const s = h.s, id = s.conf.id, rows = s.results ?? [], win = rows.filter(r => r.rank === 1 && r.n > 0).map(r => ({ group: r.group, name: r.name, ret: r.ret }));
     const accounts = Object.values(s.accts).map(A => ({ uid: A.uid, name: A.name, id: A.lid, role: A.role, cap: A.cap, gone: A.gone, base: A.base, real: A.real, charges: A.ch, trades: A.n, joined: A.joined, out: A.out ?? null, closed: A.closed }));
-    this.d.rowPut(`arena/${id}/end`, JSON.stringify({ id, name: s.conf.name, ...(s.conf.market ? { market: s.conf.market, fx: s.conf.fx } : {}), hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map(d => ({ date: d.date, open: d.open, close: d.close })), results: rows, flows: h.flows(), pot: h.pot(), accounts, feed: s.feed }));
+    this.d.rowPut(`arena/${id}/end`, JSON.stringify({ id, name: s.conf.name, ...(s.conf.market ? { market: s.conf.market, fx: s.conf.fx } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}), hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map(d => ({ date: d.date, open: d.open, close: d.close })), results: rows, flows: h.flows(), pot: h.pot(), accounts, feed: s.feed }));
     const list = readJson<(Omit<PastItem, 'me'> & { uids: string[] })[]>(this.d.rowGet(INDEX)) ?? [];
     this.d.rowPut(INDEX, JSON.stringify([{ id, name: s.conf.name, ...(s.conf.market ? { market: s.conf.market } : {}), created: s.conf.created, ended: now, days: Math.ceil(h.step / h.W.steps), players: rows.length, winners: win, uids: rows.map(r => r.uid) }, ...list.filter(x => x.id !== id)].slice(0, 200)));
   }

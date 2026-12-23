@@ -99,8 +99,8 @@ export interface EngineWorld {
   /** How busy minute m of a session of n is; TOD_AVG on average. rush: so many times the usual number of background orders in it (NIFTY: 1, its volume is only
    *  steered back when it drifts away). */
   tod(m: number, n: number): number; rush(m: number, n: number): number;
-  /** How much the price moves, and at news, against NIFTY; the usual jump over a night as a part of the price. */
-  vol: number; news: number; gap: number;
+  /** How much the price moves, and at news, against NIFTY; the usual jump over a night as a part of the price; the part of the days that trend from morning to evening. */
+  vol: number; news: number; gap: number; trends: number;
   /** What the movement is made of, against NIFTY: pushes and pullbacks (legs), and steps without any memory (walk). Where a trade costs next to nothing, long legs would pay
    *  whoever just follows the last minutes. */
   legs: number; walk: number;
@@ -110,7 +110,7 @@ export interface EngineWorld {
   /** A size in words: "120 lots", "8,400 contracts". */
   words(q: number): string;
 }
-export const NIFTY_WORLD: EngineWorld = { name: 'NIFTY', DAY, steps: DAY_STEPS, len: () => DAY, tod: m => tod(m), rush: () => 1, vol: 1, news: 1, gap: GAP, legs: 1, walk: 1, steady: 0, words: q => `${q} lots` };
+export const NIFTY_WORLD: EngineWorld = { name: 'NIFTY', DAY, steps: DAY_STEPS, len: () => DAY, tod: m => tod(m), rush: () => 1, vol: 1, news: 1, gap: GAP, trends: 0.34, legs: 1, walk: 1, steady: 0, words: q => `${q} lots` };
 const FIRST: Leg = { mode: 'calm', dir: 1, n: 0, go: 0, left: 0, push: 0, size: 0, hi: 0, lo: 0, bias: 0 };
 const IDLE: Hf = { st: 'idle', until: 160, dir: 1, target: 0, spent: 0, budget: 0, pre: false, px: 0, q0: 0, exitBy: 0, newsAt: 0, pnl0: 0 };
 
@@ -559,7 +559,7 @@ export class ArenaEngine {
     const d = this.d, X = this.X; d.prevClose = d.last;
     if (X.steady) { d.aim = X.steady * (d.due ? clamp(1 - (d.sold! / d.due - 1) * 0.8, 0.75, 1.3) : 1); d.due = (d.due ?? 0) + BASE_LOTS * d.z * n / X.DAY; d.sold ??= 0; }      // after busy days quieter ones, so the average stays what was set
     let g = this.randn() * X.gap * d.last; if (this.rnd() < 0.1) g += this.sgn() * this.far(50, 130);
-    g = Math.round(g); d.fair = Math.round(d.fair + g); d.wob = 0; d.leg = { ...FIRST, bias: this.rnd() < 0.34 ? this.sgn() : 0 }; this.cancelWhere(() => true); d.stops = d.stops.filter(x => x.pid);
+    g = Math.round(g); d.fair = Math.round(d.fair + g); d.wob = 0; d.leg = { ...FIRST, bias: this.rnd() < X.trends ? this.sgn() : 0 }; this.cancelWhere(() => true); d.stops = d.stops.filter(x => x.pid);
     if (d.hf.st !== 'idle') d.hf = { ...d.hf, st: 'exit', exitBy: d.step + 10 };
     d.last = d.open = d.hi = d.lo = d.bh = d.bl = Math.max(100, d.fair); d.mk.mid = d.last + 0.5; d.vol = d.val = 0; d.cur = [d.last, d.last, d.last, d.last, 0]; d.fp = {}; d.flow = d.imb = 0;
     this.say('open', `Market open: ${d.last >= d.prevClose ? 'up' : 'down'} ${Math.abs(d.last - d.prevClose)} points on yesterday's close (${fmt(d.prevClose)} → ${fmt(d.last)})`);

@@ -32,7 +32,7 @@ export class TapeEngine {
   volEW = 0; liq = 1; liqLow = false; iv = 0.12; hf: any = { st: 'idle', until: 0 }; dayN = 0; day0: any = {};
   ctl: any = { ...SMART_DEFAULTS }; ended = false; hfPnl0 = 0; flow = 0; pending = null; you = { avg: 0, real: 0 };
   /** Competitions with a live market (0.30.0): see SimState. */
-  ivx = 0; touch: [number, number] | null = null;
+  ivx = 0; touch: [number, number] | null = null; vs: [number, number, number, number, number] | null = null;
   private queue: Queued[] = [];
   /** The price after the last step that has arrived (played or not): where the next tape text continues from. */
   private tail: number;

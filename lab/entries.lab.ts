@@ -18,7 +18,7 @@ describe('entries', () => {
     (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } };
     const g = loadGatekeeper(); g.clock.t = Date.now(); const post = (b: any) => { g.clock.t = Date.now(); return g.post(b); };
     const admin = post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string; post({ op: 'adminReg', token: admin, open: true });
-    const ar = (t: string, m?: any, cur?: any) => post({ op: 'ar', token: t, ...(m ? { m } : {}), ...(cur ? { cur } : {}) }), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0 };
+    const ar = (t: string, m?: any, cur?: any) => post({ op: 'ar', token: t, ...(m ? { m } : {}), ...(cur ? { cur } : {}) }), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
     let calls = 0; const gate = (token: string) => ({ call: (op: string, body: any = {}) => new Promise((res, rej) => { calls++; const all = rtt(); setTimeout(() => { const r = post({ op, token, ...body }); setTimeout(() => (r.ok ? res(r) : rej(new GatewayError(r.code ?? 'x', r.error ?? 'x'))), all * 0.5); }, all * 0.5); }) }) as unknown as Gateway;
     ar(admin, { a: 'create', name: 'Lab Cup', speed: 1, myRole: 'none', go: true }); const code = ar(admin, null, LOOK).view.master.code as string;
     const P: { name: string; f: ArenaFeed; token: string }[] = [];

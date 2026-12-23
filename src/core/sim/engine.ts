@@ -20,6 +20,8 @@ export interface Candle {
   d?: number; g?: number; hist?: boolean;
   /** The book of the minute, for the heatmap (0.36.0). */
   ht?: Heat | null;
+  /** How much the market was set to move in this minute, when that was not the normal strength (0.46.0: option prices). */
+  lv?: number;
 }
 
 export interface BookOrder { id: number; o: Owner; s: number; p: number; q: number; exp?: number; tag?: string }
@@ -44,6 +46,9 @@ export interface Controls {
   fut?: number; opt?: number;
   /** 0.43.0, a market that counts contracts (NAS100): how many trade on an average day. It changes the size of the orders, never a price. */
   per?: number;
+  /** 0.46.0, NIFTY: 2 = option prices like the real ones (pricing.ts). No bot looks at it: the candles stay the same. A market saved before gets it from the step on at
+   *  which it is first opened with it. */
+  iv?: 2;
 }
 export interface BPState { st: 'idle' | 'work'; until: number; dir?: number; total?: number; start?: number; end?: number; every?: number; next?: number; q0?: number; lastQ?: number; px0?: number }
 
@@ -86,6 +91,8 @@ export interface SimState {
   bp?: BPState;
   /** A competition's live market (0.30.0): the option market maker's shift of volatility, and the best bid and ask in the book. */
   ivx?: number; touch?: [number, number] | null;
+  /** … and what its server knows of the volatility (0.46.0; arena/prices.ts: VolNews). */
+  vs?: [number, number, number, number, number] | null;
   fn: SimFns;
 }
 
@@ -221,7 +228,7 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
       if (m === 0 || sized !== S.ctl.fut) { size = clamp(S.ctl.fut * 1e7 / (S.last * 65) / DEEP_LOTS, 0.1, 6); if (m === 0 || sized < 0) today = Math.exp(randn() * 0.1 - 0.005); sized = S.ctl.fut; S.deep = size; if (!S.P.hg) S.P.hg = { q: 0, c: 0 }; }
       B = size * today * tod(m) / 0.877;
     }
-    S.cur = { t, m, day: S.dayN, time: hm(m), o: S.last, h: S.last, l: S.last, c: S.last, v: 0, buyV: 0, sellV: 0, fp: {}, agg: zero(), pas: zero(), stopV: 0, ev: [] };
+    S.cur = { t, m, day: S.dayN, time: hm(m), o: S.last, h: S.last, l: S.last, c: S.last, v: 0, buyV: 0, sellV: 0, fp: {}, agg: zero(), pas: zero(), stopV: 0, ev: [] }; if (S.ctl.iv && S.ctl.vol !== 1) S.cur.lv = S.ctl.vol;
     S.candles.push(S.cur);
   }
   const done = (k: number) => S.candles.slice(Math.max(0, S.candles.length - 1 - k), S.candles.length - 1);

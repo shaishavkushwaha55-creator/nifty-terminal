@@ -5,19 +5,21 @@ import { ArenaHost } from '../src/core/arena/host';
 import { DESKS, OptionMarket, doneBy, type OptInst } from '../src/core/arena/optionMarket';
 import { Prices } from '../src/core/arena/prices';
 import { worldOf } from '../src/core/arena/world';
-import { BOT_CAPITAL, DESK_CAPITAL, EXPOSURE, SCAN, TURNOVER } from '../src/core/arena/rules';
+import { BOT_CAPITAL, DESK_CAPITAL, EXPOSURE, SCAN, TURNOVER as NOW, TURNOVER_1 } from '../src/core/arena/rules';
 import { SimSource } from '../src/core/data/SimSource';
 import { makeSim } from '../src/core/sim/engine';
 import { REAL_SIZE, SMART_DEFAULTS } from '../src/core/sim/lab';
 import { HISTORY_LOTS } from '../src/core/sim/history';
-import { FUT, boss, buy, ce, cup, key, sell, who } from './arenaCup';
+import { FUT, GEN, R, boss, buy, ce, cup, key, sell, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** What a competition of these tests trades on an average day, and by how much its groups are larger than in a market of ₹33,500 crore. */
+const TURNOVER = GEN ? NOW : TURNOVER_1, MORE = TURNOVER.opt / TURNOVER_1.opt;
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0), med = (a: number[], q = 0.5) => a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * q))];
 /** An option market around a price that walks by itself. */
 function options(seed = 7, want = 33_500) {
-  const P = new Prices(worldOf({ start: '2026-12-21', lot: 65 }), { c: [], d: [], v: [] }); P.last = 24000; let s = seed, step = 0; const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return s / 0x7fffffff - 0.5; };
-  const w = { spot: () => P.last, iv: () => P.atm(), quote: (i: OptInst) => P.option(i), expiries: (m: number) => P.expiries(m) }, o = { P, w, O: new OptionMarket({ seed: 99, want }, w), go(steps: number) { for (let i = 0; i < steps; i++) { if (step % SPC === 0 && step) P.push(P.last, Math.floor((step - 1) / DAY_STEPS)); P.last = Math.round(P.last + rnd() * 5); P.at(step + 1, P.last); if (step % DAY_STEPS === 0) o.O.begin(P.k); o.O.run(15, 15); step++; } } };
+  const P = new Prices(worldOf({ start: '2026-12-21', lot: 65, ...(GEN ? { gen: GEN } : {}) }), { c: [], d: [], v: [] }); P.last = 24000; let s = seed, step = 0; const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return s / 0x7fffffff - 0.5; };
+  const w = { spot: () => P.last, iv: () => P.atm(), model: () => P.M, quote: (i: OptInst) => P.option(i), expiries: (m: number) => P.expiries(m) }, o = { P, w, O: new OptionMarket({ seed: 99, want }, w), go(steps: number) { for (let i = 0; i < steps; i++) { if (step % SPC === 0 && step) P.push(P.last, Math.floor((step - 1) / DAY_STEPS)); P.last = Math.round(P.last + rnd() * 5); P.at(step + 1, P.last); if (step % DAY_STEPS === 0) o.O.begin(P.k); o.O.run(15, 15); step++; } } };
   o.go(1); return o;
 }
 const atm = (P: Prices, n = 0, type: 'CE' | 'PE' = 'CE', e = 0): OptInst => ({ type, K: Math.round(P.last / 50) * 50 + n, exp: P.expiries()[e].d });
@@ -76,19 +78,19 @@ describe('the futures market', () => {
 describe('a competition', () => {
   it('one day with players: ₹ crore in futures and options as set, lots as in the candles, and no rupee appears or gets lost, also over an expiry', () => {
     const c = cup(71); c.join(1); c.join(2, 'big'); c.ask(who(1), buy(ce(c), 10)); c.ask(who(2), buy(FUT, 200)); c.ask(who(2), sell(ce(c, undefined, 'PE'), 300)); c.go(400); expect(c.h.leak()).toBeCloseTo(0, 2); expect(c.A(1).pos[key(ce(c))]?.q ?? 650).toBe(650);
-    c.go(DAY_STEPS - c.h.step - 1); const t = c.h.turnover(), bars = c.h.s.today!.bars, v = sum(bars.map(b => b[4])) + sum(c.h.s.cur.map(x => x[3])); expect(t[0]).toBe(v); expect(t[1]).toBeGreaterThan(4500); expect(t[1]).toBeLessThan(8500); expect(t[3]).toBeGreaterThan(26_000); expect(t[3]).toBeLessThan(42_000); expect(t[1] + t[3]).toBeGreaterThan(30_000); expect(t[1] + t[3]).toBeLessThan(50_000); expect(t.slice(4)).toEqual([TURNOVER.fut, TURNOVER.opt]); expect(c.h.leak()).toBeCloseTo(0, 1);
+    c.go(DAY_STEPS - c.h.step - 1); const t = c.h.turnover(), bars = c.h.s.today!.bars, v = sum(bars.map(b => b[4])) + sum(c.h.s.cur.map(x => x[3])); expect(t[0]).toBe(v); expect(t[1]).toBeGreaterThan(4500); expect(t[1]).toBeLessThan(8500); expect(t[3]).toBeGreaterThan(26_000 * MORE); expect(t[3]).toBeLessThan(42_000 * MORE); expect(t.slice(4)).toEqual([TURNOVER.fut, TURNOVER.opt]); expect(c.h.leak()).toBeCloseTo(0, 1);
     c.go(1); expect(c.h.leak()).toBeCloseTo(0, 1); for (const A of [c.A(1), c.A(2)]) for (const p of Object.values(A.pos)) if (p.inst.type !== 'FUT') expect(p.inst.exp).toBeGreaterThan(0); c.go(60); expect(c.h.turnover()[2]).toBeLessThan(t[2] / 20); expect(c.h.leak()).toBeCloseTo(0, 1);      // a new day counts from zero
   });
   it('the bots have the money for all they hold: margin and paid premium stay below the capital of every group, over days and an expiry', () => {
     const c = cup(75), h = c.h; c.join(1); let tight = 0; for (let i = 0; i < 45; i++) {
       c.go(500); const S = h.E.d.last, W = h.O.worth(); for (const b of BOTS) tight = Math.max(tight, Math.abs(h.E.lots(b)) * S * 65 * 0.12 / (BOT_CAPITAL[b] + h.E.pnl(b) * 65));
-      for (const g of DESKS) { const H = h.O.positions(g); let worst = 0, sold = 0, paid = 0; for (const mv of SCAN) worst = Math.min(worst, sum(H.map(x => x.lots * (h.P.value(x.i, S * (1 + mv)) - h.P.option(x.i).ltp)))); for (const x of H) { if (x.lots < 0) sold -= x.lots; else paid += x.lots * h.P.option(x.i).ltp; } tight = Math.max(tight, (-worst + EXPOSURE * S * sold + paid) * 65 / (DESK_CAPITAL[g] + W[g])); }
+      for (const g of DESKS) { const H = h.O.positions(g); let worst = 0, sold = 0, paid = 0; for (const mv of SCAN) worst = Math.min(worst, sum(H.map(x => x.lots * (h.P.value(x.i, S * (1 + mv)) - h.P.option(x.i).ltp)))); for (const x of H) { if (x.lots < 0) sold -= x.lots; else paid += x.lots * h.P.option(x.i).ltp; } tight = Math.max(tight, (-worst + EXPOSURE * S * sold + paid) * 65 / (DESK_CAPITAL[g] * MORE + W[g])); }
     }
     expect(tight).toBeGreaterThan(0.05); expect(tight).toBeLessThan(0.9); expect(h.leak()).toBeCloseTo(0, 1);
   });
   it('the money in the market: the bots\' capital for everybody, as large as the market; the players\' only for the Master before the end', () => {
-    const c = cup(76); c.join(1); c.join(2, 'big'); c.go(10); const look = (w: any) => c.h.view(w, { G: -2, ver: -2, fn: 1e9, bn: -1 }, c.now) as any, bots = sum(Object.values(BOT_CAPITAL)) + sum(Object.values(DESK_CAPITAL)); expect(look(who(1)).pot).toEqual([bots, null]); expect(look(boss).pot).toEqual([bots, 500_000 + 100_000_000]); expect(sum(look(boss).flows.map((f: any) => f.v))).toBeCloseTo(0, 1);
-    c.ask(boss, { a: 'conf', vol: { fut: TURNOVER.fut * 2, opt: TURNOVER.opt * 2 } }); expect(c.h.pot()[0]).toBe(bots * 2); expect(c.h.leak()).toBeCloseTo(0, 2);
+    const c = cup(76); c.join(1); c.join(2, 'big'); c.go(10); const look = (w: any) => c.h.view(w, { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 2 }, c.now) as any, bots = sum(Object.values(BOT_CAPITAL)) + sum(Object.values(DESK_CAPITAL)) * MORE; expect(look(who(1)).pot).toEqual([Math.round(bots), null]); expect(look(boss).pot).toEqual([Math.round(bots), 500_000 + R.big.capital]); expect(sum(look(boss).flows.map((f: any) => f.v))).toBeCloseTo(0, 1);
+    c.ask(boss, { a: 'conf', vol: { fut: TURNOVER.fut * 2, opt: TURNOVER.opt * 2 } }); expect(c.h.pot()[0]).toBe(Math.round(bots * 2)); expect(c.h.leak()).toBeCloseTo(0, 2);
   });
   it('100 lots of futures: the book before and after, all at once', () => {
     const c = cup(72); c.join(1, 'hedge'); c.go(200); const b = c.h.E.depth(20), r = c.ask(who(1), buy(FUT, 100)) as any; expect(r.msg).toMatch(/^Filled at /); const avg = Number(/at (\d+\.\d\d)/.exec(r.msg)![1]); expect(avg - b.a[0][0]).toBeGreaterThanOrEqual(0); expect(avg - b.a[0][0]).toBeLessThan(5); expect(lots(c.h.E.depth(20).a)).toBeLessThan(lots(b.a)); c.beat(2); expect(lots(c.h.E.depth(20).a)).toBeGreaterThan(lots(b.a) * 0.85);
@@ -96,7 +98,7 @@ describe('a competition', () => {
   it('the Master sets both numbers; nobody else can; the screen gets them, and the book of the contract it shows', () => {
     const c = cup(73); c.join(1); c.go(50); expect((c.ask(who(1), { a: 'conf', vol: { fut: 8000, opt: 40_000 } }) as any).ok).toBe(false); for (const bad of [{ fut: 100, opt: 30_000 }, { fut: 6000 }, { fut: 'x', opt: 1 }, { fut: 6000, opt: 1e9 }]) expect((c.ask(boss, { a: 'conf', vol: bad }) as any).ok).toBe(false);
     const z = c.h.E.d.z; expect((c.ask(boss, { a: 'conf', vol: { fut: 13_000, opt: 40_000 } }) as any).ok).toBe(true); expect(c.h.E.d.z / z).toBeCloseTo(2, 1); expect(c.h.O.d.want).toBe(40_000); expect(c.h.s.feed.at(-1)!.text).toMatch(/₹13,000 crore a day in futures and ₹40,000 crore in options/);
-    const look = (x: any) => c.h.view(who(1), { G: -2, ver: -2, fn: 1e9, bn: -1, ...x }, c.now) as any, i = ce(c), f = look({ bk: 'FUT' }), o = look({ bk: key(i), ch: i.exp }); expect(f.dep.b).toHaveLength(20); expect(f.tv.slice(4)).toEqual([13_000, 40_000]); expect(f.book).toBeUndefined(); expect(o.dep.b).toHaveLength(5); expect(o.book.k).toBe(key(i)); expect(o.book.a).toHaveLength(20); expect(o.chain.v[`${i.K}|CE`]).toBe(c.h.O.lotsOf(i)); expect(look({ bk: '99|24000|CE' }).book).toBeUndefined(); expect(look({ bk: '<script>' }).book).toBeUndefined();
+    const look = (x: any) => c.h.view(who(1), { G: -2, ver: -2, fn: 1e9, bn: -1, ...x, mk: 2 }, c.now) as any, i = ce(c), f = look({ bk: 'FUT' }), o = look({ bk: key(i), ch: i.exp }); expect(f.dep.b).toHaveLength(20); expect(f.tv.slice(4)).toEqual([13_000, 40_000]); expect(f.book).toBeUndefined(); expect(o.dep.b).toHaveLength(5); expect(o.book.k).toBe(key(i)); expect(o.book.a).toHaveLength(20); expect(o.chain.v[`${i.K}|CE`]).toBe(c.h.O.lotsOf(i)); expect(look({ bk: '99|24000|CE' }).book).toBeUndefined(); expect(look({ bk: '<script>' }).book).toBeUndefined();
     expect((c.ask(boss, { a: 'conf', vol: null }) as any).ok).toBe(true); expect(c.h.s.conf.vol).toBeUndefined(); expect(c.h.E.d.z).toBeCloseTo(z, 1);
   });
   it('a competition from before 0.42.0 goes on: positions, money and the market maker\'s own futures', () => {
@@ -124,12 +126,12 @@ describe('the private market', () => {
     for (let i = 0; i < 60; i++) { a.advance(23); look(); s.advance(23); if (i === 20) { a.setControls({ opt: 50_000 }); look(); s.setControls({ opt: 50_000 }); } } expect(JSON.stringify(s.mk.options!.d)).toBe(JSON.stringify(a.mk.options!.d));
   });
   it('set in the middle of a day: the options of its first hours are there too, at the prices of those minutes, at once', () => {
-    const a = start(21); a.advance(7500 + 3000); a.setControls({ ...REAL_SIZE }); { const t = a.turnover()!; expect(t[3] / 33_500 / a.mk.options!.d.busy / doneBy(a.steps % 7500 * 15)).toBeCloseTo(1, 1); expect(a.book20({ type: 'CE', strike: a.getOptionChain().atm, expiry: a.expiryList()[0].d })!.a).toHaveLength(20); }
-    a.advance(20); const t = a.turnover()!, part = doneBy(a.steps % 7500 * 15); expect(t[3] / 33_500 / a.mk.options!.d.busy / part).toBeGreaterThan(0.97); expect(t[3] / 33_500 / a.mk.options!.d.busy / part).toBeLessThan(1.03); const s = new SimSource(21); s.replay(a.steps, a.actions); expect(s.turnover()).toEqual(t);
+    const a = start(21); a.advance(7500 + 3000); a.setControls({ ...REAL_SIZE }); { const t = a.turnover()!; expect(t[3] / REAL_SIZE.opt / a.mk.options!.d.busy / doneBy(a.steps % 7500 * 15)).toBeCloseTo(1, 1); expect(a.book20({ type: 'CE', strike: a.getOptionChain().atm, expiry: a.expiryList()[0].d })!.a).toHaveLength(20); }
+    a.advance(20); const t = a.turnover()!, part = doneBy(a.steps % 7500 * 15); expect(t[3] / REAL_SIZE.opt / a.mk.options!.d.busy / part).toBeGreaterThan(0.97); expect(t[3] / REAL_SIZE.opt / a.mk.options!.d.busy / part).toBeLessThan(1.03); const s = new SimSource(21); s.replay(a.steps, a.actions); expect(s.turnover()).toEqual(t);
   });
   it('a whole day trades what was set, and the five years before stand on the same scale; their prices stay', () => {
     const a = start(9), p0 = a.mk.M.slice(0, 5000).map(c => c.c), v0 = a.mk.M.slice(0, 5000).map(c => c.v); a.setControls({ ...REAL_SIZE }); expect(a.mk.M.slice(0, 5000).map(c => c.c)).toEqual(p0); const k = 6500e7 / (a.mk.M[1310 * 375 - 1].c * 65) / HISTORY_LOTS; expect(sum(a.mk.M.slice(0, 5000).map(c => c.v)) / sum(v0)).toBeCloseTo(k, 1);
-    const day: number[] = [], opt: number[] = []; a.advance(7500 - a.steps); for (let d = 0; d < 6; d++) { a.advance(7500); const t = a.turnover()!; day.push(t[1]); opt.push(t[3]); } expect(sum(day) / 6).toBeGreaterThan(5200); expect(sum(day) / 6).toBeLessThan(7800); for (const o of opt) { expect(o).toBeGreaterThan(26_000); expect(o).toBeLessThan(42_000); }
+    const day: number[] = [], opt: number[] = []; a.advance(7500 - a.steps); for (let d = 0; d < 6; d++) { a.advance(7500); const t = a.turnover()!; day.push(t[1]); opt.push(t[3]); } expect(sum(day) / 6).toBeGreaterThan(5200); expect(sum(day) / 6).toBeLessThan(7800); for (const o of opt) { expect(o / REAL_SIZE.opt).toBeGreaterThan(0.77); expect(o / REAL_SIZE.opt).toBeLessThan(1.26); }
     const bars = a.getHistory('D' as any).slice(-6), hist = a.getHistory('D' as any).slice(-260, -10), avg = (x: any[]) => sum(x.map(b => b.v)) / x.length; expect(avg(bars) / avg(hist)).toBeGreaterThan(0.75); expect(avg(bars) / avg(hist)).toBeLessThan(1.3);
   });
   it('the price stays with its fair value and has no memory: after a move it goes on as often as it turns; stop hunts still happen', () => {

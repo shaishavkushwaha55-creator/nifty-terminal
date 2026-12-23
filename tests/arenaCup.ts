@@ -1,16 +1,18 @@
 // A running competition for tests, with a clock that the test moves (used by arena.host.test.ts and arena.orders.test.ts).
 import { expect } from 'vitest';
 import { ArenaHost, type Acct, type Conf, type Who } from '../src/core/arena/host';
-import { ROLES, ROLE_LIST, rolesOf, type Role } from '../src/core/arena/rules';
+import { ROLE_LIST, rolesOf, type Role } from '../src/core/arena/rules';
 import { MARKETS, fxDefaults } from '../src/core/markets';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-export const caps = Object.fromEntries(ROLE_LIST.map(x => [x, ROLES[x].capital])) as Record<Role, number>;
+/** The competitions of these tests are of the kind that is made now (0.46.0: gen 2). CUP_GEN=1 runs the same tests on the kind before, which competitions that began then keep. */
+export const GEN = process.env.CUP_GEN === '1' ? undefined : 2 as const, R = rolesOf('nifty', 1, GEN);
+export const caps = Object.fromEntries(ROLE_LIST.map(x => [x, R[x].capital])) as Record<Role, number>;
 export const before = Array.from({ length: 130 }, (_, i) => { const p = 24000 + Math.round(Math.sin(i / 9) * 25); return [p, p + 6, p - 6, i === 129 ? 24000 : p + 1, 90, -1]; });
 export const boss: Who = { uid: 'admin', name: 'Boss', lid: 'SHAI0412', admin: true }, who = (n: number): Who => ({ uid: 'u' + n, name: 'Player ' + n, lid: 'ABCD000' + n, admin: false });
 /** A running competition with a clock that the test moves: go(steps). */
 export function cup(seed = 1, x: Partial<Conf> = {}) {
-  const conf: Conf = { id: 'c1', name: 'Test Cup', seed: 4242 + seed, hseed: 7, start: '2026-12-22', price0: 24000, lot: 65, caps, code: 'TEST-1', codeOn: true, ask: true, breakMs: 60_000, days: 0, created: 0, by: 'admin', ...x };
+  const conf: Conf = { id: 'c1', name: 'Test Cup', seed: 4242 + seed, hseed: 7, start: '2026-12-22', price0: 24000, lot: 65, caps, code: 'TEST-1', codeOn: true, ask: true, breakMs: 60_000, days: 0, created: 0, by: 'admin', ...(GEN && !x.market ? { gen: GEN } : {}), ...x };
   const c = { now: 1_000_000, h: null as unknown as ArenaHost, ask(w: Who, m: any) { return c.h.req(w, m, c.now); }, go(steps: number) { c.now += steps * 3000 / c.h.s.clock.speed; c.h.tick(c.now); }, /** a fifth of a second */ beat(n = 1) { for (let i = 0; i < n; i++) { c.now += 200 / c.h.s.clock.speed; c.h.tick(c.now); } }, A: (n: number) => c.h.s.accts['u' + n] as Acct,
     join(n: number, role: Role = 'retail') { return role === 'retail' ? c.ask(who(n), { a: 'join', code: 'test-1' }) : c.ask(boss, { a: 'assign', uid: 'u' + n, name: 'Player ' + n, lid: 'ABCD000' + n, role }); } };
   c.h = ArenaHost.create({ conf, before: before.map(b => b.map((v, i) => (i < 4 ? v + conf.price0 - 24000 : v))), now: c.now }); c.ask(boss, { a: 'start' }); c.go(100); return c;

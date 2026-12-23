@@ -1,7 +1,8 @@
 // SimSource: the v2 market (now TypeScript) exposed as a DataSource.
 import type { Adv } from '../arena/advanced';
 import { HEAT_REACH, type Heat } from '../arena/flow';
-import { makeMarket, NIGHT_MIN, type Market } from '../sim/market';
+import { makeMarket, type Market } from '../sim/market';
+import type { VolBase } from '../sim/pricing';
 import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
@@ -42,7 +43,7 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 export { MP_HISTORY };
 /** What another market than NIFTY changes in the making of a market. */
 const another = (o?: { def: MarketDef; fx: FxPrefs }) => (o && o.def.id !== 'nifty' ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
-export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean }
+export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean; /** its own option prices (0.46.0) */ prices?: VolBase | null }
 
 /** Sessions in a row without a break before SIM pauses by itself: a trading year. */
 const ALONE = 250;
@@ -77,7 +78,7 @@ export class SimSource implements DataSource {
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
   constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with */ other?: { def: MarketDef; fx: FxPrefs }) {
     this.mk = market ? market : multi
-      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
+      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices })
       : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
     if (this.mk.A.fx) this.priceStep = this.mk.def.step;
   }
@@ -202,10 +203,10 @@ export class SimSource implements DataSource {
   onAction: ((a: WorldAction) => void) | null = null;
   controls(): LabControls {
     const c = this.mk.eng.ctl;
-    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}), ...(c.per ? { per: c.per } : {}) };
+    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}), ...(c.per ? { per: c.per } : {}), ...(c.iv ? { iv: c.iv } : {}) };
   }
   private applyAction(a: WorldAction): string | null {
-    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt) this.mk.optSet(); if (a.data.per) this.mk.historyPer(a.data.per); return null; }
+    if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt || a.data.iv) this.mk.optSet(); if (a.data.per) this.mk.historyPer(a.data.per); return null; }
     return this.mk.eng.fn.cmd(a.name, a.a);
   }
   private record(a: WorldAction) {
@@ -458,7 +459,7 @@ export class SimSource implements DataSource {
       this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n), DAY) || 3 };
     }
     const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
-    const T = (exp: number, g: number) => { const left = exp * DAY + DAY - 1 - g; return left <= 0 ? 0 : (left + Math.max(0, exp - Math.floor(g / DAY)) * NIGHT_MIN) / (DAY * 252); };   // nights count too (0.19.1)
+    const T = (exp: number, g: number) => mk.timeAt(exp, g);   // nights count too (0.19.1)
     const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type as 'CE' | 'PE');
     const prem = (c: PatchContract, S: number, g: number) => r05(raw(c, S, g).p);
     const exps = mk.expiries();

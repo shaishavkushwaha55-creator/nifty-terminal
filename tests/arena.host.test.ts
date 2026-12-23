@@ -1,7 +1,7 @@
 // A competition (0.30.0): accounts, money worked out by hand, roles, tools, the Master, and many players doing senseless things.
 import { describe, expect, it } from 'vitest';
 import { ArenaHost, type Who } from '../src/core/arena/host';
-import { FUT, at, boss, buy, ce, cup, futCh, key, leg, sell, who } from './arenaCup';
+import { FUT, at, boss, buy, ce, cup, futCh, key, leg, sell, who, R } from './arenaCup';
 import { DAY_STEPS } from '../src/core/arena/engine';
 import { ROLES, ROLE_LIST } from '../src/core/arena/rules';
 
@@ -55,13 +55,13 @@ describe('money, worked out by hand', () => {
 
 describe('roles, tools and their limits', () => {
   it('each role has its capital and its tools; a tool of another role is refused', () => {
-    const c = cup(11); for (const [n, r] of ROLE_LIST.entries()) { c.join(n, r); expect(c.A(n).cap).toBe(ROLES[r].capital); }
+    const c = cup(11); for (const [n, r] of ROLE_LIST.entries()) { c.join(n, r); expect(c.A(n).cap).toBe(R[r].capital); }
     expect(c.A(0).cap).toBe(500000); const T: Record<string, any> = { quotes: { gap: 4, size: 5, levels: 1, max: 50 }, vol: { level: 'active' }, event: { ev: 'news' }, lab: { ctl: { mm: 0.5 } } };
     for (const [n, r] of ROLE_LIST.entries()) for (const t of Object.keys(T)) { const x = c.ask(who(n), { a: 'tool', t, ...T[t] }) as any, may = (ROLES[r].tools as string[]).includes(t); if (!may) expect(x.msg, `${r} ${t}`).toMatch(/does not have this tool/); else if (!(r === 'hedge' && t === 'iceberg')) expect(x.ok, `${r} ${t} ${x.msg}`).toBe(true); }
   });
-  it('a large order of a big player is never refused for its size: 150 lots fill at once, more follow at 5 a second; he holds at most 500', () => {
-    const c = cup(12); c.join(1, 'big'); c.go(200); expect(c.h.takeLeft(c.A(1))).toBe(150); const r = c.ask(who(1), buy(FUT, 260)) as any; expect(r.ok).toBe(true); expect(r.msg).toMatch(/^\d+ of 260 lots filled at [\d.]+ so far\. The rest follows\.$/); c.go(2); const six = c.A(1).pos.FUT.q / 65; expect(six).toBeGreaterThanOrEqual(150); expect(six).toBeLessThanOrEqual(181); c.go(18); expect(c.A(1).pos.FUT.q / 65).toBe(260); expect(c.A(1).orders).toHaveLength(0); expect(c.A(1).note!.text).toMatch(/^Buy NIFTY FUT: all 260 lots filled at [\d.]+ on average\.$/);
-    expect((c.ask(who(1), { a: 'adv', k: 'twap', side: 1, lots: 495, mins: 200 }) as any).msg).toMatch(/at most 500 lots|Not enough margin/);
+  it('a large order of a big player is never refused for its size: 225 lots fill at once (150 before 0.46.0), more follow second by second; he holds at most 750 (500)', () => {
+    const c = cup(12); c.join(1, 'big'); c.go(200); const { burst, pace, maxLots } = R.big, n = burst! + 110; expect(c.h.takeLeft(c.A(1))).toBe(burst); const r = c.ask(who(1), buy(FUT, n)) as any; expect(r.ok).toBe(true); expect(r.msg).toMatch(new RegExp(`^\\d+ of ${n} lots filled at [\\d.]+ so far\\. The rest follows\\.$`)); c.go(2); const six = c.A(1).pos.FUT.q / 65; expect(six).toBeGreaterThanOrEqual(burst!); expect(six).toBeLessThanOrEqual(burst! + 6 * pace + 1); c.go(18); expect(c.A(1).pos.FUT.q / 65).toBe(n); expect(c.A(1).orders).toHaveLength(0); expect(c.A(1).note!.text).toMatch(new RegExp(`^Buy NIFTY FUT: all ${n} lots filled at [\\d.]+ on average\\.$`));
+    expect((c.ask(who(1), { a: 'adv', k: 'twap', side: 1, lots: maxLots! - 5, mins: 200 }) as any).msg).toMatch(new RegExp(`at most ${maxLots} lots|Not enough margin`));
   });
   it('the market maker\'s quotes stay inside his inventory limit and pay no charges; his other orders do', () => {
     const c = cup(15); c.join(1, 'maker'); c.ask(who(1), { a: 'tool', t: 'quotes', gap: 1, size: 10, levels: 2, max: 40, lean: true }); let most = 0; for (let i = 0; i < 1500; i++) { c.go(1); most = Math.max(most, Math.abs(c.h.E.lots('@u1'))); } expect(most).toBeGreaterThan(0); expect(most).toBeLessThanOrEqual(40); expect(c.A(1).closed.length).toBeGreaterThan(0); expect(c.A(1).ch).toBe(0);
@@ -81,7 +81,7 @@ describe('the competition and its Master', () => {
   it('joining: the code (any letter case), a wrong code, asking and approving, turning down, only the Master decides', () => {
     const c = cup(21); expect(c.ask(who(1), { a: 'join', code: 'NOPE' }).ok).toBe(false); expect(c.ask(who(1), { a: 'join', code: ' test-1 ' }).ok).toBe(true); expect(c.ask(who(1), { a: 'join', code: 'test-1' }).ok).toBe(false);
     expect(c.ask(who(2), { a: 'join', role: 'hedge' }).ok).toBe(true); expect(c.h.s.accts.u2).toBeUndefined(); expect(c.h.hello(boss)!.asks).toBe(1); expect(c.ask(who(1), { a: 'approve', uid: 'u2', role: 'hedge' })).toEqual({ ok: false, msg: 'Only the Master can do that.' }); expect(c.ask(boss, { a: 'approve', uid: 'u2', role: 'hedge', cap: 3e8 }).ok).toBe(true); expect(c.A(2)).toMatchObject({ role: 'hedge', cap: 3e8 });
-    c.ask(who(3), { a: 'join', role: 'lab' }); c.ask(boss, { a: 'reject', uid: 'u3' }); expect(c.h.hello(who(3))!.asked).toBeNull(); expect(c.h.view(who(3), { G: -1, ver: -1, fn: 0, bn: -1 }, c.now)).toBeNull();      // somebody outside does not see the market
+    c.ask(who(3), { a: 'join', role: 'lab' }); c.ask(boss, { a: 'reject', uid: 'u3' }); expect(c.h.hello(who(3))!.asked).toBeNull(); expect(c.h.view(who(3), { G: -1, ver: -1, fn: 0, bn: -1, mk: 2 }, c.now)).toBeNull();      // somebody outside does not see the market
     for (const a of ['start', 'pause', 'resume', 'end', 'speed', 'assign', 'remove', 'conf']) expect(c.ask(who(1), { a, uid: 'u2', x: 10, role: 'lab' }).ok).toBe(false);
   });
   it('late joining changes nothing for the others', () => {
@@ -105,7 +105,7 @@ describe('the competition and its Master', () => {
     c.ask(boss, { a: 'remove', uid: 'u1' }); expect(c.ask(who(1), buy(FUT, 1)).ok).toBe(false); expect((c.ask(who(1), { a: 'join', code: 'TEST-1' }) as any).msg).toMatch(/removed you/); expect(c.ask(who(1), { a: 'join', role: 'retail' }).ok).toBe(true); expect(c.h.leak()).toBeCloseTo(0, 5);
   });
   it('every player sees the same steps; a trade moves the ranking\'s version at once, also on a server that forgets', () => {
-    const c = cup(27); c.join(1); c.join(2); c.go(7); const cur = { G: 0, ver: -1, fn: 0, bn: -1 }, a = c.h.view(who(1), cur, c.now) as any, b = c.h.view(who(2), cur, c.now) as any; expect(a.steps).toBe(b.steps); expect(a.acct.state.pos).toEqual({}); expect(JSON.stringify(a)).not.toContain(String(c.h.s.conf.seed)); expect(a.board.every((r: any) => r.n === 0)).toBe(true);
+    const c = cup(27); c.join(1); c.join(2); c.go(7); const cur = { G: 0, ver: -1, fn: 0, bn: -1, mk: 2 as const }, a = c.h.view(who(1), cur, c.now) as any, b = c.h.view(who(2), cur, c.now) as any; expect(a.steps).toBe(b.steps); expect(a.acct.state.pos).toEqual({}); expect(JSON.stringify(a)).not.toContain(String(c.h.s.conf.seed)); expect(a.board.every((r: any) => r.n === 0)).toBe(true);
     at(c.ask(who(1), buy(FUT, 1))); const h2 = new ArenaHost(c.h.dump()), x = h2.view(who(2), { ...cur, G: a.G, bn: a.bn }, c.now) as any; expect(x.board.find((r: any) => r.uid === 'u1').n).toBe(1); expect(h2.view(who(2), { ...cur, G: a.G, bn: x.bn }, c.now)!.board).toBeUndefined();
   });
   it('the same request sent twice is done once', () => {
@@ -125,7 +125,7 @@ describe('twelve players doing senseless things for a day', () => {
         for (const x of A.adv ?? []) { if (x.done > x.lots || x.lots < 0) throw new Error(`advanced order ${x.done} of ${x.lots} after ${what}`); if (x.k === 'lad' && x.st !== 'done' && x.st !== 'off') { const n = A.orders.filter(o => o.adv === x.id).reduce((m, o) => m + o.lots, 0); if (n !== x.lots - x.done) throw new Error('ladder and its orders differ after ' + what); } }
         const closing = new Set([...(A.adv ?? []).filter(x => x.exit).map(x => 'a' + x.id), ...A.orders.filter(o => o.exit).map(o => String(o.id))]), rest = h.E.ordersOf('@' + A.uid).filter(o => closing.has(o.tag ?? String(o.ref))).reduce((m, o) => m + o.q, 0); if (rest > Math.abs(q)) throw new Error(`${rest} lots would close ${q} after ${what}`);
         for (const o of h.E.ordersOf('@' + A.uid)) if (o.tag?.[0] === 'a' && A.adv?.find(x => 'a' + x.id === o.tag)?.st !== 'on') throw new Error('an order that is over stands in the book after ' + what);
-        const max = ROLES[A.role].maxLots; if (max != null && Math.abs(q) > max) throw new Error('position limit'); if (!Number.isFinite(h.money(A).equity)) throw new Error('equity');
+        const max = R[A.role].maxLots; if (max != null && Math.abs(q) > max) throw new Error('position limit'); if (!Number.isFinite(h.money(A).equity)) throw new Error('equity');
       }
     };
     const ask = (w: Who, m: any) => { const x = c.ask(w, m); verify(JSON.stringify(m)); return x; };

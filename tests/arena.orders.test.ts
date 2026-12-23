@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { taking } from '../src/core/arena/host';
 import { DAY_STEPS } from '../src/core/arena/engine';
-import { FUT, boss, buy, ce, cup, key, sell, who } from './arenaCup';
+import { FUT, R, boss, buy, ce, cup, key, sell, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Cup = ReturnType<typeof cup>;
@@ -48,7 +48,7 @@ describe('leaving a trade', () => {
     expect(c.A(1).closed).toHaveLength(1); const t = c.A(1).closed[0], f = c.A(1).trades[0].fills!; expect(t.lots).toBe(100); expect(Math.abs(t.exit - avgOf(f))).toBeLessThan(0.02); expect(Math.abs(t.gross - (avgOf(f) - avg) * 6500)).toBeLessThan(80); expect(c.h.leak()).toBeCloseTo(0, 3);
   });
   it('building a position has a speed limit for large roles, getting out has none', () => {
-    const c = cup(50); c.join(1, 'big'); c.ask(who(1), buy(FUT, 300)); c.go(1); expect(lots(c)).toBeGreaterThanOrEqual(150); expect(lots(c)).toBeLessThanOrEqual(166); c.go(12); expect(lots(c)).toBe(300); c.ask(who(1), { a: 'exit', key: 'FUT' }); let n = 0; while (c.A(1).pos.FUT && n < 100) { c.beat(); n++; } expect(n).toBeLessThanOrEqual(15);      // 300 lots out within three seconds
+    const c = cup(50); c.join(1, 'big'); c.ask(who(1), buy(FUT, 300)); c.go(1); expect(lots(c)).toBeGreaterThanOrEqual(R.big.burst!); expect(lots(c)).toBeLessThanOrEqual(R.big.burst! + 3 * R.big.pace + 1); c.go(12); expect(lots(c)).toBe(300); c.ask(who(1), { a: 'exit', key: 'FUT' }); let n = 0; while (c.A(1).pos.FUT && n < 100) { c.beat(); n++; } expect(n).toBeLessThanOrEqual(15);      // 300 lots out within three seconds
   });
   it('a part: the target and stop stay on the rest; more than is held is refused; Stop exit keeps what is left', () => {
     const S0 = 24000, c = held(42, 60, { tgt: S0 + 700, sl: S0 - 700 }); expect((c.ask(who(1), { a: 'exit', key: 'FUT', lots: 61 }) as any).msg).toMatch(/Enter 1 to 60 lots/); c.ask(who(1), { a: 'exit', key: 'FUT', lots: 20 }); c.go(3); expect(lots(c)).toBe(40); expect(c.A(1).orders.map(o => o.lots)).toEqual([40, 40]);
@@ -67,7 +67,7 @@ describe('leaving a trade', () => {
     }
   });
   it('the Master sets how far from the price an order takes lots', () => {
-    const c = cup(48); c.join(1, 'big'); expect((c.ask(boss, { a: 'conf', range: 0 }) as any).ok).toBe(false); expect((c.ask(boss, { a: 'conf', range: 1 }) as any).ok).toBe(true); const a = c.h.E.bestAsk()!; c.ask(who(1), buy(FUT, 100)); expect(Math.max(...c.A(1).trades[0].fills!.map(f => f[2]))).toBeLessThanOrEqual(a + 1); c.go(5); expect(lots(c)).toBe(100); expect(c.h.view(who(1), { G: -1, ver: -1, fn: 0, bn: -1 }, c.now)!.range).toBe(1);
+    const c = cup(48); c.join(1, 'big'); expect((c.ask(boss, { a: 'conf', range: 0 }) as any).ok).toBe(false); expect((c.ask(boss, { a: 'conf', range: 1 }) as any).ok).toBe(true); const a = c.h.E.bestAsk()!; c.ask(who(1), buy(FUT, 100)); expect(Math.max(...c.A(1).trades[0].fills!.map(f => f[2]))).toBeLessThanOrEqual(a + 1); c.go(5); expect(lots(c)).toBe(100); expect(c.h.view(who(1), { G: -1, ver: -1, fn: 0, bn: -1, mk: 2 }, c.now)!.range).toBe(1);
   });
   it('timer between market days off: the next day opens in the same moment', () => {
     const c = cup(49); expect((c.ask(boss, { a: 'conf', timer: false }) as any).ok).toBe(true); c.go(DAY_STEPS - c.h.step - 1); expect(c.h.step).toBe(DAY_STEPS - 1); c.go(3); expect(c.h.open).toBe(true); expect(c.h.step).toBe(DAY_STEPS + 2); expect(c.h.s.clock.until).toBeNull(); c.ask(boss, { a: 'conf', timer: true }); c.go(DAY_STEPS - 2); expect(c.h.open).toBe(false); c.ask(boss, { a: 'conf', timer: false }); c.go(1); expect(c.h.open).toBe(true);

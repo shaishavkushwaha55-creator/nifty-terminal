@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { ArenaFeed, resting } from '../src/core/arena/ArenaFeed';
 import { ArenaHost } from '../src/core/arena/host';
 import { arenaBefore } from '../src/core/arena/history';
-import { ROLES, largestOrder, rolesOf } from '../src/core/arena/rules';
+import { ROLES, ROLES_1, largestOrder, rolesOf } from '../src/core/arena/rules';
 import { worldOf } from '../src/core/arena/world';
 import { MARKETS, dayAt, fxDefaults, isOpenDay, offsetOf, openMs, ruleOffset, sessionAt, sessionOf, zoneSource } from '../src/core/markets';
 import { dateOfDay } from '../src/core/mp/tape';
@@ -33,7 +33,7 @@ describe('trading days: the clock changes come from a time zone database', () =>
   });
   it('NIFTY\'s world has the numbers that stood in the code before, and its days are the same', () => {
     const W = worldOf({ start: '2026-12-22', lot: 65 }); expect([W.DAY, W.steps, W.parts, W.lot, W.pv, W.size, W.margin, W.fee, W.len(3), W.steady]).toEqual([375, 7500, 1, 65, 1, 1, null, null, 375, 0]);
-    for (let k = 0; k < 300; k++) expect(W.date(k)).toBe(dateOfDay('2026-12-22', k)); expect(rolesOf()).toBe(ROLES); expect(largestOrder()).toBe(1000); expect([W.lots(1), W.lots(12), W.words(40)]).toEqual(['1 lot', '12 lots', '40 lots']);
+    for (let k = 0; k < 300; k++) expect(W.date(k)).toBe(dateOfDay('2026-12-22', k)); expect(rolesOf()).toBe(ROLES_1); expect(rolesOf('nifty', 1, 2)).toBe(ROLES); expect(largestOrder()).toBe(1000); expect([W.lots(1), W.lots(12), W.words(40)]).toEqual(['1 lot', '12 lots', '40 lots']);
   });
 });
 
@@ -93,7 +93,7 @@ describe('an account in ₹ with prices in $', () => {
 
 describe('roles in NAS100', () => {
   it('each weighs what it weighs in NIFTY: the same part of a day\'s volume, with the capital its margin needs', () => {
-    const R = rolesOf('nas100'); for (const k of ['big', 'hedge', 'maker', 'vol'] as const) { expect(R[k].maxLots! / 3e6 / (ROLES[k].maxLots! / 41_700)).toBeCloseTo(1, 1); expect(R[k].burst! / 3e6 / (ROLES[k].burst! / 41_700)).toBeCloseTo(1, 1); const used = R[k].maxLots! * 27_900 * RATE * 0.05 / R[k].capital, there = ROLES[k].maxLots! * 65 * 24_000 * 0.12 / ROLES[k].capital; expect(used / there).toBeGreaterThan(0.95); expect(used / there).toBeLessThan(1.05); }
+    const R = rolesOf('nas100'); for (const k of ['big', 'hedge', 'maker', 'vol'] as const) { expect(R[k].maxLots! / 3e6 / (ROLES_1[k].maxLots! / 41_700)).toBeCloseTo(1, 1); expect(R[k].burst! / 3e6 / (ROLES_1[k].burst! / 41_700)).toBeCloseTo(1, 1); const used = R[k].maxLots! * 27_900 * RATE * 0.05 / R[k].capital, there = ROLES_1[k].maxLots! * 65 * 24_000 * 0.12 / ROLES_1[k].capital; expect(used / there).toBeGreaterThan(0.95); expect(used / there).toBeLessThan(1.05); }
     expect(R.retail.capital).toBe(500_000); expect([R.big.capital / 1e7, R.hedge.capital / 1e7, R.maker.capital / 1e7, R.lab.capital / 1e7]).toEqual([500, 1250, 500, 100]); expect(rolesOf('nas100', 10).big.maxLots).toBe(3600);
   });
   it('a Big Player builds a position part by part, up to his limit; a ladder, an iceberg and orders over time work in lots', () => {
@@ -162,7 +162,7 @@ describe('on the server and on the screens', () => {
     const h = w.host(), M = f.src.mk.M.filter((x: any) => x.g >= f.src.mk.LIVE0 * 390) as any[], T = h.s.today!; T.bars.forEach((b, i) => expect([M[i].o, M[i].h, M[i].l, M[i].c, M[i].v]).toEqual([b[0], b[1], b[2], b[3], Math.round(b[4]) / 10])); /* the server counts whole steps, the screen also what has traded in the running one */ expect(Math.abs(f.src.contracts()!.n - h.turnover()[0] - (h.E.d.bt ? h.E.d.vol / 10 : 0))).toBeLessThan(1); const F = M[T.bars.length - 1].fp, sum = Object.values(F).reduce((s: number, x: any) => s + x[0] + x[1], 0); expect(Math.abs(sum - M[T.bars.length - 1].v)).toBeLessThan(Object.keys(F).length);      // single prices in whole contracts
     expect(M[T.bars.length - 1].buyV + M[T.bars.length - 1].sellV).toBeCloseTo(M[T.bars.length - 1].v, -1);
     const p0 = f.src.positionsDetailed()[0]; expect(await f.src.exitLots('FUT', 0.5)).toMatchObject({ ok: true }); expect(f.src.positionsDetailed()[0].lots).toBe(1); await f.src.exitAll(true); const C = f.src.closedTrades(); expect(C.reduce((s, x) => s + x.lots, 0)).toBeCloseTo(1.5, 6); for (const x of C as any[]) { expect(x.usd).toBeCloseTo((x.exit - x.entry) * x.lots, 1); expect(x.gross).toBeCloseTo(x.usd * RATE, 0); } expect(p0.usd).not.toBeNull();
-    const D = f.src.book20({ type: 'FUT' })!; expect(D.b).toHaveLength(5); expect(D.b[0][1]).toBeGreaterThan(300); expect(D.b[0][1]).toBeLessThan(6000);
+    const D = f.src.book20({ type: 'FUT' })!; expect(D.b).toHaveLength(5); const most = Math.max(...D.b.map(x => x[1])); expect(most).toBeGreaterThan(300); expect(most).toBeLessThan(6000);      // the best price itself may just have been taken
   }, 60_000);
   it('over a short day and Christmas the chart goes on with Monday; a screen that opens late has the same candles', async () => {
     const w = await world({ hours: 'real', myRole: 'retail' }, NY('2026-12-24', 12, 40)); expect(w.r.r.msg).toBe('Cup is ready. It follows the real NAS100 market, which is open now.'); const f = (await ArenaFeed.open(w.gate(w.admin), 'devM', w.uid(w.admin)))!; expect(f.src.mk.clock(f.src.mk.S.cursor)).toBe('23:09'); let again = 0; f.onRebuild = () => { again++; };

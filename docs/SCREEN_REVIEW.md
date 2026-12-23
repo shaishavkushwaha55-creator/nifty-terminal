@@ -109,6 +109,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control → Competition: Market, Hours (0.44.0) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Any time": aap kholte ho, aap band karte ho. "With the real market": asli market ke time par khud khulta aur band hota hai. Server version 9 ke baad. |
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
+| Option Chain ke daam (0.46.0) | Improve ✓ | Asli NIFTY jaise. NIFTY girta hai to options mehnge hote hain. Theta subah aur close ke paas tez, dopahar mein dheema. Pehle CE + PE kharid kar rakhne se average fayda ho jaata tha; ab nahi. |
+| Master Control → Competition: chalta hua competition (0.46.0) | Improve ✓ | Ek line batati hai ki agla competition kaise banta hai. |
+| "This page is older than the server" (0.46.0) | Naya ✓ | Purana khula hua page naye competition ka galat daam nahi dikhata; Refresh karne ko kehta hai. |
 | NAS100 (SIM): margin warning (0.45.0) | Naya ✓ | Equity margin ke 70% se neeche aate hi awaaz aur ek line. 50% par sab band hota hai, isliye pehle bata deta hai. |
 | Daam ki patti par labels (0.43.0) | Improve ✓ | Paas-paas ke daam ab ek doosre ko nahi dhakte. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |

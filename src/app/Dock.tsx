@@ -115,7 +115,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <div className="seg" role="group" aria-label="Greek shown">
               {GREEKS.filter(g => g.k !== 'v' || lotsKnown).map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
             </div>
-            <span className="muted small mono" title="At-the-money implied volatility, and time left to this expiry in sessions: each night before it adds 0.18 of a session (the sim's overnight move)">IV {atmIv} · {daysLeft}</span>
+            <span className="muted small mono" title={`At-the-money volatility, a year: how much NIFTY moved ${arena && !arena.mp.gen ? 'in the last hour' : 'in the last hours and days; a fall makes it higher'}. Then the time left to this expiry in sessions; each night before it counts as 0.18 of one`}>IV {atmIv} · {daysLeft}</span>
           </div>
           <div className="table-box">
             <table className="chain">
