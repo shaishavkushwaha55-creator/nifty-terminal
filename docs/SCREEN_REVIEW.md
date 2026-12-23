@@ -118,7 +118,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Size of the market: "As in SIM" (0.48.0) | Naya ✓ | Purani NIFTY competition (jaise December Cup) ko ek click mein SIM jitna volume: roz ₹51,500 crore. |
 | MULTI kya kholta hai (0.47.1) | Improve ✓ | Hamesha chalti hui competition. Purana Multiplayer market sirf Markets window ke sabse neeche hai; usme upar "OLDER MARKET" likha aata hai. |
 | NIFTY ▾ in MULTI: "NAS100 · Start one" (0.47.1) | Naya ✓ | Jis market mein abhi competition nahi hai, woh bhi list mein. Master ke liye ek click se form khulta hai, NAS100 pehle se chuna hua. |
-| Master Control → Live server (0.49.0) | Naya ✓ | Cloudflare wala server jodne ka ek hi panna: address, Connect, jawab ka time millisecond mein, naye competition kahan chalein. Darbaan 13 lagne tak nahi dikhta. |
+| Master Control → Live server (0.49.0) | Naya ✓ | Cloudflare wala server jodne ka ek hi panna: address (0.49.1 se pehle se bhara), Connect, jawab ka time millisecond mein, naye competition kahan chalein. Darbaan 13 lagne tak nahi dikhta. |
 | New competition: "Live server" ya "Google" (0.49.0) | Naya ✓ | Live server: order turant bharta hai, price ek second mein paanch baar. Sirf tab dikhta hai jab live server juda ho. |
 | Neeche "Live server · 38 ms" (0.49.0) | Naya ✓ | Is competition ka server kitni der mein jawab deta hai. Google wali competition mein nahi dikhta. |
 | Live server band ho to (0.49.0) | Naya ✓ | Saaf message, "Try again", aur Google wali competition kholne ka button. Doosri competition apne aap kabhi nahi khulti. |

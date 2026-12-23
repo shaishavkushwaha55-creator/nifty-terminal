@@ -1,16 +1,20 @@
 # Cloudflare plan: competition ka live market tez karna (23 Dec 2026)
 
-**Haalat (0.49.0, 23 Dec 2026): code taiyaar hai aur test ho chuka hai. Kahin bhi chalu nahi hai.** Aapki haan 23 Dec, 19:43 ko mili. Aage teen kadam bache hain, har ek aapki haan se:
-1. Google par server version 13 (login ka ticket Google hi deta hai).
-2. Aapke Cloudflare account par GitHub repo jodna (steps neeche).
-3. Master Control → Live server → Connect. Phir ek test competition, asli internet par naap. Uske baad hi naye competition wahan.
+**Haalat (0.49.1, 24 Dec 2026): server online hai, lekin koi competition abhi wahan nahi chalta.** Address: `https://maarg-live.shaishavkushwaha55.workers.dev` (secret nahi hai; login ke ticket ke bina koi andar nahi aa sakta).
+1. ✓ Google par server version 13 (login ka ticket Google hi deta hai): 23 Dec, 21:59.
+2. ✓ Cloudflare ka free account (aapke Google login se, card nahi maanga), GitHub par Cloudflare ki app sirf `nifty-terminal` ke liye, server online: 24 Dec, 01:04.
+3. Master Control → Live server → **Connect** (aapke login se hi hota hai; address pehle se bhara hai).
+4. Ek test competition aapke saath. Uske baad hi naye competition wahan, aur tabhi jab aap chuno.
+
+**Asli internet par naapa (Fact, 24 Dec, 01:07, aapke PC se):** market se ek sawaal aur uska jawab: aadhe 98 millisecond mein, 95% 105, sabse lamba 106 (40 baar). Google ka sabse halka jawab usi PC par, usi samay: 2.1 se 4.1 second (6 baar). Server Singapore mein hai, kyunki aapke internet ka raasta Cloudflare tak wahin jaata hai.
+**Inference:** click se position screen par lagbhag 0.15 second. Pakka number test competition mein milega.
 
 **Ab tak kya naapa (Fact, Cloudflare ka apna program hamare computer par, internet ka time isme nahi):** click se position screen par 34 se 40 millisecond (PC aur phone). 30 players, ek minute mein 598 order: aadhe fill 2.6 millisecond, 95% 5.7, sabse lamba 12.9. Har player ko 6.9 KB per second. Server restart: 0.1 second, wahi players, trades, positions. Server band ho to screen 1 second mein bolti hai, wapas aate hi khud jud jaati hai, position wahi.
 
 ## Ek nazar mein
 | | Abhi (Google) | Cloudflare ke baad |
 |---|---|---|
-| Order bhejne se fill dikhne tak | Fact: Google ke andar hi aadhe jawab 1.8 second tak, 20 mein se 1 jawab 3.2 second se zyada | Inference: 0.3 second ke andar (server 0.01 second, baaki internet) |
+| Order bhejne se fill dikhne tak | Fact: Google ke andar hi aadhe jawab 1.8 second tak, 20 mein se 1 jawab 3.2 second se zyada | Fact: market ka jawab 0.1 second mein (internet samet). Inference: fill screen par 0.15 second |
 | Price screen par | har 2.5 second | har 0.2 second |
 | Login, accounts, Drive, SIM, Journal | Google | Google, koi badlav nahi |
 | Kharcha | ₹0 | ₹0 (free plan) |
@@ -43,12 +47,13 @@ Limit har din 05:30 baje (IST) nayi hoti hai. Khatam ho jaaye to server tab tak 
 - Market ka chhupa hua seed sirf server ke andar, jaise abhi.
 
 ## Aapka kaam (ek baar)
+Step 1 se 5 ho chuke hain (23 aur 24 Dec); yahan isliye likhe hain ki dobara karna pade to raasta pata ho. **Baaki: step 6.**
 1. `dash.cloudflare.com` par apna free account banao. Password aap khud daaloge; mujhe kabhi mat bhejna. Card maange to ruk jaao aur mujhe batao.
 2. **Workers & Pages** → **Create application** → **GitHub** → GitHub ka login → "Only select repositories" → `nifty-terminal` → Install.
 3. Repo chuno. Name: `maarg-live` (bilkul yahi, warna build ruk jaata hai). Build command: khaali. Deploy command: `npx wrangler deploy`. Root directory: jaisa hai waisa. → **Save and Deploy**.
-4. Pehli baar ek naam maangega (workers.dev subdomain): jo chaho, jaise `shaishav`. Address banega: `https://maarg-live.<naam>.workers.dev`. Ye address secret nahi hai.
+4. Naam (workers.dev subdomain): Cloudflare ne khud `shaishavkushwaha55` rakha. Address: `https://maarg-live.shaishavkushwaha55.workers.dev`. Ye address secret nahi hai.
 5. Settings → Build → **Build watch paths**: `cloud/*` aur `wrangler.jsonc`. Isse website ka har update live server ko restart nahi karega.
-6. MAARG → Master Control → **Live server** → address daalo → **Connect**. Key dono server aapas mein banate hain; wo na aapko dikhti hai na mujhe.
+6. MAARG → Master Control → **Live server** → **Connect** (address pehle se bhara hai). Key dono server aapas mein banate hain; wo na aapko dikhti hai na mujhe.
 
 ## Mera kaam, isi order mein; har step ke baad test
 1. Server: market, login ticket, save, restart ke baad wahi market. Test: wahi 30 player, internet tootna, server restart.
