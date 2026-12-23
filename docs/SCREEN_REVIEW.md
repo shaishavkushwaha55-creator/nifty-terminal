@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.47.1 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.48.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -109,6 +109,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control → Competition: Market, Time (0.44.0, naam 0.47.1 se) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Forward time": market khula rehta hai, agla din turant, raat aur Sunday ko bhi. "Real time": asli market ke time par khud khulta aur band hota hai. |
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
+| Competition ki patti: "Forward time ▾" (0.48.0) | Naya ✓ | Chalti competition mein time badlo, sab players ke liye ek saath. Forward time: market khula rehta hai. Real time: aaj ka market din poora hota hai, phir asli market ke agle opening par khulta hai. Wapas Forward time: turant khul jaata hai. Master Control aur Settings mein bhi yahi. Server version 12 ke baad. |
+| "Goes on while nobody is connected" (0.48.0) | Naya ✓ | On: koi bhi na ho tab bhi market chalta hai, 5 market din tak. Off (pehle se): 15 minute baad ruk kar intezaar karta hai. |
+| Size of the market: "As in SIM" (0.48.0) | Naya ✓ | Purani NIFTY competition (jaise December Cup) ko ek click mein SIM jitna volume: roz ₹51,500 crore. |
 | MULTI kya kholta hai (0.47.1) | Improve ✓ | Hamesha chalti hui competition. Purana Multiplayer market sirf Markets window ke sabse neeche hai; usme upar "OLDER MARKET" likha aata hai. |
 | NIFTY ▾ in MULTI: "NAS100 · Start one" (0.47.1) | Naya ✓ | Jis market mein abhi competition nahi hai, woh bhi list mein. Master ke liye ek click se form khulta hai, NAS100 pehle se chuna hua. |
 | Jab Google jawab nahi deta (0.47.1) | Improve ✓ | Pehle screen 5–6 minute atak jaati thi. Ab 12 second baad dobara dekhti hai, order 24 second baad usi number se dobara jaata hai (do baar kabhi nahi bharta). |

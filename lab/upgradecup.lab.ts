@@ -11,7 +11,7 @@ import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
-const OLD = process.env.OLD ?? '/tmp/gate4/Code.gs', OUT = process.env.OUT ?? '/tmp/upgrade.txt', SEEDS = Number(process.env.SEEDS ?? 4), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 1 };
+const OLD = process.env.OLD ?? '/tmp/gate4/Code.gs', OUT = process.env.OUT ?? '/tmp/upgrade.txt', SEEDS = Number(process.env.SEEDS ?? 4), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
 const r0 = (x: number) => Math.round(x), log = (s: string) => { appendFileSync(OUT, s + '\n'); };
 it('a running competition goes on after the update', async () => {
   writeFileSync(OUT, '');
@@ -31,6 +31,8 @@ it('a running competition goes on after the update', async () => {
     was.forEach((a, i) => { const b = now[i]; log(`seed ${seed} ${names[i]}: ${Object.keys(a.pos).length} open, ${a.orders.length} waiting, ${a.closed} closed, equity ${r0(a.eq)} -> ${r0(b.eq)}`); if (i < 3) { expect(b.pos, names[i]).toEqual(a.pos); expect(b.orders.length, names[i]).toBe(a.orders.length); expect([b.real, b.closed]).toEqual([a.real, a.closed]); expect(Math.abs(b.eq - a.eq)).toBeLessThan(Math.max(3000, a.eq * 0.01)); } });
     const mid = await turn(500, true), h = host(); log(`seed ${seed}: orders before ${before[0]} (refused ${before[1].length}), after ${mid[0]} (refused ${mid[1].length}${mid[1].length ? ': ' + [...new Set(mid[1])].slice(0, 3).join(' | ') : ''}); leak ${h.leak().toFixed(2)}; can ${screens[0].view.can}; status ${screens.map(f => f.status).join()}`);
     expect(mid[0]).toBeGreaterThan(20); expect(Math.abs(h.leak())).toBeLessThan(1); for (const f of screens) { (f as any).playAll(); expect(f.src.steps).toBe(h.step); expect(f.src.tick().spot).toBe(h.E.d.last); expect(f.src.getBalance().available).toBe(Math.round(h.money(h.s.accts[f.uid]).free)); }
+    // the time is changed after the update (0.48.0): Real time after this market day, and taken back; nobody's position or order moves by it
+    if (h.time) { const a = see(), t1 = ar(admin, { a: 'conf', hours: 'real' }).r, t2 = ar(admin, { a: 'conf', hours: 'own' }).r, b = see(); expect([t1.ok, t2.ok]).toEqual([true, true]); a.forEach((x, i) => { expect(b[i].pos, names[i]).toEqual(x.pos); expect(b[i].orders.length).toBe(x.orders.length); }); log(`seed ${seed}: ${t1.msg} | ${t2.msg}`); }
     // the end: a record with everybody, and the money adds up
     expect(ar(admin, { a: 'end' }).r.ok).toBe(true); const rec = ar(admin, null, { open: null }), past = g.post({ op: 'ar', token: admin, past: true }).past; expect(past[0].name).toBe('December Cup'); const R = g.post({ op: 'ar', token: admin, open: past[0].id }).record; expect(R.accounts.length).toBeGreaterThanOrEqual(5); expect(Math.abs(R.flows.reduce((a: number, x: any) => a + x.v, 0))).toBeLessThan(1); void rec;
   }
@@ -43,7 +45,8 @@ it('the old server comes back: the first competition goes on, the second one wai
     const ar = (token: string, m?: any, more = {}) => g.post({ op: 'ar', token, ...(m ? { m } : {}), ...more }), buy = (side = 1) => ({ a: 'order', o: { inst: { type: 'FUT' }, side, lots: 1, type: 'MKT' } }), cur = LOOK, state = () => { const s = ar(admin, null, { cur }).view.acct.state; return [s.pos.FUT?.q ?? 0, r0(s.real), s.closed.length]; };
     expect(ar(admin, { a: 'create', name: 'December Cup', go: true, myRole: 'retail' }).r.ok).toBe(true); const play = (n: number) => { for (let i = 0; i < n; i++) { g.clock.t += 2500; const r = ar(admin, i % 11 === 5 ? buy(i % 22 === 5 ? 1 : -1) : null, { cur }); expect(r.ok, r.message).toBe(true); expect(r.view.name).toBe('December Cup'); } };
     play(60); g.update(NEW); play(60); const b = ar(admin, { a: 'create', name: 'Nasdaq Cup', market: 'nas100', go: true, myRole: 'retail' }); expect(b.r.ok, b.r.msg).toBe(true); g.clock.t += 6000; const o = ar(admin, buy(), { c: b.hello.id }).r; expect(o.ok, o.msg).toBe(true); const other = () => ar(admin, null, { c: b.hello.id, cur }).view.acct.state.pos.FUT.q; g.clock.t += 3000; const q = other(), was = state();
-    g.update(OLD); expect(state()).toEqual(was); if (seed === 2) { for (const k of [...g.cache.keys()]) if (k.startsWith('ar')) g.cache.delete(k); expect(state()).toEqual(was); } play(80); expect(ar(admin, { a: 'create', name: 'X' }).r.ok).toBe(false);
+    g.update(OLD); const many = g.post({ op: 'status' }).version >= 11;      // a server from 11 on runs both
+    expect(state()).toEqual(was); if (seed === 2) { for (const k of [...g.cache.keys()]) if (k.startsWith('ar')) g.cache.delete(k); expect(state()).toEqual(was); } play(80); if (!many) expect(ar(admin, { a: 'create', name: 'X' }).r.ok).toBe(false);
     const mid = state(); g.update(NEW); expect(ar(admin, null, { c: ar(admin).cups[0].id, cur }).view.acct.state.closed).toHaveLength(mid[2]); expect(ar(admin).cups.map((h: any) => [h.name, h.st])).toEqual([['December Cup', 'live'], ['Nasdaq Cup', 'live']]); expect(other()).toBe(q); log(`back and forth, seed ${seed}: December Cup ${JSON.stringify(was)} -> ${JSON.stringify(mid)}, Nasdaq Cup holds ${q}`);
   }
 }, 300_000);

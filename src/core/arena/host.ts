@@ -7,13 +7,13 @@
 // Charges go to the exchange. New money comes in only when the Master gives somebody capital (`issued`).
 import { ArenaEngine, BASE_LOTS, BEATS, BOTS, NORMAL, SPC, fmt, type Bot, type Controls, type EngineData, type Fill, type Side } from './engine';
 import { sizeOf, worldOf, type World } from './world';
-import { fxLimits, openMs, type FxPrefs, type MarketId } from '../markets';
+import { fxLimits, openMs, sessionAt, type FxPrefs, type MarketId } from '../markets';
 import { DESKS, OptionMarket, type Desk, type OptData } from './optionMarket';
 import { ADV_NAMES, MOST, advName, live as going, nextPart, planned, rungs, type Adv, type AdvKind } from './advanced';
 import { FLOW_MINUTES, HEAT_REACH, packFoot, packHeat, type Heat } from './flow';
 import { Prices, keyOf, type Inst, type Minutes } from './prices';
 import {
-  BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_1, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS, largestOrder, mostCapital, rolesOf, scaled,
+  ALONE, BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_1, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS, largestOrder, mostCapital, rolesOf, scaled,
   TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type RoleRule, type VolLevel
 } from './rules';
 import { decodeSteps, encodeSteps } from '../mp/tape';
@@ -37,9 +37,11 @@ export interface Conf {
   /** ₹ crore that trade on an average day in futures and in options (0.42.0); absent: TURNOVER. */
   vol?: { fut: number; opt: number };
   /** 0.44.0. The market that is played (absent: NIFTY; then `lot` is what an account counts for one unit, world.ts), its money and margin as the Master had them set
-   *  when he made the competition (commission and contracts a day can be changed later), and its hours: 'real' opens and closes with the real market, always at 1x;
-   *  absent: the Master opens it when he wants, and closed hours are skipped. */
+   *  when he made the competition (commission and contracts a day can be changed later), and its time: 'real' (Real time) opens and closes with the real market, always at 1x;
+   *  absent (Forward time): the Master opens it when he wants, and closed hours are skipped. The Master can change it at any moment (0.48.0). */
   market?: MarketId; fx?: FxPrefs; hours?: 'real';
+  /** Forward time: it also goes on while nobody is connected, for up to ALONE market days (0.48.0). Absent: after a quarter of an hour without anybody it waits. */
+  alone?: true;
   /** NIFTY (0.46.0): 2 = option prices, nights and trending days like the real ones, and the larger limits of the roles. A competition from before has none of it and goes on
    *  as it began. */
   gen?: 2;
@@ -89,7 +91,7 @@ interface Today { k: number; date: string; prev: number; open: number; bars: num
  *  place among all players. place: among all. */
 export interface Row { uid: string; name: string; role: Role | null; group: Group | null; ret: number; eq: number | null; cap: number | null; n: number; rank: number; place?: number; out?: string }
 export interface State {
-  v: 1; conf: Conf; st: Status; clock: { at: number; speed: number; until: number | null }; E: EngineData; mins: Minutes; ivx: number;
+  v: 1; conf: Conf; st: Status; clock: { at: number; speed: number; until: number | null; /** Real time was chosen in the middle of this market day: it goes on to its close on its own clock (0.48.0) */ own?: true }; E: EngineData; mins: Minutes; ivx: number;
   /** The option market (0.42.0). `om`: the one market maker from before, empty now. */
   opt?: OptData; om: { cash: number; pos: Record<string, { inst: Inst; q: number }> }; fees: number; cover: number; issued: number;
   accts: Record<string, Acct>; asks: Record<string, Ask>; days: DayRec[]; today: Today | null; cur: number[][]; feed: Feed[]; fn: number; plan: Plan[];
@@ -176,8 +178,14 @@ export class ArenaHost {
   private get dayNo() { return Math.floor(this.step / this.W.steps); }
   private get daySteps() { return this.W.len(this.dayNo) * SPC; }
   private get inDay() { return this.step % this.W.steps; }
+  /** 'real': Real time. 'own': Forward time. 'then': Forward time to the close of this market day, then Real time. */
+  get time() { return this.real ? 'real' as const : this.s.clock.own ? 'then' as const : 'own' as const; }
   /** It opens and closes with the real market. */
-  get real() { return this.s.conf.hours === 'real'; }
+  get real() { return this.s.conf.hours === 'real' && !this.s.clock.own; }
+  /** The market follows the real one from its next opening after t on. A session that is running already is left out: what of it is over would have to be traded in one moment, and players hold positions. */
+  private waitReal(t: number) { const c = this.s.clock, d = this.W.def; let x = sessionAt(d, t); if (x.open <= t) x = sessionAt(d, x.close); c.until = x.open; c.speed = 1; delete c.own; return x; }
+  /** Milliseconds that the market goes on without anybody, after the first quarter of an hour. */
+  get alone() { const s = this.s; return s.conf.alone ? ALONE * (this.W.DAY * 60_000 / s.clock.speed + s.conf.breakMs) : 0; }
   /** Trading is possible now. */
   get open() { return this.s.st === 'live' && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0); }
   /** Runs the market up to now (a day at most 7,500 steps; at most `max` steps in one call). Returns the steps run. */
@@ -189,7 +197,7 @@ export class ArenaHost {
       const left = (this.daySteps - this.inDay) * BEATS - this.E.d.bt, run = Math.min(due, left, max * BEATS - n);
       for (let i = 0; i < run; i++) this.one();
       n += run; c.at += run * per;
-      if (run === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; c.until = this.real ? openMs(this.W.def, this.W.date(this.dayNo)) : c.at + s.conf.breakMs; } else if (run === due) break;
+      if (run === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; if (s.conf.hours === 'real') this.waitReal(c.at); else c.until = c.at + s.conf.breakMs; } else if (run === due) break;
     }
     return this.step - from;
   }
@@ -635,7 +643,7 @@ export class ArenaHost {
     const s = this.s; if (s.st === 'ended') return no('This competition is over.');
     this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.');
     // days in which nobody looked are worked out in pieces: until then the prices are not those of now
-    if (this.real && s.st === 'live' && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && !['join', 'end', 'leave'].includes(a)) return no('The market is catching up with the time when nobody was here. Try again in a few seconds.');
+    if ((this.real || s.conf.alone) && s.st === 'live' && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && !['join', 'end', 'leave'].includes(a)) return no('The market is catching up with the time when nobody was here. Try again in a few seconds.');
     this.mark = s.on ?? 0; try { return this.ask(w, a, m, now, A, inIt); } finally { this.mark = Infinity; }
   }
   private ask(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
@@ -706,10 +714,24 @@ export class ArenaHost {
 
   // ---------------------------------------------------------------- the Master
   /** A competition that follows the real market begins with the session that is running now, or with the next one. What of the session is over already is traded by the
-   *  bots at once, so the clock is right from the start. */
+   *  bots at once (nobody has a position yet), so the clock is right from the start. */
   private follow1st(now: number): Reply {
-    const c = this.s.clock, first = openMs(this.W.def, this.W.date(0)); if (now < first) { c.at = first; c.until = first; } else c.at = first;
-    return { ok: true, msg: now < first ? `It follows the real ${this.W.name} market. It opens on ${this.P.label(0)} at ${this.P.clock(0)} (${this.W.def.zone.split('/').pop()!.replace('_', ' ')} time).` : `It follows the real ${this.W.name} market, which is open now.` };
+    const c = this.s.clock, first = openMs(this.W.def, this.W.date(0)), x = sessionAt(this.W.def, now); c.speed = 1; c.at = first; if (now < first) c.until = first;
+    return { ok: true, msg: x.open > now ? `It follows the real ${this.W.name} market. It opens on ${this.opening(x)}.` : `It follows the real ${this.W.name} market, which is open now.` };
+  }
+  /** "24 Dec at 09:15 (Kolkata time)". */
+  private opening(x: { day: string }) { return `${dayLabel(x.day)} at ${this.P.clock(0)} (${this.W.def.zone.split('/').pop()!.replace('_', ' ')} time)`; }
+  /** Forward time or Real time, at any moment (0.48.0). To Real time: a market day that is running goes on to its close (its speed can still be changed), then the market waits for the next opening of the real one;
+   *  between two days it waits for it at once. Back to Forward time: the day that is running goes on from where it is, and the next one follows at once. The dates on the chart go on from where they are. */
+  private setTime(real: boolean, now: number): Reply {
+    const s = this.s, c = s.clock, name = this.W.name; if ((s.conf.hours === 'real') === real) return { ok: true, msg: 'Saved.' };
+    if (!real) {
+      delete s.conf.hours; delete c.own; if (s.st === 'live' && c.until != null) c.until = Math.min(c.until, now + s.conf.breakMs); if (s.st === 'lobby') return { ok: true, msg: 'Forward time: you open the market when you want.' };
+      this.say('comp', `The Master chose Forward time: the market stays open, and the next market day follows ${s.conf.breakMs ? 'one minute after the close' : 'at once'}.`); return { ok: true, msg: 'Forward time: the market stays open.' };
+    }
+    s.conf.hours = 'real'; if (s.st === 'lobby') return { ok: true, msg: `Real time: once you open it, it follows the real ${name} market.` };
+    if (c.until == null) { c.own = true; this.say('comp', `The Master chose Real time: when this market day is over, the market opens and closes with the real ${name} market.`); return { ok: true, msg: `Real time: this market day goes on to its close, then it follows the real ${name} market.` }; }
+    s.st = 'live'; c.at = now; const x = this.waitReal(now), on = this.opening(x); this.say('comp', `The Master chose Real time: the market opens and closes with the real ${name} market, next on ${on}.`); return { ok: true, msg: `Real time: it opens with the real ${name} market on ${on}.` };
   }
   private master(w: Who, a: string, m: any, now: number): Reply {
     const s = this.s, c = s.clock, A: Acct | undefined = s.accts[String(m.uid ?? '')];
@@ -745,8 +767,9 @@ export class ArenaHost {
           const f = m.vol === null ? this.usual.fut : num(m.vol?.fut), o = m.vol === null ? this.usual.opt : num(m.vol?.opt); if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1000 || o > TURNOVER_MOST.opt) return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString('en-IN')} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString('en-IN')} crore.`);
           if (f !== this.vol.fut || o !== this.vol.opt) { if (f === this.usual.fut && o === this.usual.opt) delete s.conf.vol; else s.conf.vol = { fut: Math.round(f), opt: Math.round(o) }; this.resize(); this.say('comp', `The Master set the size of the market: about ${inr(this.vol.fut)} crore a day in futures and ${inr(this.vol.opt)} crore in options.`); }
         }
-        if (typeof m.timer === 'boolean') { s.conf.breakMs = m.timer ? BREAK_MS : 0; if (!m.timer && s.clock.until != null && s.st === 'live') s.clock.until = Math.min(s.clock.until, now); }
-        return { ok: true, msg: 'Saved.' };
+        if (typeof m.alone === 'boolean' && m.alone !== !!s.conf.alone) { if (m.alone) s.conf.alone = true; else delete s.conf.alone; if (s.st !== 'lobby') this.say('comp', m.alone ? `From now on the market also goes on while nobody is connected, for up to ${ALONE} market days.` : 'From now on the market waits again while nobody is connected.'); }
+        if (typeof m.timer === 'boolean') { s.conf.breakMs = m.timer ? BREAK_MS : 0; if (!m.timer && s.clock.until != null && s.st === 'live' && !this.real) s.clock.until = Math.min(s.clock.until, now); }
+        return m.hours === 'real' || m.hours === 'own' ? this.setTime(m.hours === 'real', now) : { ok: true, msg: 'Saved.' };
       }
     }
     return no('Unknown request.');
@@ -1016,7 +1039,7 @@ export class ArenaHost {
   /** For everybody who is signed in: is there a competition, and what am I in it. */
   hello(w: Who) {
     const s = this.s, A = s.accts[w.uid]; if (s.st === 'ended' && !A && !w.admin) return null;
-    return { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: s.conf.market ?? 'nifty', ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(this.real ? { hours: 'real' as const, until: s.clock.until } : {}),
+    return { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: s.conf.market ?? 'nifty', ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(this.real ? { hours: 'real' as const, until: s.clock.until } : s.clock.own ? { then: 'real' as const } : {}),
       me: A && !A.out ? { role: A.wind ? 'retail' as Role : A.role, cap: A.cap, want: A.want ?? null, ...(A.wind ? { wind: true } : {}) } : null, asked: s.asks[w.uid]?.role ?? null, out: A?.out ?? null, ...(w.admin ? { asks: Object.keys(s.asks).length + this.live().filter(x => x.want).length } : {}) };
   }
   private stepsFrom(T: Today, from: number): { steps: string; ok: boolean } {
@@ -1032,7 +1055,7 @@ export class ArenaHost {
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= 2))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 11, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * this.W.steps : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
@@ -1050,12 +1073,14 @@ export class ArenaHost {
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
     const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
   private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }
 }
 
+/** "24 Dec". */
+const dayLabel = (day: string) => `${day.slice(8)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(day.slice(5, 7)) - 1]}`;
 const FOLLOWS = 'This competition follows the real market: it opens and closes by itself. You can end it at any time.';
 /** What everybody in the market can see. The bots' hidden moves (stop hunts, icebergs, programs) stay hidden. */
 const PUBLIC = new Set(['open', 'news', 'bignews', 'flash', 'cascade', 'liq']);

@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 11 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 12 (23 Dec 2026).
+ *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
+ *        (it opens and closes with the real market); and it can go on while nobody is connected. Signing in no longer holds up orders.
  *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
  *        documents no longer holds up the competitions, and the safe copy of a market is written while the others go on.
  *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
@@ -38,7 +40,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 11;
+var GATE_VERSION = 12;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -92,7 +94,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }; }
+    case 'status': { var open = regOpen_(); return Object.assign({ ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }, req.times ? { times: cacheJson_('times') || [] } : {}); }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -802,11 +804,13 @@ function arena_(s, req) {
   var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
   if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
   W.all = now_() - T0_;
-  if (Math.random() < 0.05) console.log('ar ' + (req.m ? 'request' : req.cur === undefined ? 'list' : 'look') + ' ' + JSON.stringify(W));      // where the time goes, in ms, for about every 20th request: numbers only
+  if (Math.random() < 0.05) note_(req.m ? 'request' : req.cur === undefined ? 'list' : 'look', W);
   return r;
 }
 var T0_ = 0, TIMES_ = {};
-/** Runs f and adds its milliseconds to one of the numbers in the log line. */
+/** Where the time goes, in ms, for about every 20th request: numbers only, the last 60. {"op":"status","times":1} gives them back (version 12; Google does not show the log of a website's requests). */
+function note_(kind, W) { try { var l = cacheJson_('times') || []; l.push([now_(), kind, W.start, W.wait, W.held, W.busy, W.read, W.write, W.props, W.sheet, W.all]); CacheService.getScriptCache().put('times', JSON.stringify(l.slice(-60)), 21600); } catch (x) { /* only for measuring */ } }
+/** Runs f and adds its milliseconds to one of these numbers. */
 function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
@@ -854,14 +858,17 @@ function arDisk_() {
 }
 
 // ---------------------------------------------------------------- activity log (tab "_activity")
-/** One row per event. Best effort: a problem here never stops the request itself. */
-function activity_(who, event, detail) {
+/** One row per event. Best effort: a problem here never stops the request itself. While this request holds the lock the row waits until the lock is free again: the
+ *  spreadsheet takes a second or more, and everybody else would wait for it (version 12). */
+var HELD_ = 0, LATER_ = [];
+function activity_(who, event, detail) { if (HELD_) LATER_.push([now_(), who, event, detail]); else activityRow_(now_(), who, event, detail); }
+function activityRow_(at, who, event, detail) {
   try {
     var ss = ss_(), sh = ss.getSheetByName(ACT_TAB);
     if (!sh) { sh = ss.insertSheet(ACT_TAB, ss.getNumSheets()); sh.appendRow(['time', 'uid', 'user', 'name', 'event', 'detail', 'device']); }
     var name = who.name;
     if (name == null) { var a = accountOf_(who); name = a ? a.name || a.id : ''; who.id = who.id || (a && a.id) || ''; }
-    sh.appendRow([now_(), txt_(who.uid), txt_(who.id || ''), txt_(name), txt_(event), txt_(String(detail || '').slice(0, 200)), txt_(who.sid || '')]);
+    sh.appendRow([at, txt_(who.uid), txt_(who.id || ''), txt_(name), txt_(event), txt_(String(detail || '').slice(0, 200)), txt_(who.sid || '')]);
     var last = sh.getLastRow();
     if (last > ACT_MAX + 500) sh.deleteRows(2, last - 1 - ACT_MAX);
   } catch (x) { /* the log is best effort */ }
@@ -1073,7 +1080,8 @@ function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).set
 function withLock_(fn) {
   var l = LockService.getScriptLock();
   l.waitLock(20000);
-  try { return fn(); } finally { l.releaseLock(); }
+  HELD_++;
+  try { return fn(); } finally { HELD_--; l.releaseLock(); while (!HELD_ && LATER_.length) activityRow_.apply(null, LATER_.shift()); }
 }
 /** One after another for one thing, the documents of one person, while everybody else goes on (version 11). Google has a single lock for the whole script:
  *  it is held only for the moment in which the turn is taken. Before, each save of a document also held up every order of a competition. */
@@ -1089,7 +1097,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 81b798e6dc7f67e6 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 1c598c7c9eebe89f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -8157,8 +8165,25 @@ var MAARG_MP = (function (exports) {
         get inDay() {
             return this.step % this.W.steps;
         }
+        get time() {
+            return this.real ? "real" : this.s.clock.own ? "then" : "own";
+        }
         get real() {
-            return this.s.conf.hours === "real";
+            return this.s.conf.hours === "real" && !this.s.clock.own;
+        }
+        waitReal(t) {
+            const c = this.s.clock, d = this.W.def;
+            let x = sessionAt(d, t);
+            if (x.open <= t)
+                x = sessionAt(d, x.close);
+            c.until = x.open;
+            c.speed = 1;
+            delete c.own;
+            return x;
+        }
+        get alone() {
+            const s = this.s;
+            return s.conf.alone ? 5 * (this.W.DAY * 6e4 / s.clock.speed + s.conf.breakMs) : 0;
         }
         get open() {
             return this.s.st === "live" && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0);
@@ -8185,7 +8210,10 @@ var MAARG_MP = (function (exports) {
                     this.closeDay(c.at);
                     if (s.st !== "live")
                         break;
-                    c.until = this.real ? openMs(this.W.def, this.W.date(this.dayNo)) : c.at + s.conf.breakMs;
+                    if (s.conf.hours === "real")
+                        this.waitReal(c.at);
+                    else
+                        c.until = c.at + s.conf.breakMs;
                 }
                 else if (run === due)
                     break;
@@ -9611,7 +9639,7 @@ var MAARG_MP = (function (exports) {
             this.tick(now);
             if (s.st === "ended")
                 return no("This competition is over.");
-            if (this.real && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
+            if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
                 "join",
                 "end",
                 "leave"
@@ -9846,16 +9874,63 @@ var MAARG_MP = (function (exports) {
             }
         }
         follow1st(now) {
-            const c = this.s.clock, first = openMs(this.W.def, this.W.date(0));
-            if (now < first) {
-                c.at = first;
+            const c = this.s.clock, first = openMs(this.W.def, this.W.date(0)), x = sessionAt(this.W.def, now);
+            c.speed = 1;
+            c.at = first;
+            if (now < first)
                 c.until = first;
-            }
-            else
-                c.at = first;
             return {
                 ok: true,
-                msg: now < first ? `It follows the real ${this.W.name} market. It opens on ${this.P.label(0)} at ${this.P.clock(0)} (${this.W.def.zone.split("/").pop().replace("_", " ")} time).` : `It follows the real ${this.W.name} market, which is open now.`
+                msg: x.open > now ? `It follows the real ${this.W.name} market. It opens on ${this.opening(x)}.` : `It follows the real ${this.W.name} market, which is open now.`
+            };
+        }
+        opening(x) {
+            return `${dayLabel(x.day)} at ${this.P.clock(0)} (${this.W.def.zone.split("/").pop().replace("_", " ")} time)`;
+        }
+        setTime(real, now) {
+            const s = this.s, c = s.clock, name = this.W.name;
+            if (s.conf.hours === "real" === real)
+                return {
+                    ok: true,
+                    msg: "Saved."
+                };
+            if (!real) {
+                delete s.conf.hours;
+                delete c.own;
+                if (s.st === "live" && c.until != null)
+                    c.until = Math.min(c.until, now + s.conf.breakMs);
+                if (s.st === "lobby")
+                    return {
+                        ok: true,
+                        msg: "Forward time: you open the market when you want."
+                    };
+                this.say("comp", `The Master chose Forward time: the market stays open, and the next market day follows ${s.conf.breakMs ? "one minute after the close" : "at once"}.`);
+                return {
+                    ok: true,
+                    msg: "Forward time: the market stays open."
+                };
+            }
+            s.conf.hours = "real";
+            if (s.st === "lobby")
+                return {
+                    ok: true,
+                    msg: `Real time: once you open it, it follows the real ${name} market.`
+                };
+            if (c.until == null) {
+                c.own = true;
+                this.say("comp", `The Master chose Real time: when this market day is over, the market opens and closes with the real ${name} market.`);
+                return {
+                    ok: true,
+                    msg: `Real time: this market day goes on to its close, then it follows the real ${name} market.`
+                };
+            }
+            s.st = "live";
+            c.at = now;
+            const x = this.waitReal(now), on = this.opening(x);
+            this.say("comp", `The Master chose Real time: the market opens and closes with the real ${name} market, next on ${on}.`);
+            return {
+                ok: true,
+                msg: `Real time: it opens with the real ${name} market on ${on}.`
             };
         }
         master(w, a, m, now) {
@@ -10075,12 +10150,20 @@ var MAARG_MP = (function (exports) {
                             this.say("comp", `The Master set the size of the market: about ${inr(this.vol.fut)} crore a day in futures and ${inr(this.vol.opt)} crore in options.`);
                         }
                     }
+                    if (typeof m.alone === "boolean" && m.alone !== !!s.conf.alone) {
+                        if (m.alone)
+                            s.conf.alone = true;
+                        else
+                            delete s.conf.alone;
+                        if (s.st !== "lobby")
+                            this.say("comp", m.alone ? `From now on the market also goes on while nobody is connected, for up to 5 market days.` : "From now on the market waits again while nobody is connected.");
+                    }
                     if (typeof m.timer === "boolean") {
                         s.conf.breakMs = m.timer ? BREAK_MS : 0;
-                        if (!m.timer && s.clock.until != null && s.st === "live")
+                        if (!m.timer && s.clock.until != null && s.st === "live" && !this.real)
                             s.clock.until = Math.min(s.clock.until, now);
                     }
-                    return {
+                    return m.hours === "real" || m.hours === "own" ? this.setTime(m.hours === "real", now) : {
                         ok: true,
                         msg: "Saved."
                     };
@@ -11169,7 +11252,7 @@ var MAARG_MP = (function (exports) {
             return Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: (_a = s.conf.market) !== null && _a !== void 0 ? _a : "nifty" }, s.conf.gen ? { gen: s.conf.gen } : {}), this.real ? {
                 hours: "real",
                 until: s.clock.until
-            } : {}), { me: A && !A.out ? Object.assign({ role: A.wind ? "retail" : A.role, cap: A.cap, want: (_b = A.want) !== null && _b !== void 0 ? _b : null }, A.wind ? { wind: true } : {}) : null, asked: (_d = (_c = s.asks[w.uid]) === null || _c === void 0 ? void 0 : _c.role) !== null && _d !== void 0 ? _d : null, out: (_e = A === null || A === void 0 ? void 0 : A.out) !== null && _e !== void 0 ? _e : null }), w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {});
+            } : s.clock.own ? { then: "real" } : {}), { me: A && !A.out ? Object.assign({ role: A.wind ? "retail" : A.role, cap: A.cap, want: (_b = A.want) !== null && _b !== void 0 ? _b : null }, A.wind ? { wind: true } : {}) : null, asked: (_d = (_c = s.asks[w.uid]) === null || _c === void 0 ? void 0 : _c.role) !== null && _d !== void 0 ? _d : null, out: (_e = A === null || A === void 0 ? void 0 : A.out) !== null && _e !== void 0 ? _e : null }), w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {});
         }
         stepsFrom(T, from) {
             var _a, _b;
@@ -11230,7 +11313,7 @@ var MAARG_MP = (function (exports) {
             if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= 2))
                 return null;
             const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
-                G, speed: s.clock.speed, can: 11, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
+                G, speed: s.clock.speed, can: 12, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
@@ -11336,7 +11419,7 @@ var MAARG_MP = (function (exports) {
                 out.master = Object.assign(Object.assign({ code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 5 }, this.W.inr ? {
                     rates: this.rates,
                     vol: this.vol
-                } : { fx: s.conf.fx }), { timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map((x) => {
+                } : { fx: s.conf.fx }), { timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map((x) => {
                         var _a, _b, _c;
                         return (Object.assign(Object.assign({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap }, x.wind ? { wind: true } : {}), { want: (_a = x.want) !== null && _a !== void 0 ? _a : null, out: (_b = x.out) !== null && _b !== void 0 ? _b : null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - ((_c = this.seen[x.uid]) !== null && _c !== void 0 ? _c : 0) < 3e4, idle: this.step - Math.max(x.last, x.since) }));
                     }) });
@@ -11356,6 +11439,20 @@ var MAARG_MP = (function (exports) {
                 } });
         }
     };
+    const dayLabel = (day) => `${day.slice(8)} ${[
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec"
+    ][Number(day.slice(5, 7)) - 1]}`;
     const FOLLOWS = "This competition follows the real market: it opens and closes by itself. You can end it at any time.";
     const PUBLIC = new Set([
         "open",
@@ -11598,7 +11695,7 @@ var MAARG_MP = (function (exports) {
             const m = Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter((A) => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0) }, s.conf.market ? { market: s.conf.market } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), h.real ? {
                 hours: "real",
                 until: s.clock.until
-            } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
+            } : s.clock.own ? { then: "real" } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
             this.d.cachePut(this.k + ":meta", JSON.stringify(m));
             return m;
         }
@@ -11636,8 +11733,8 @@ var MAARG_MP = (function (exports) {
                         return null;
                     const S = this.safe(), since = () => { var _a; return ((_a = readJson(this.d.logGet(this.at))) !== null && _a !== void 0 ? _a : []).filter((e) => S.id !== x.s.conf.id || e.q > S.q); }, log = q.m ? since() : [];
                     let safe = false, full = 0;
-                    const from = this.idleFrom(now);
-                    if (from != null && x.s.st === "live" && !x.real) {
+                    const idle = this.idleFrom(now), from = idle == null ? null : idle + x.alone;
+                    if (from != null && from < now && x.s.st === "live" && !x.real) {
                         x.waited(from, now);
                         const l2 = q.m ? log : since();
                         l2.push({
@@ -11738,7 +11835,7 @@ var MAARG_MP = (function (exports) {
             return Object.assign(Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.gen ? { gen: m.gen } : {}), m.hours ? {
                 hours: m.hours,
                 until: (_c = m.until) !== null && _c !== void 0 ? _c : null
-            } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
+            } : m.then ? { then: m.then } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
                 out }), w.admin ? { asks: m.asks } : {});
         }
         present(w, now) {
@@ -11904,7 +12001,7 @@ var MAARG_MP = (function (exports) {
                             code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 2 } : {
                             market,
                             fx
-                        }), real ? { hours: "real" } : {});
+                        }), real ? { hours: "real" } : m.alone === true ? { alone: true } : {});
                         const h = ArenaHost.create({
                             conf,
                             before: arenaBefore(hseed, start, price, 130, conf),

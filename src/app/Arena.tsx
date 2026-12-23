@@ -12,6 +12,7 @@ import { shownStamp } from '../core/time';
 import { MARKETS, type MarketId } from '../core/markets';
 import { realNow } from './ArenaControl';
 import { stateWord } from './MarketMenu';
+import { TimeButton } from './TimeChoice';
 import { dayYear, f2, inr, inrWords, lots1, opensWords, sgn } from './format';
 import { useDialog } from './inputs';
 
@@ -45,11 +46,11 @@ export function CupTabs({ cups, now, onPick, more }: { cups: Hello[]; now: strin
 function MarketSwitch({ feed }: { feed: ArenaFeed }) {
   const v = feed.view, [sure, setSure] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(''), n = v.players;
   useEffect(() => { setSure(false); setErr(''); }, [v.st]);
-  if (v.st === 'ended') return null; if (feed.real) return <span className="muted mk-switch" title="This competition opens and closes with the real market. End it in Master Control.">Real time</span>;
+  if (v.st === 'ended') return null;
   const go = async (a: 'start' | 'pause' | 'resume') => { if (busy) return; setBusy(true); setErr(''); const r = await feed.send({ a }); setBusy(false); setSure(false); if (!r.ok) setErr(r.msg ?? 'That did not work.'); };
   return (<span className="mk-switch" role="group" aria-label="Market for all players">
-    {err && <span className="err">{err}</span>}
-    {v.st !== 'live' ? <button type="button" className="btn small primary" disabled={busy} onClick={() => void go(v.st === 'lobby' ? 'start' : 'resume')} title={`Opens the market for ${n === 1 ? 'everybody' : `all ${n} players`} in the same moment`}>{busy ? 'Opening…' : 'Open market'}</button>
+    {err && <span className="err">{err}</span>}{!sure && <TimeButton feed={feed} />}
+    {feed.real ? null : v.st !== 'live' ? <button type="button" className="btn small primary" disabled={busy} onClick={() => void go(v.st === 'lobby' ? 'start' : 'resume')} title={`Opens the market for ${n === 1 ? 'everybody' : `all ${n} players`} in the same moment`}>{busy ? 'Opening…' : 'Open market'}</button>
       : !sure ? <button type="button" className="btn small danger" disabled={busy} onClick={() => setSure(true)} title="Closes the market for all players in the same moment. Nothing is lost: positions, orders and the clock wait until you open it.">{v.until != null ? 'Keep it closed' : 'Close market'}</button>
       : <><span>Close it for {n === 1 ? 'everybody' : `all ${n} players`}?</span><button type="button" className="btn small danger" disabled={busy} onClick={() => void go('pause')}>{busy ? 'Closing…' : 'Yes, close'}</button><button type="button" className="btn small" disabled={busy} onClick={() => setSure(false)}>No</button></>}
   </span>);
@@ -90,7 +91,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
         <div className="comp-body">
           {run.length > 1 && <CupTabs cups={run} now={h?.id ?? null} onPick={id => { setSel(id); setMsg(null); }} />}
           {h ? (<>
-            <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'])}</p>}
+            <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'], h.until)}</p>}{h.then && <p className="note tight">After this market day it opens and closes with the real market.</p>}
             {inIt ? (
               <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market, undefined, h.gen)[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}

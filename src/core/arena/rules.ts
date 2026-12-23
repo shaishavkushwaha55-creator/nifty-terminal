@@ -86,6 +86,8 @@ export const RANGE = 5;
 export const OPTION_RANGE = 5;
 /** Between two market days: closed for a minute with a countdown, or (timer off) the next day opens at once. */
 export const BREAK_MS = 60_000;
+/** Market days that a market in Forward time goes on while nobody is connected, when the Master wants that (0.48.0). Then it waits, so no absence is too long to be worked out afterwards. */
+export const ALONE = 5;
 /** Retail: most option lots held at once. */
 export const RETAIL_OPTION_LOTS = 500;
 /** Market minutes: a control role must trade at least this often, or its controls lock. */

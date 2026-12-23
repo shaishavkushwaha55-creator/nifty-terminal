@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 11 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 12 (23 Dec 2026).
+ *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
+ *        (it opens and closes with the real market); and it can go on while nobody is connected. Signing in no longer holds up orders.
  *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
  *        documents no longer holds up the competitions, and the safe copy of a market is written while the others go on.
  *   v10: competitions that begin now have option prices, nights and trending days like the real NIFTY, and larger limits for the large
@@ -38,7 +40,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 11;
+var GATE_VERSION = 12;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -92,7 +94,7 @@ function doPost(e) {
 function handle_(req) {
   migrate_();
   switch (req.op) {
-    case 'status': { var open = regOpen_(); return { ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }; }
+    case 'status': { var open = regOpen_(); return Object.assign({ ok: true, version: GATE_VERSION, ready: !!getJson_('auth'), signup: open || signupOpen_() || arCodes_().length > 0, open: open }, req.times ? { times: cacheJson_('times') || [] } : {}); }
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
@@ -802,11 +804,13 @@ function arena_(s, req) {
   var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
   if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
   W.all = now_() - T0_;
-  if (Math.random() < 0.05) console.log('ar ' + (req.m ? 'request' : req.cur === undefined ? 'list' : 'look') + ' ' + JSON.stringify(W));      // where the time goes, in ms, for about every 20th request: numbers only
+  if (Math.random() < 0.05) note_(req.m ? 'request' : req.cur === undefined ? 'list' : 'look', W);
   return r;
 }
 var T0_ = 0, TIMES_ = {};
-/** Runs f and adds its milliseconds to one of the numbers in the log line. */
+/** Where the time goes, in ms, for about every 20th request: numbers only, the last 60. {"op":"status","times":1} gives them back (version 12; Google does not show the log of a website's requests). */
+function note_(kind, W) { try { var l = cacheJson_('times') || []; l.push([now_(), kind, W.start, W.wait, W.held, W.busy, W.read, W.write, W.props, W.sheet, W.all]); CacheService.getScriptCache().put('times', JSON.stringify(l.slice(-60)), 21600); } catch (x) { /* only for measuring */ } }
+/** Runs f and adds its milliseconds to one of these numbers. */
 function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
@@ -854,14 +858,17 @@ function arDisk_() {
 }
 
 // ---------------------------------------------------------------- activity log (tab "_activity")
-/** One row per event. Best effort: a problem here never stops the request itself. */
-function activity_(who, event, detail) {
+/** One row per event. Best effort: a problem here never stops the request itself. While this request holds the lock the row waits until the lock is free again: the
+ *  spreadsheet takes a second or more, and everybody else would wait for it (version 12). */
+var HELD_ = 0, LATER_ = [];
+function activity_(who, event, detail) { if (HELD_) LATER_.push([now_(), who, event, detail]); else activityRow_(now_(), who, event, detail); }
+function activityRow_(at, who, event, detail) {
   try {
     var ss = ss_(), sh = ss.getSheetByName(ACT_TAB);
     if (!sh) { sh = ss.insertSheet(ACT_TAB, ss.getNumSheets()); sh.appendRow(['time', 'uid', 'user', 'name', 'event', 'detail', 'device']); }
     var name = who.name;
     if (name == null) { var a = accountOf_(who); name = a ? a.name || a.id : ''; who.id = who.id || (a && a.id) || ''; }
-    sh.appendRow([now_(), txt_(who.uid), txt_(who.id || ''), txt_(name), txt_(event), txt_(String(detail || '').slice(0, 200)), txt_(who.sid || '')]);
+    sh.appendRow([at, txt_(who.uid), txt_(who.id || ''), txt_(name), txt_(event), txt_(String(detail || '').slice(0, 200)), txt_(who.sid || '')]);
     var last = sh.getLastRow();
     if (last > ACT_MAX + 500) sh.deleteRows(2, last - 1 - ACT_MAX);
   } catch (x) { /* the log is best effort */ }
@@ -1073,7 +1080,8 @@ function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).set
 function withLock_(fn) {
   var l = LockService.getScriptLock();
   l.waitLock(20000);
-  try { return fn(); } finally { l.releaseLock(); }
+  HELD_++;
+  try { return fn(); } finally { HELD_--; l.releaseLock(); while (!HELD_ && LATER_.length) activityRow_.apply(null, LATER_.shift()); }
 }
 /** One after another for one thing, the documents of one person, while everybody else goes on (version 11). Google has a single lock for the whole script:
  *  it is held only for the moment in which the turn is taken. Before, each save of a document also held up every order of a competition. */

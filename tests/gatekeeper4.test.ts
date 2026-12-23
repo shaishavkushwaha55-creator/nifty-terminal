@@ -32,11 +32,11 @@ describe('registration without an invite code (0.30.0)', () => {
     w.ar(w.admin, { a: 'create', name: 'Cup', go: true }); const code = w.ar(w.admin, null, { G: -2, ver: -2, fn: 0, bn: -1, mk: 2 }).view.master.code; w.ar(a, { a: 'join', code }); w.ar(b, { a: 'join', code }); expect(JSON.stringify(w.ar(a, null, ALL))).not.toContain('example.com');
   });
   it('the owner can switch it to "invite code only" and back', () => {
-    const w = world(); expect(w.post({ op: 'status' })).toMatchObject({ version: 11, open: true, signup: true }); w.post({ op: 'adminReg', token: w.admin, open: false }); expect(w.post({ op: 'status' })).toMatchObject({ open: false, signup: false }); expect(w.reg('RAHU1234').code).toBe('invite_needed');
+    const w = world(); expect(w.post({ op: 'status' })).toMatchObject({ version: 12, open: true, signup: true }); w.post({ op: 'adminReg', token: w.admin, open: false }); expect(w.post({ op: 'status' })).toMatchObject({ open: false, signup: false }); expect(w.reg('RAHU1234').code).toBe('invite_needed');
     const c = w.post({ op: 'adminInviteCreate', token: w.admin, max: 1, days: 7, note: '' }).invite.code; expect(w.reg('RAHU1234', 'Rahul', { invite: c }).ok).toBe(true); w.post({ op: 'adminReg', token: w.admin, open: true }); expect(w.reg('NEHA5678', 'Neha').ok).toBe(true);
   });
   it('after the update nobody can register without a code from the organizer', () => {
-    const w = world(false); expect(w.post({ op: 'status' })).toMatchObject({ version: 11, open: false, signup: false }); expect(w.reg('RAHU1234').code).toBe('invite_needed'); expect(w.reg('RAHU1234', 'Rahul', { invite: 'ABCD-EFGH' }).code).toBe('bad_invite');
+    const w = world(false); expect(w.post({ op: 'status' })).toMatchObject({ version: 12, open: false, signup: false }); expect(w.reg('RAHU1234').code).toBe('invite_needed'); expect(w.reg('RAHU1234', 'Rahul', { invite: 'ABCD-EFGH' }).code).toBe('bad_invite');
     const c = w.post({ op: 'adminInviteCreate', token: w.admin, max: 1, days: 7, note: '' }).invite.code; expect(w.post({ op: 'status' }).signup).toBe(true); const r = w.reg('RAHU1234', 'Rahul', { invite: c }); expect(r.ok).toBe(true); expect(r.cup).toBeUndefined(); expect(w.post({ op: 'status' }).signup).toBe(false);
   });
   it('the code of the running competition is enough: register and join with one code; not when it is switched off or over', () => {

@@ -40,8 +40,8 @@ describe('the safe copy of a market is written while the others go on', () => {
     for (let i = 0; i < 6; i++) { w.clock.t += 61_000; w.hooks.write = tab => { seen.push(tab + ' ' + w.lock.held + ' ' + w.ar(w.admin, buy()).r.ok); }; expect(w.ar(w.admin, null, { cur: ALL }).view.name).toBe('Cup'); if (i % 2) for (const k of [...w.cache.keys()]) if (k.startsWith('ar')) w.cache.delete(k); }
     expect(seen).toEqual(Array(6).fill('_arena false true')); expect(w.ar(w.admin, null, { cur: ALL }).view.acct.state.pos.FUT.q).toBe(6 * 65);
   });
-  it('a line of numbers about every 20th request, nothing else', () => {
-    const w = world(); w.ar(w.admin, { a: 'create', name: 'Secret Cup', go: true, myRole: 'retail' }); for (let i = 0; i < 400; i++) { w.clock.t += 2500; w.ar(w.admin, i % 9 ? null : buy(), i % 9 ? { cur: ALL } : {}); } const L = w.log.filter(x => x.startsWith('ar ')); expect(L.length).toBeGreaterThan(4); expect(L.length).toBeLessThan(60);
-    for (const x of L) expect(x).toMatch(/^ar (request|look|list) \{("(start|wait|held|busy|read|write|props|sheet|all)":\d+,?)+\}$/);
+  it('about every 20th request notes where its time went: numbers only, the last 60, and only for who asks', () => {
+    const w = world(); w.ar(w.admin, { a: 'create', name: 'Secret Cup', go: true, myRole: 'retail' }); const times = () => w.post({ op: 'status', times: 1 }).times as unknown[][]; expect(times().length).toBeLessThan(2); for (let i = 0; i < 400; i++) { w.clock.t += 2500; w.ar(w.admin, i % 9 ? null : buy(), i % 9 ? { cur: ALL } : {}); } const L = times(); expect(L.length).toBeGreaterThan(4); expect(L.length).toBeLessThan(60);
+    for (const x of L) { expect(x).toHaveLength(11); expect(x[1]).toMatch(/^(request|look|list)$/); for (const n of [x[0], ...x.slice(2)]) expect(typeof n).toBe('number'); } expect(w.post({ op: 'status' })).not.toHaveProperty('times'); expect(w.log.some(x => x.startsWith('ar '))).toBe(false); for (let i = 0; i < 1500; i++) w.ar(w.admin, null, {}); expect(times()).toHaveLength(60);
   });
 });

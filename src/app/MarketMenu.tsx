@@ -17,18 +17,18 @@ export function MarketList({ now, at, onPick, role = 'menuitemradio' }: { now: M
     <b>{d.name}</b><span>{d.full} · {money(d)}</span><small className="mono">{sessionText(d, at)} ({cityOf(shownZone())})</small></button>)}</>);
 }
 
-/** A button with a list below it: Esc, a click outside, arrow keys. */
-function Drop({ label, name, title, menu, children }: { label: string; name: string; title: string; menu: string; children: (close: () => void) => ReactNode }) {
+/** A button with a list below it (or, kind 'dialog', a few settings): Esc, a click outside, arrow keys. */
+export function Drop({ label, name, title, menu, kind = 'menu', className = 'sym-btn', children }: { label: string; name: string; title: string; menu: string; kind?: 'menu' | 'dialog'; className?: string; children: (close: () => void) => ReactNode }) {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null), btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!pos) return; box.current?.querySelector<HTMLElement>('[aria-checked=true]')?.focus();
-    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setPos(null); }, k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setPos(null); btn.current?.focus(); } if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const l = [...box.current!.querySelectorAll('button')], i = l.indexOf(document.activeElement as HTMLButtonElement); l[(i + (e.key === 'ArrowDown' ? 1 : l.length - 1)) % l.length]?.focus(); e.preventDefault(); } };
+    if (!pos) return; box.current?.querySelector<HTMLElement>('[aria-checked=true], input:checked')?.focus();
+    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setPos(null); }, k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setPos(null); btn.current?.focus(); } if (kind === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const l = [...box.current!.querySelectorAll('button')], i = l.indexOf(document.activeElement as HTMLButtonElement); l[(i + (e.key === 'ArrowDown' ? 1 : l.length - 1)) % l.length]?.focus(); e.preventDefault(); } };
     window.addEventListener('pointerdown', h); window.addEventListener('keydown', k, true); return () => { window.removeEventListener('pointerdown', h); window.removeEventListener('keydown', k, true); };
-  }, [pos]);
+  }, [pos, kind]);
   return (<>
-    <button ref={btn} type="button" className="sym-btn" aria-haspopup="menu" aria-expanded={!!pos} aria-label={label} title={title}
-      onClick={() => { const r = btn.current!.getBoundingClientRect(); setPos(pos ? null : { left: Math.max(8, Math.min(r.left, window.innerWidth - 348)), top: r.bottom + 6 }); }}>{name} <span aria-hidden="true">▾</span></button>
-    {pos && createPortal(<div ref={box} className="mk-menu" role="menu" aria-label={menu} style={pos}>{children(() => { setPos(null); btn.current?.focus(); })}</div>, document.body)}
+    <button ref={btn} type="button" className={className} aria-haspopup={kind} aria-expanded={!!pos} aria-label={label} title={title}
+      onClick={() => { const r = btn.current!.getBoundingClientRect(); setPos(pos ? null : { left: Math.max(8, Math.min(r.left, window.innerWidth - (kind === 'menu' ? 348 : 408))), top: r.bottom + 6 }); }}>{name} <span aria-hidden="true">▾</span></button>
+    {pos && createPortal(<div ref={box} className={'mk-menu' + (kind === 'menu' ? '' : ' mk-set')} role={kind} aria-label={menu} style={pos}>{children(() => { setPos(null); btn.current?.focus(); })}</div>, document.body)}
   </>);
 }
 export function MarketMenu({ now, at, onPick }: { now: MarketId; at: number; onPick: (m: MarketId) => void }) {

@@ -28,6 +28,8 @@ interface Props {
   following?: boolean;
   /** Why the market of this device cannot be replaced now (0.30.0): in Multiplayer "Start new market" replaced the player's own SIM market behind his back. */
   notSim?: 'multi' | 'replay' | null;
+  /** The Master, in a competition: Forward time or Real time for everybody in it (0.48.0). */
+  cupTime?: ReactNode;
   /** What goes with the market when a new one starts. */
   trades?: number;
   /** Where the work is saved at the moment (0.33.0). */
@@ -37,7 +39,7 @@ interface Props {
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ start, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ start, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, cupTime, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>(start ?? 'general'), [say, setSay] = useState<string | null>(null);
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -145,6 +147,7 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
             {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} onSounds={() => setTab('sounds')} />}
             {tab === 'sounds' && <SoundsTab prefs={soundPrefsOf(settings.sounds, settings.alerts)} onChange={s => onChange({ ...settings, sounds: s })} />}
             {tab === 'simulation' && (<>
+              {cupTime}
               <h3>SIM market hours</h3>
               <p className="note">Like {def.name}: each session runs {def.id === 'nifty' ? '09:15 to 15:30 Indian time on trading days' : '9:30 to 16:00 New York time on US trading days, and to 13:00 on days that close early'}. The market opens at real-time speed every time you open the terminal and keeps running until you press Pause.</p>
               <form onSubmit={saver('break', breakOk && Number(breakSec) !== settings.sim.breakSec, () => onChange({ ...settings, sim: { ...settings.sim, breakSec: Number(breakSec) } }))}>
