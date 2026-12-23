@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.48.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.48.1 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -33,6 +33,10 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Ek ya do chart, side panel chhupana, full screen | Keep | HTF + execution TF saath dekhne ke liye. |
 | Time axis | Improve ✓ | Har naye din ki pehli candle par taareekh. Pehle zyada tar dinon mein nahi aati thi. |
 | Drawing ki patti (group wale tools, magnet, templates, undo…) | Improve ✓ | 0.32.0: 41 naye tool, TradingView jaise group. 768 px laptop par Undo, Redo, Hide, Delete dikhte hi nahi the. Ab har height mein sab dikhte hain. |
+| Template button (0.48.1) | Naya ✓ | TradingView jaisa: drawing select karo, bar ka pehla button. Look naam se save (likhe text ke saath), default banao, ya saved template lagao. Pehle ⋯ ke andar chhupa tha. |
+| Templates ki Import, file, link (0.48.1) | Naya ✓ | TradingView wale 42 templates isi se aaye. Dost ko bhi link de sakte ho; trades ya paisa isme nahi hota. |
+| Patch ke rang (0.48.1) | Naya ✓ | Target aur stop zone ka rang aapka. ₹ ka hisaab hara aur laal hi rehta hai. |
+| Candle ke neeche N, F, O (0.48.1) | Improve ✓ | News, flash move, din ka open. Daily par har candle ke neeche letter aata tha. Ab band; Chart settings → Symbol se on, 1 ghante tak ke chart par. |
 | Favourites bar | Improve ✓ | Phone par sabse nayi candle iske peechhe chhup jaati thi. |
 | Long / Short patch | Keep | Aapke system ka dil: entry, TP, SL, lots, ₹ RR ek jagah. |
 | Band trade ke patch | Improve ✓ | Pehle 15:15 tak chart dhakte the. Ab entry se exit tak chhota box aur uska ₹. |

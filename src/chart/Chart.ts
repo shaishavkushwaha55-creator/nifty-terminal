@@ -11,9 +11,9 @@ import { drawSwitches, drawTrades, hitSwitch, hitTrade, layoutSwitches, type Pat
 export type { TradeMark } from './tradeLines';
 import { MON as MON_, WD, shownZone, two, wallOf } from '../core/time';
 import { geoOf, movePatchHandle, movePatchSide, patchProgress, pts as ptsText, sinceFill } from '../core/patch';
-import { boxesOverlap, dashOf, hasTextPos, isBox, isFree, isLiney, isMark, isPatch, isTimeOnly, KIND_STYLE, spanText, textPosOf, constrain45, extendRay, fibPrice, gannPrice, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, tickP, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
+import { alphaOf, SL_COL, TP_COL, boxesOverlap, dashOf, hasTextPos, isBox, isFree, isLiney, isMark, isPatch, isTimeOnly, KIND_STYLE, spanText, textPosOf, constrain45, extendRay, fibPrice, gannPrice, gOfIndex, indexOfG, isLocked, levelsOf, levelText, magnetPrice, moveRectCorner, newId, optOf, tickP, tlevelsOf, toolPoints, visibleOn, type Anchor, type Drawing, type DrawingSet, type DrawStyle, type Level, type MagnetMode, type Pt, type ToolDefault, type ToolKind } from './drawings';
 
-import { axisValue, dashFor, heikinAshi, lookOf, makeScale, priceOfAxis, RANGES, type ChartType, type FullLook, type LookColors, type OHLC, type Scale } from './look';
+import { axisValue, dashFor, heikinAshi, lookOf, makeScale, priceOfAxis, RANGES, seenOn, type ChartType, type FullLook, type LookColors, type OHLC, type Scale } from './look';
 import { figureOf, moveGrip, simplify, tidyPoints, type BarSet, type Fig, type FigEnv } from './tools';
 import { boxOf, cornerCursor, emptyShape, MOUSE, moveEdge, nudgeStep, pickZone, smallestFill, squareFrom, TOUCH, type Box, type Candidate, type Edge, type Pick as Hit, type Shape } from './hit';
 
@@ -74,7 +74,7 @@ export interface PatchView {
 export type TradeAction = { op: 'tp' | 'sl'; key: string; level?: number | null } | { op: 'price'; key: string; level: number; tp?: number; sl?: number } | { op: 'close'; key: string }
   /** a switch of its patch (0.40.0): a real order at that side, or only the drawing; and the patch itself on the chart or not */
   | { op: 'live'; key: string; kind: 'tp' | 'sl'; on: boolean } | { op: 'patch'; key: string; on: boolean };
-export const TP_COL = '#089981', SL_COL = '#f23645';
+export { TP_COL, SL_COL };
 /** Black or white text, whichever can be read on this colour (a white line has a white tag). */
 const inkOn = (col: string) => { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(col); if (!m) return '#fff'; const [r, g, b] = m.slice(1).map(x => parseInt(x, 16)); return r * 0.299 + g * 0.587 + b * 0.114 > 170 ? '#10131a' : '#fff'; };
 const GRIP = '#2962ff';
@@ -410,11 +410,13 @@ export class Chart {
       }
       ctx.stroke();
     }
-    for (let i = i0; i <= i1; i++) {
+    // 0.48.1: off unless the user wants them (Chart settings), and up to the 1-hour chart: a day has an open and some news every time, so there every candle had a letter
+    const letters = K.marks && typeof st.tf === 'number' && st.tf <= 60;
+    if (letters || st.xray) for (let i = i0; i <= i1; i++) {
       const b = B[i]; if (!b.ev || !b.ev.length) continue;
       const x = this.xOfI(i); ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textAlign = 'center';
       const pub = b.ev.includes('flash') ? 'F' : b.ev.includes('news') || b.ev.includes('bignews') ? 'N' : b.ev.includes('open') ? 'O' : '';
-      if (pub) { ctx.fillStyle = C.you; ctx.fillText(pub, x, Math.min(G.bot + 14, this.yOfP(b.l) + 14)); }   // N news, F flash move, O open
+      if (pub && letters) { ctx.fillStyle = C.you; ctx.fillText(pub, x, Math.min(G.bot + 14, this.yOfP(b.l) + 14)); }   // N news, F flash move, O open
       if (st.xray && view.bw >= 5) { const k = ['push', 'absorb', 'ice', 'leak'].filter(e => b.ev!.includes(e)).pop(); if (k) { ctx.fillStyle = C.hf; ctx.fillText(({ push: 'P', absorb: 'A', ice: 'I', leak: 'L' } as any)[k], x, Math.max(10, this.yOfP(b.h) - 8)); } }
       ctx.textAlign = 'left';
     }
@@ -447,7 +449,7 @@ export class Chart {
     ov.forEach(o => tag(o.p, o.color || C.you, K.scale === 'linear' || K.scale === 'log' ? this.fmt0(o.p) : undefined));
     for (const d of this.visibleDrawings()) {                       // price tags for horizontal lines and the selected drawing
       if (isPatch(d.kind)) {                                           // selected patch: entry, TP and SL on the axis
-        if (this.sel.length === 1 && d.id === this.sel[0]) { tag(d.pts[0].p, C.lbl); tag(d.pts[1].p, TP_COL); tag(d.pts[2].p, SL_COL); }
+        if (this.sel.length === 1 && d.id === this.sel[0]) { tag(d.pts[0].p, C.lbl); { const q = this.patchCols(d); tag(d.pts[1].p, q.tp); tag(d.pts[2].p, q.sl); } }
         continue;
       }
       const ps = d.kind === 'hline' || d.kind === 'hray' || d.kind === 'cross' ? [d.pts[0].p] : this.sel.length === 1 && d.id === this.sel[0] && !isFree(d.kind) && !isTimeOnly(d.kind) && d.pts.length < 9 ? d.pts.map(q => q.p) : [];
@@ -691,10 +693,16 @@ export class Chart {
       ctx.save(); ctx.fillStyle = '#2962ff'; ctx.globalAlpha = 0.12; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 0.9; ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w, h); ctx.restore();
     }
   }
-  private drawOne(d: Drawing, sel: boolean) {
-    const { ctx, G } = this, s = d.style, P = this.pxs(d);
+  /** Black on a dark chart and white on a light one are painted in the chart's ink (0.48.1, look.ts seenOn): the drawing itself keeps its colour. */
+  private inked(d: Drawing): Drawing {
+    const { bg, ink } = this.C, see = (c: string) => seenOn(c, bg, ink), s = d.style, lv = (l?: Level[]) => (l?.some(x => see(x.color) !== x.color) ? l.map(x => ({ ...x, color: see(x.color) })) : l);
+    const color = see(s.color), textColor = s.textColor && see(s.textColor), fillColor = s.fillColor && see(s.fillColor), levels = lv(d.levels), tlevels = lv(d.tlevels);
+    return color === s.color && textColor === s.textColor && fillColor === s.fillColor && levels === d.levels && tlevels === d.tlevels ? d : { ...d, levels, tlevels, style: { ...s, color, textColor, fillColor } };
+  }
+  private drawOne(d0: Drawing, sel: boolean) {
+    const d = this.inked(d0), { ctx, G } = this, s = d.style, P = this.pxs(d);
     ctx.save();
-    const alpha = Math.max(0.05, Math.min(1, s.opacity ?? 1));
+    const alpha = alphaOf(d);
     ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(dashOf(s)); ctx.globalAlpha = alpha;
     const line = (a: Pt, b: Pt) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
     const [a, b] = P;
@@ -717,8 +725,9 @@ export class Chart {
       }
       case 'text': {
         const q = this.textBox(d, a); ctx.font = this.textFont(d); ctx.textBaseline = 'bottom';
-        ctx.fillStyle = s.textColor ?? s.color;
-        ctx.fillText(d.text || 'Text', a.x, a.y);
+        if (optOf(d, 'bg')) { ctx.globalAlpha = Math.max(0, Math.min(1, Number(optOf(d, 'bgo')) / 100)); ctx.fillStyle = String(optOf(d, 'bgc')); ctx.beginPath(); ctx.roundRect(q.x0 - 2, q.y0, q.x1 - q.x0 + 4, q.y1 - q.y0, 3); ctx.fill(); }      // 0.48.1
+        ctx.globalAlpha = s.textOpacity ?? alpha; ctx.fillStyle = s.textColor ?? s.color;
+        ctx.fillText(d.text || 'Text', a.x, a.y); ctx.globalAlpha = alpha;
         if (sel || this.hover?.id === d.id) { ctx.globalAlpha = sel ? 0.9 : 0.5; ctx.strokeStyle = GRIP; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.strokeRect(q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0); ctx.globalAlpha = alpha; }
         break;
       }
@@ -857,8 +866,10 @@ export class Chart {
   /** Small tags drawn in this frame: a new one goes below the ones already there instead of over them. */
   private tags: Box[] = [];
   private tagPaint: (() => void)[] = [];
+  /** The two colours of a patch (0.48.1): its own, else the default the user saved for that direction, else green and red. */
+  private patchCols(d: Drawing) { const own = this.toolDefaults[d.kind]?.opt, of = (k: 'tp' | 'sl', def: string) => seenOn(String(d.opt?.[k] ?? own?.[k] ?? def), this.C.bg, this.C.ink); return { tp: of('tp', TP_COL), sl: of('sl', SL_COL) }; }
   private drawPatch(d: Drawing, sel: boolean) {
-    const { ctx, C } = this, b = this.patchBox(d), v = this.patchView?.(d) ?? null, inTrade = !!d.patch?.inTrade;
+    const { ctx, C } = this, b = this.patchBox(d), col2 = this.patchCols(d), v = this.patchView?.(d) ?? null, inTrade = !!d.patch?.inTrade;
     const a = inTrade || sel ? 1 : 0.6, w = Math.max(1, b.x1 - b.x0);
     ctx.setLineDash([]);
     // 0.40.0: a side that is only drawn is faded with a dashed edge; one with a real order is solid (and its switch says LIVE); a trade that is over looks as before
@@ -869,8 +880,8 @@ export class Chart {
       ctx.globalAlpha = live ? 1 : sel ? 0.9 : 0.6; if (!live) ctx.setLineDash([4, 4]); ctx.strokeRect(b.x0 + 0.5, top + 0.5, w - 1, Math.max(0, h - 1)); ctx.setLineDash([]);
       if (live) { ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(b.x0, y); ctx.lineTo(b.x1, y); ctx.stroke(); ctx.lineWidth = 1; }
     };
-    const L = v?.live, slCol = v?.slLock ? '#ffb020' : SL_COL, over = !!d.patch?.closed;
-    zone(b.yT, TP_COL, over ? null : !!L?.tp); zone(b.yS, slCol, over ? null : !!L?.sl);
+    const L = v?.live, slCol = v?.slLock ? '#ffb020' : col2.sl, over = !!d.patch?.closed;
+    zone(b.yT, col2.tp, over ? null : !!L?.tp); zone(b.yS, slCol, over ? null : !!L?.sl);
     if (L) for (const [kind, y] of [['tp', b.yT], ['sl', b.yS]] as const) this.switches.push({ id: d.id, key: L.key, kind, x: b.x0, y, live: L[kind], busy: kind === 'tp' ? L.busyTp : L.busySl, can: L.can, ...(kind === 'sl' && v?.slLock && L.sl ? { lock: true } : {}) });
     const decided = this.patchProgressDraw(d, b, v, sel);
     ctx.globalAlpha = a;
@@ -905,11 +916,11 @@ export class Chart {
       ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText(l1, x + tw / 2, cy - 7);
       ctx.fillStyle = pos ? TP_COL : SL_COL; ctx.fillText(l2, x + tw / 2, cy + 8); ctx.textAlign = 'left';
     };
-    for (const [g, yZ, col] of [[v.tpAvgG, b.yT, TP_COL], [v.slAvgG, b.yS, SL_COL]] as [number | null, number, string][]) {   // average time to TP / SL
+    for (const [g, yZ, col] of [[v.tpAvgG, b.yT, col2.tp], [v.slAvgG, b.yS, col2.sl]] as [number | null, number, string][]) {   // average time to TP / SL
       if (g == null) continue; const x = this.px({ g, p: 0 }).x; if (x <= b.x0 || x >= b.x1) continue;
       ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, b.yE); ctx.lineTo(x, yZ); ctx.stroke(); ctx.setLineDash([]);
     }
-    label(b.yT, v.tpL1, v.tpL2, v.tpPos, TP_COL); label(b.yS, v.slL1, v.slL2, v.slPos, SL_COL);
+    label(b.yT, v.tpL1, v.tpL2, v.tpPos, col2.tp); label(b.yS, v.slL1, v.slL2, v.slPos, col2.sl);
     ctx.font = '700 10.5px Manrope, Inter, sans-serif';                                              // contract chip on the entry line
     const mode = ` ${v.chipMode} `, cw = ctx.measureText(v.chip).width + ctx.measureText(mode).width + 22, cx = v.live ? Math.max(4, Math.min(b.x0 + 4, this.G.pw - cw - 4)) : b.x0 + 4, cy = v.live ? Math.max(this.G.top + 12, b.top - 15) : b.yE;      // a trade has its own line and label at the entry: there the chip is a title over the patch
     ctx.fillStyle = C.bg; ctx.fillRect(cx, cy - 10, cw, 20);
@@ -928,7 +939,7 @@ export class Chart {
    *  - when TP or SL trades first: that line lights up with a badge, and the rest of the patch dims (it no longer counts);
    *  - before price trades at the entry of an idea patch: nothing fills, the panel says "entry pending". */
   private patchProgressDraw(d: Drawing, b: { x0: number; x1: number; yE: number; yT: number; yS: number; top: number; bot: number }, v: PatchView | null, sel: boolean): 'tp' | 'sl' | 'both' | null {
-    const { ctx, C } = this, feed = this.feed;
+    const { ctx, C } = this, feed = this.feed, col2 = this.patchCols(d);
     const geo = sinceFill(geoOf(d.kind as 'long' | 'short', d.pts), d.patch), up = geo.side === 'long', dir = up ? 1 : -1, out = this.endedAt(d); if (out != null) geo.g1 = Math.min(geo.g1, Math.max(geo.g0 + 1, out + 1));      // what came after the exit does not count
     const m1 = feed.bars(1 as TF), last1 = m1.bars[m1.n - 1]; if (!last1) return null;
     const lo1 = lowerG(m1.bars, m1.n, geo.g0), hi1 = lowerG(m1.bars, m1.n, geo.g1);
@@ -946,7 +957,7 @@ export class Chart {
     const dark = parseInt(C.bg.slice(1, 3), 16) < 128, a = Math.abs(geo.tp - geo.en), bb = Math.abs(geo.sl - geo.en);
     const xHitEnd = iEnd >= iE ? Math.min(b.x1, this.xOfI(iEnd) + bw / 2) : b.x0;
     // the two water levels, step by step on this timeframe's candles (capped at TP / SL, after the entry, until the hit)
-    for (const [dist, toward, col, lvl] of [[a, 1, TP_COL, geo.tp], [bb, -1, SL_COL, geo.sl]] as [number, number, string, number][]) {
+    for (const [dist, toward, col, lvl] of [[a, 1, col2.tp, geo.tp], [bb, -1, col2.sl, geo.sl]] as [number, number, string, number][]) {
       if (iEnd < iE || !(dist > 0) || (lvl - geo.en) * dir * toward <= 0) continue;                       // a stop beyond the entry (or a target before it) has no way to fill
       let run = 0; const steps: [number, number, number][] = [];
       for (let i = iE; i <= iEnd; i++) {
@@ -994,7 +1005,7 @@ export class Chart {
       return pr.decided;
     }
     if (pr.nowPct != null && running) {                                                     // running: NIFTY now through the patch
-      const xNow = Math.min(b.x1, this.xOfI(NB - 1)), yNow = this.yOfP(feed.spot()), toTP = pr.nowPct >= 0, col = toTP ? TP_COL : SL_COL;
+      const xNow = Math.min(b.x1, this.xOfI(NB - 1)), yNow = this.yOfP(feed.spot()), toTP = pr.nowPct >= 0, col = toTP ? col2.tp : col2.sl;
       ctx.save(); ctx.strokeStyle = '#7c6cff'; ctx.globalAlpha = 0.7; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
       ctx.beginPath(); ctx.moveTo(xNow, b.top); ctx.lineTo(xNow, b.bot); ctx.stroke();
       ctx.strokeStyle = col; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.moveTo(xNow, yNow); ctx.lineTo(b.x1, yNow); ctx.stroke(); ctx.setLineDash([]);
@@ -1066,7 +1077,7 @@ export class Chart {
       ctx.textBaseline = 'top'; ctx.fillText(t, x, y1 + 3);
     }
     ctx.textAlign = 'left';
-    ctx.strokeStyle = s.color; ctx.setLineDash([]); ctx.globalAlpha = alpha; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1;
+    if (optOf(d, 'frame')) { ctx.strokeStyle = s.color; ctx.setLineDash([]); ctx.globalAlpha = alpha; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); } ctx.globalAlpha = 1;
   }
   private textFont(d: Drawing) { const s = d.style; return `${s.italic ? 'italic ' : ''}${s.bold === false ? 400 : s.bold ? 800 : 600} ${s.textSize ?? 12 + s.width}px Manrope, Inter, sans-serif`; }
   /** The box around a text drawing, from the font it is written in (before 0.29.0 a big text could only be grabbed at its foot). */
@@ -1175,6 +1186,7 @@ export class Chart {
     const { ctx } = this;
     ctx.save(); ctx.setLineDash([]);
     const pos = textPosOf(d), onLine = hasTextPos(d.kind) && (d.kind === 'vline' ? pos.h === 'center' : d.kind !== 'rect' && pos.v === 'middle');
+    ctx.globalAlpha = d.style.textOpacity ?? (alphaOf(d) || 1);      // a zone without a border still has its words
     if (onLine) { const a0 = ctx.globalAlpha; ctx.globalAlpha = 1; ctx.fillStyle = this.C.bg; ctx.fillRect(r.x - 4, r.y - 1, r.w + 8, r.h + 1); ctx.globalAlpha = a0; }   // the line breaks around the text
     ctx.font = this.labelFont(d); ctx.textBaseline = 'top'; ctx.fillStyle = d.style.textColor ?? d.style.color;
     ctx.fillText(d.text || '', r.x, r.y + 1); ctx.restore();
@@ -1189,7 +1201,7 @@ export class Chart {
     const pts = n === 1 ? [raw[0]] : tidyPoints(c.kind, raw); if (pts.length < (n > 0 ? n : 2)) { this.draw(); return; }         // two clicks at one place are not a drawing
     const now = new Date().toISOString();
     const keep = this.stay && !isPatch(c.kind);
-    const os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); if (!keep) this.oneShot = null;
+    const picked = !!this.oneShot, os: Chart['oneShot'] = this.oneShot ?? this.defaultFor(c.kind); if (!keep) this.oneShot = null;
     const d: Drawing = { id: newId(), kind: c.kind, pts, style: { ...(os?.style ?? this.style) }, folder: null,
       hidden: false, locked: false, tfs: null, tf0: this.st.tf, created: now, updated: now };
     if (os?.extend) d.extend = true;
@@ -1201,7 +1213,7 @@ export class Chart {
     if (os?.reverse) d.reverse = true;
     if (os?.textH) d.textH = os.textH;
     if (os?.textV) d.textV = os.textV;
-    if (os?.opt) d.opt = { ...os.opt };
+    if (os?.opt && (picked || !isPatch(c.kind))) d.opt = { ...os.opt };      // a patch without colours of its own follows the default, also later (patchCols)
     if (isPatch(c.kind) && this.patchFactory) Object.assign(d, this.patchFactory(c.kind, c.pts[0]));
     if (keep) { this.ds.add(d); this.draw(); return; }               // stay in drawing mode: the next click starts the next one
     this.ds.add(d); this.select(d.id); done();

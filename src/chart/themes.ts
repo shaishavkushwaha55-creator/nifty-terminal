@@ -1,5 +1,6 @@
 // Chart and app themes (from the approved design: Graphite, Paper, Midnight, Contrast).
 import type { ChartColors, ThemeName } from '../core/storage/schemas';
+import { isLight, readOn } from './look';
 
 export interface ChartPalette {
   bg: string; grid: string; text: string; axis: string; up: string; dn: string; cross: string;
@@ -17,10 +18,15 @@ export const THEME_NAMES: { id: ThemeName; label: string }[] = [
   { id: 'graphite', label: 'Graphite' }, { id: 'paper', label: 'Paper' }, { id: 'midnight', label: 'Midnight' }, { id: 'contrast', label: 'Contrast' }
 ];
 
+/** The chart's background and ink now, for small pictures of a drawing's look outside the chart (0.48.1). */
+export const onChart = { bg: '#ffffff', ink: '#111318', /** the panels follow the theme, whatever background the chart has */ theme: 'graphite' as ThemeName };
+/** A drawing's colour as words or a sign on a panel: black on a dark panel could not be read. */
+export const onPanel = (c: string) => (onChart.theme === 'paper' ? readOn(c, '#f6f7fa', '#14171f') : readOn(c, '#171b22', '#e7eaf0'));
 export function palette(theme: ThemeName, custom: Partial<ChartColors> | null): ChartPalette {
   const p = { ...BASE[theme] };
   if (custom) {
-    if (custom.bg) p.bg = custom.bg;
+    // 0.48.1: a light background on a dark theme (or the other way round) brings the words and marks of a light theme along: white words were lost on it
+    if (custom.bg) { if (isLight(custom.bg) !== isLight(p.bg)) { const { up, dn, ...o } = BASE[isLight(custom.bg) ? 'paper' : 'graphite']; void up; void dn; Object.assign(p, o); } p.bg = custom.bg; }
     if (custom.grid) p.grid = custom.grid;
     if (custom.text) p.text = custom.text;
     if (custom.up) p.up = custom.up;

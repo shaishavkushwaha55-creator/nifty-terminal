@@ -1,14 +1,15 @@
 // Drawing settings (0.18.0): TradingView-like window for one drawing, opened by double-clicking it or with ⚙ in the
 // selection bar. Tabs: Style, Text, Coordinates, Visibility. Changes show at once; Cancel puts everything back (one
-// undo step), OK keeps them (also one undo step). "Save as default" makes this look the start of every new drawing of
-// the same tool; "Use default" gives this drawing that look.
+// undo step), OK keeps them (also one undo step). Template (0.48.1, TemplateMenu.tsx): save the look under a name or as the default of the
+// tool, go back to that default, or take a saved look.
 import { CLASS_SPAN, tfClass, tfName } from '../chart/timeframes';
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { cityOf, shownZone, utcOf } from '../core/time';
 import type { Market } from '../core/sim/market';
-import { TOOL_OPTIONS, canExtend, canExtendSides, hasLevels, hasTextPos, hasZoneFill, isFree, isMark, isTimeOnly, optOf, toolPoints, isLocked, lineOf, textPosOf, toolLabel, type OptValue, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
+import { TOOL_OPTIONS, canExtend, canExtendSides, defaultFrom, defaultPatch, presetPatch, type Preset, hasLevels, hasTextPos, hasZoneFill, isFree, isMark, isTimeOnly, optOf, toolPoints, isLocked, lineOf, textPosOf, toolLabel, type OptValue, type DrawStyle, type Drawing, type DrawingSet, type TextH, type TextV, type ToolDefault, type ToolKind } from '../chart/drawings';
 import { TF_LIST } from './format';
 import { NumBox, useDialog } from './inputs';
+import { TemplateMenu } from './TemplateMenu';
 
 /** Enter in a coordinate box applies it, like leaving the box. */
 const enterDone = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') e.currentTarget.blur(); };
@@ -23,18 +24,19 @@ const pointNames = (k: ToolKind, n: number) => (isFree(k) ? [] : toolPoints(k) =
 
 interface Props {
   ds: DrawingSet; id: string; version: number; tab: SettingsTab; mk: Market;
-  defaults: Partial<Record<ToolKind, ToolDefault>>; base: DrawStyle;
+  defaults: Partial<Record<ToolKind, ToolDefault>>;
   onDefaults: (d: Partial<Record<ToolKind, ToolDefault>>) => void;
   onLevels: () => void; onClose: () => void;
+  presets: Preset[]; onPresets: (l: Preset[]) => void; favorites: string[]; onFavorites: (f: string[]) => void;
 }
 
-export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base, onDefaults, onLevels, onClose }: Props) {
+export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, onDefaults, onLevels, onClose, presets, onPresets, favorites, onFavorites }: Props) {
   void version;
   const [tab, setTab] = useState<SettingsTab>(tab0);
   const changed = useRef(false);
   const d = ds.items[id];
   const [coordErr, setCoordErr] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null), [tpl, setTpl] = useState(false);
   const [empty, setEmpty] = useState(false);                      // the text box of a Text drawing was emptied: the chart keeps the last text
   const cancelRef = useRef<() => void>(onClose);
   const dlg = useDialog(() => cancelRef.current());               // Esc works at once, not only after a click in the window (0.26.3)
@@ -44,9 +46,6 @@ export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base
   const setStyle = (p: Partial<DrawStyle>) => apply({ style: { ...s, ...p, ...(p.line ? { dash: p.line !== 'solid' } : {}) } });
   const cancel = () => { if (changed.current) ds.undo(); onClose(); };
   cancelRef.current = cancel;
-  const lookOf = (): ToolDefault => ({ style: { ...s }, ...(canExtendSides(k) ? { extendLeft: !!d.extendLeft, extendRight: !!d.extendRight } : {}), ...(canExtend(k) ? { extend: !!d.extend } : {}), ...(d.opt && TOOL_OPTIONS[k] ? { opt: { ...d.opt } } : {}),
-    ...(hasLevels(k) && d.levels ? { levels: d.levels.map(l => ({ ...l })) } : {}), ...(k === 'gann' && d.tlevels ? { tlevels: d.tlevels.map(l => ({ ...l })) } : {}), ...(d.reverse ? { reverse: true } : {}),
-    ...(hasTextPos(k) && d.textH ? { textH: d.textH } : {}), ...(hasTextPos(k) && d.textV ? { textV: d.textV } : {}) });
   const names = pointNames(k, d.pts.length), words = k === 'text' || k === 'note' || k === 'callout', noText = k === 'plabel' || k === 'icon' || k === 'range' || k === 'prange' || k === 'drange';
   const tabs: [SettingsTab, string][] = [['style', 'Style'], ...(k === 'range' || k === 'prange' || k === 'drange' ? [] : [['text', noText ? 'Size' : 'Text']] as [SettingsTab, string][]), ...(names.length ? [['coords', 'Coordinates']] as [SettingsTab, string][] : []), ['visibility', 'Visibility']];
   const setOpt = (key: string, v: OptValue) => apply({ opt: { ...d.opt, [key]: v } });
@@ -74,7 +73,7 @@ export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base
           {tab === 'style' && (<>
             {hasLine(k) && <fieldset className="ds-set"><legend>Line</legend>
               <div className="ds-row"><label>Colour <input type="color" value={s.color} disabled={locked} onChange={e => setStyle({ color: e.target.value })} /></label>
-                <label className="ds-grow">Opacity <input type="range" min={10} max={100} step={5} value={pct(s.opacity, 1)} disabled={locked} onChange={e => setStyle({ opacity: Number(e.target.value) / 100 })} aria-label="Line opacity" /><span className="mono">{pct(s.opacity, 1)}%</span></label></div>
+                <label className="ds-grow">Opacity <input type="range" min={hasZoneFill(k) && s.fill ? 0 : 10} max={100} step={5} value={pct(s.opacity, 1)} disabled={locked} onChange={e => setStyle({ opacity: Number(e.target.value) / 100 })} aria-label="Line opacity" /><span className="mono">{pct(s.opacity, 1)}%</span></label></div>
               {hasWidth(k) && <div className="ds-row"><span className="ds-lbl">{k === 'upm' || k === 'dnm' ? 'Size' : 'Width'}</span>
                 <div className="seg" role="group" aria-label="Line width">{([1, 2, 3, 4] as const).map(w => <button key={w} className={s.width === w ? 'on' : ''} aria-pressed={s.width === w} disabled={locked} onClick={() => setStyle({ width: w })}>{w}px</button>)}</div></div>}
               {!isMark(k) && k !== 'marker' && <div className="ds-row"><span className="ds-lbl">Style</span>
@@ -115,6 +114,7 @@ export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base
               <label className="check"><input type="checkbox" checked={!!s.italic} disabled={locked} onChange={e => setStyle({ italic: e.target.checked })} /> Italic</label>
               <label>Colour <input type="color" value={s.textColor ?? s.color} disabled={locked} onChange={e => setStyle({ textColor: e.target.value })} /></label>
             </div>
+            {k !== 'icon' && k !== 'plabel' && <div className="ds-row"><label className="ds-grow">Opacity <input type="range" min={10} max={100} step={5} value={pct(s.textOpacity, s.opacity || 1)} disabled={locked} onChange={e => setStyle({ textOpacity: Number(e.target.value) / 100 })} aria-label="Text opacity" /><span className="mono">{pct(s.textOpacity, s.opacity || 1)}%</span></label></div>}
             {hasTextPos(k) && (() => {
               const pos = textPosOf(d);
               const H: [TextH, string][] = k === 'vline' ? [['left', 'Left'], ['center', 'On line'], ['right', 'Right']] : [['left', 'Left'], ['center', 'Center'], ['right', 'Right']];
@@ -151,9 +151,9 @@ export function DrawingSettings({ ds, id, version, tab: tab0, mk, defaults, base
           </fieldset>}
         </div>
         <div className="ds-foot">
-          <button className="btn small" disabled={locked} onClick={() => { onDefaults({ ...defaults, [k]: lookOf() }); setSaved(`Saved: new ${toolLabel(k).toLowerCase()}s start like this.`); }} title={`New ${toolLabel(k).toLowerCase()}s start with this look`}>Save as default</button>
-          <button className="btn small" disabled={locked} onClick={() => { const t = defaults[k]; apply({ style: { ...base, ...(t?.style ?? {}) } as DrawStyle, ...(t && canExtendSides(k) ? { extendLeft: !!t.extendLeft, extendRight: !!t.extendRight } : {}), ...(t && canExtend(k) ? { extend: !!t.extend } : {}), ...(TOOL_OPTIONS[k] ? { opt: t?.opt ? { ...t.opt } : undefined } : {}), ...(hasLevels(k) ? { levels: t?.levels?.map(l => ({ ...l })), reverse: !!t?.reverse } : {}) }); }}
-            title={defaults[k] ? 'Give this drawing the saved default look' : 'Give this drawing the normal look'}>Use default</button>
+          <span className="cs-tpl"><button className="btn" aria-haspopup="true" aria-expanded={tpl} onClick={() => setTpl(!tpl)}>Template ▾</button>
+            {tpl && <div className="cs-menu tpm-menu" role="group" aria-label="Templates"><TemplateMenu d={d} presets={presets} onPresets={onPresets} own={!!defaults[k]} locked={locked} favorites={favorites} onStar={f => onFavorites(favorites.includes(f) ? favorites.filter(x => x !== f) : [...favorites, f])}
+              onNote={t => { setSaved(t); setTpl(false); }} onDefault={() => onDefaults({ ...defaults, [k]: defaultFrom(d) })} onUseDefault={() => { apply(defaultPatch(k, defaults[k])); setTpl(false); }} onApply={p => { apply(presetPatch(p)); setTpl(false); }} /></div>}</span>
           <span className="ds-saved small muted" role="status">{saved}</span>
           <span className="spacer" />
           <button className="btn" onClick={cancel}>Cancel</button>

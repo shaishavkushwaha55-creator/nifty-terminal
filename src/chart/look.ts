@@ -17,7 +17,7 @@ export interface FullLook {
   // Scales and lines
   scale: ScaleMode; invert: boolean; lastLine: boolean; lastTag: boolean; countdown: boolean; hiLo: boolean; plus: boolean;
   // Canvas
-  vGrid: boolean; hGrid: boolean; breaks: boolean; cross: LineKind; crossWidth: number; top: number; bottom: number;
+  vGrid: boolean; hGrid: boolean; breaks: boolean; /** N, F and O under the candles: news, a flash move, the day's open (0.48.1; before, they were always there) */ marks: boolean; cross: LineKind; crossWidth: number; top: number; bottom: number;
   // Trading
   positions: boolean; closedBoxes: boolean; /** Buy CE and Buy PE under the chart: they fill the ticket */ quick: boolean;
 }
@@ -27,10 +27,24 @@ export type ChartLook = Partial<FullLook> & LookColors;
 export const DEFAULT_LOOK: FullLook = {
   body: true, border: true, wick: true, byPrev: false, sTitle: true, sOhlc: true, sChange: true, sVol: false, sFlow: true,
   scale: 'linear', invert: false, lastLine: true, lastTag: true, countdown: true, hiLo: false, plus: true,
-  vGrid: true, hGrid: true, breaks: false, cross: 'dashed', crossWidth: 1, top: 6, bottom: 6, positions: true, closedBoxes: false, quick: true
+  vGrid: true, hGrid: true, breaks: false, marks: false, cross: 'dashed', crossWidth: 1, top: 6, bottom: 6, positions: true, closedBoxes: false, quick: true
 };
 export const lookOf = (l?: ChartLook | null): FullLook & LookColors => ({ ...DEFAULT_LOOK, ...(l ?? {}) });
 export const dashFor = (k: LineKind, w = 1) => (k === 'solid' ? [] : k === 'dotted' ? [w, 3 * w] : [4 * w, 4 * w]);
+
+const rgb = (c: string) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)), lum = (c: string) => { const [r, g, b] = rgb(c); return 0.299 * r + 0.587 * g + 0.114 * b; };
+export const isLight = (c: string) => lum(c) > 140;
+/** A colour that would vanish on this background is painted in the chart's ink instead (0.48.1): black on a dark chart, white on a light one. So a
+ *  template made on a white chart can be read on a dark one, and the other way round. Every other colour stays what it is. */
+export function seenOn(c: string, bg: string, ink: string): string {
+  if (!/^#[0-9a-f]{6}$/i.test(c) || !/^#[0-9a-f]{6}$/i.test(bg)) return c; const v = rgb(c);
+  return (Math.max(...v) <= 24 && lum(bg) < 70) || (Math.min(...v) >= 231 && lum(bg) > 200) ? ink : c;
+}
+/** The same for words and signs outside the chart: a colour with too little contrast to the panel under it becomes the panel's text colour. */
+export function readOn(c: string, bg: string, ink: string, min = 2): string {
+  if (!/^#[0-9a-f]{6}$/i.test(c)) return c; const L = (x: string) => { const [r, g, b] = rgb(x).map(v => { const q = v / 255; return q <= 0.03928 ? q / 12.92 : ((q + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const a = L(c), b = L(bg); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < min ? ink : c;
+}
 
 /** A saved look: theme, colours and settings together (TradingView's chart template). */
 export interface ChartTemplate { id: string; name: string; theme: ThemeName; colors: Partial<ChartColors> | null; look: ChartLook }

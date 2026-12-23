@@ -26,7 +26,7 @@ import { Splitter } from './Splitter';
 import { DrawingSettings, type SettingsTab } from './DrawingSettings';
 import { typeIcon } from './ChartSettings';
 import { CHART_TYPES, RANGES, lookOf, type ChartType } from '../chart/look';
-import { favPreset, favTool, groupOf, isLocked, lockAll, newId, presetFrom, presetPatch, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
+import { favPreset, favTool, groupOf, isLocked, defaultFrom, defaultPatch, isPatch, lockAll, newId, presetPatch, SL_COL, TP_COL, type Anchor, type DrawingSet, type DrawStyle, type MagnetMode, type Preset, type ToolKind } from '../chart/drawings';
 import { PatchPanel } from './PatchPanel';
 import { MiniMonitor } from './MiniMonitor';
 import { barsBetween, contractText, futuresContract, geoOf, minutesText, newPatchPoints, nextPid, patchProgress, planPatch, sinceFill, pnlAt, type MonitorRow, pts as ptsText, signedMoney, tpForRupeeRR, whenText, type PatchMarket, type PatchPlan, type RiskPrefs } from '../core/patch';
@@ -70,7 +70,7 @@ interface Props {
   ds: DrawingSet; dsVersion: number; tool: ToolKind | null; onTool: (t: ToolKind | null) => void;
   selected: string[]; onSelect: (ids: string[]) => void;
   drawStyle: DrawStyle; onDrawStyle: (s: DrawStyle) => void;
-  presets: Preset[]; onPresets: (p: Preset[]) => void;
+  presets: Preset[]; onPresets: (p: Preset[]) => void; /** tools and templates from a file, or as a file or a link (0.48.1) */ onImportTools: (f: File) => void; onExportTools: (how: 'file' | 'link') => void;
   // Long/Short patch (0.12.0)
   risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void; picked: { type: 'CE' | 'PE'; K: number } | null;
   /** "Trade this patch": fill the paper order ticket from a patch (0.13.0). */
@@ -169,7 +169,7 @@ export function ChartPanel(p: Props) {
   const wasOpen = useRef<string | null>(null);
   useEffect(() => { const id = p.selected.length === 1 ? p.selected[0] : null, d = id ? p.ds.items[id] : null; if (id && d?.patch?.closed && wasOpen.current === id) { wasOpen.current = null; p.onSelect([]); } else wasOpen.current = id && d?.patch?.pos && !d.patch.closed ? id : null; }, [p.dsVersion, p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { template: string } | { group: string[] };
+  type TextReq = { anchor: Anchor } | { id: string } | { label: string } | { group: string[] };
   const [textReq, setTextReq] = useState<TextReq | null>(null);
   const [levelsFor, setLevelsFor] = useState<string | null>(null);
   const [settingsFor, setSettingsFor] = useState<{ id: string; tab: SettingsTab } | null>(null);
@@ -179,6 +179,10 @@ export function ChartPanel(p: Props) {
   /** From the buttons at the names: removing one can be taken back. */
   const changeInds = (l: Indicator[]) => { const gone = inds.filter(x => !l.some(y => y.id === x.id)), at = inds.findIndex(x => x === gone[0]); putInds(l); if (gone.length === 1) p.onNote?.(`${titleOf(gone[0])} removed.`, { label: 'Undo', run: () => { const now = readIndicators(cbs.current.chart.indicators); cbs.current.onChart({ indicators: [...now.slice(0, at), gone[0], ...now.slice(at)] }); } }); };
   const [activePreset, setActivePreset] = useState<string | null>(null);
+  /** The default look of one drawing's tool (0.48.1): is there one of the user's own; save this look as it; give it to the drawing. */
+  const defaultOf = (id: string) => { const d = p.ds.items[id], all = p.chart.toolDefaults ?? {}, patch = isPatch(d.kind); return { own: !!all[d.kind], onDefault: () => { p.onChart({ toolDefaults: { ...all, [d.kind]: defaultFrom(patch ? { ...d, opt: colsOf(d) } : d) } }); if (patch) p.ds.update(id, { opt: undefined }, false); }, onUseDefault: () => p.ds.update(id, patch ? { opt: undefined } : defaultPatch(d.kind, all[d.kind])) }; };
+  /** The two colours a patch shows (Chart.ts patchCols). */
+  const colsOf = (d: Drawing) => { const own = p.chart.toolDefaults?.[d.kind]?.opt; return { tp: String(d.opt?.tp ?? own?.tp ?? TP_COL), sl: String(d.opt?.sl ?? own?.sl ?? SL_COL) }; };
   const favorites = p.chart.favorites ?? DEFAULT_FAVS, favBar = p.chart.favBar !== false, favPos = p.chart.favPos ?? { x: 0.9, y: 0 };
   // starring a tool or template shows the floating favourites bar again (even after it was closed with ×)
   const setFavs = (f: string[]) => p.onChart({ favorites: f, ...(f.length > favorites.length ? { favBar: true } : {}) });
@@ -372,7 +376,6 @@ export function ChartPanel(p: Props) {
     if ('id' in r) p.ds.update(r.id, { text });
     else if ('label' in r) p.ds.update(r.label, { text: text || undefined });
     else if ('group' in r) { if (text) p.ds.groupInto(text, r.group); }
-    else if ('template' in r) { const d = p.ds.items[r.template]; if (d && text) p.onPresets([...p.presets, presetFrom(text, d)]); }
     else {
       const now = new Date().toISOString(), id = newId();
       p.ds.add({ id, kind: 'text', pts: [r.anchor], text, style: { ...p.drawStyle }, folder: null, hidden: false, locked: false, tfs: null, tf0: viewOf(two ? textChart.current : 0).tf, created: now, updated: now });
@@ -469,7 +472,7 @@ export function ChartPanel(p: Props) {
           last={lastTools} onIcon={pickIcon} aid={aid} onAid={startAid} canZoomOut={canOut} onZoomOut={() => { const c = charts.current[act] ?? charts.current[0]; c?.zoomOut(); setCanOut(allCharts().some(x => x.canZoomOut)); }}
           lockAll={p.chart.lockAll === true} onLockAll={on => p.onChart({ lockAll: on })} onRemoveAll={removeAll} />
         {tplOpen && <TemplatesPanel presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
-          favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onFull={() => setFavs([...FULL_FAVS, ...favorites.filter(f => !FULL_FAVS.includes(f))])} onClose={() => setTplOpen(false)} />}
+          favBar={favBar} onFavBar={on => p.onChart({ favBar: on })} onPickTool={k => { pickTool(k); setTplOpen(false); }} onPickPreset={pr => { pickPreset(pr); setTplOpen(false); }} onImport={p.onImportTools} onExport={p.onExportTools} onFull={() => setFavs([...FULL_FAVS, ...favorites.filter(f => !FULL_FAVS.includes(f))])} onClose={() => setTplOpen(false)} />}
         {favBar && p.replay.state !== 'pick' && <FavoritesBar favorites={favorites} presets={p.presets} tool={p.tool} activePreset={activePreset} onPickTool={k => (p.tool === k && !activePreset ? p.onTool(null) : pickTool(k))}
           onPickPreset={pr => (activePreset === pr.id ? p.onTool(null) : pickPreset(pr))} pos={favPos} onPos={pos => p.onChart({ favPos: pos })} onHide={() => p.onChart({ favBar: false })} pinned={narrow} />}
         <div className={'chart-hosts ' + (alone ? 'one solo' + act : shape)} ref={hostsRef}
@@ -492,6 +495,7 @@ export function ChartPanel(p: Props) {
           side={monRight ? 'right' : 'left'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
           <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
+            look={{ presets: p.presets, onPresets: p.onPresets, favorites, onStar: f => setFavs(favorites.includes(f) ? favorites.filter(x => x !== f) : [...favorites, f]), onNote: t => p.onNote?.(t), ...defaultOf(p.selected[0]), cols: colsOf(p.ds.items[p.selected[0]]), onCols: opt => p.ds.update(p.selected[0], { opt }), onApply: pr => p.ds.update(p.selected[0], { opt: pr.opt ? { ...pr.opt } : undefined }) }}
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected} onClone={cloneSelected}
             side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
             prefs={p.chart.patchPanel ?? {}} onPrefs={pp => p.onChart({ patchPanel: pp })}
@@ -505,12 +509,12 @@ export function ChartPanel(p: Props) {
         {p.selected.length > 0 && p.ds.items[p.selected[p.selected.length - 1]] && !(p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch) && (
           <SelectionBar alerts={!p.replay.src} pos={p.chart.selPos ?? { x: 0.5, y: 1 }} onPos={pos => p.onChart({ selPos: pos })} pinned={narrow} ds={p.ds} ids={p.selected.filter(id => p.ds.items[id])} version={p.dsVersion} onStyle={p.onDrawStyle} onDelete={deleteSelected} onClone={cloneSelected} onClose={() => p.onSelect([])}
             onEditText={() => editText(p.selected[p.selected.length - 1])}
-            presets={p.presets} onSaveTemplate={() => setTextReq({ template: p.selected[p.selected.length - 1] })} onGroup={() => setTextReq({ group: [...p.selected] })}
+            presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs} onNote={t => p.onNote?.(t)} {...defaultOf(p.selected[p.selected.length - 1])} onGroup={() => setTextReq({ group: [...p.selected] })}
             onSettings={() => setSettingsFor({ id: p.selected[p.selected.length - 1], tab: 'style' })} onLevels={() => setLevelsFor(p.selected[p.selected.length - 1])} />
         )}
         {settingsFor && p.ds.items[settingsFor.id] && !p.ds.items[settingsFor.id].patch && (
           <DrawingSettings ds={p.ds} id={settingsFor.id} version={p.dsVersion} tab={settingsFor.tab} mk={p.src.mk}
-            defaults={p.chart.toolDefaults ?? {}} base={p.drawStyle} onDefaults={t => p.onChart({ toolDefaults: t })}
+            defaults={p.chart.toolDefaults ?? {}} onDefaults={t => p.onChart({ toolDefaults: t })} presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
             onLevels={() => setLevelsFor(settingsFor.id)} onClose={() => setSettingsFor(null)} />
         )}
         {indWin && <IndicatorsWindow chart={p.chart} onChart={p.onChart} flow={flow} bots={bots} onSettings={setIndFor} onClose={() => setIndWin(false)} />}
@@ -518,8 +522,6 @@ export function ChartPanel(p: Props) {
         {levelsFor && p.ds.items[levelsFor] && <LevelsDialog d={p.ds.items[levelsFor]} onCancel={() => setLevelsFor(null)} onSave={patch => { p.ds.update(levelsFor, patch); setLevelsFor(null); }} />}
         {textReq && ('group' in textReq
           ? <TextDialog title={`Group ${textReq.group.length} drawings`} label="Folder name" initial="" onSave={saveText} onCancel={() => setTextReq(null)} />
-          : 'template' in textReq
-          ? <TextDialog title="Save as a template" label="Template name" initial="" onSave={saveText} onCancel={() => setTextReq(null)} />
           : 'label' in textReq
             ? <TextDialog title="Text on the drawing" label="Text" allowEmpty initial={p.ds.items[textReq.label]?.text ?? ''} onSave={saveText} onCancel={() => setTextReq(null)} />
             : <TextDialog initial={'id' in textReq ? (p.ds.items[textReq.id]?.text ?? '') : ''} onSave={saveText} onCancel={() => setTextReq(null)} />)}

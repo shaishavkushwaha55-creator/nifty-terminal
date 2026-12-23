@@ -1,4 +1,5 @@
 // Side panel › Objects: every drawing of this market, in folders, with hide, lock, rename, delete and timeframe visibility.
+import { onPanel } from '../chart/themes';
 import { tfClass, tfName } from '../chart/timeframes';
 import { useState } from 'react';
 import { ALL_TFS, drawingTitle, isLocked, toolLabel, type Drawing, type DrawingSet, type Folder } from '../chart/drawings';
@@ -47,7 +48,7 @@ export function ObjectTree({ ds, version, selected, onSelect, currentTf }: Props
       <li key={d.id} className={'ot-row' + (selected.includes(d.id) ? ' sel' : '') + (d.hidden ? ' off' : '')} draggable={renaming !== d.id}
         onDragStart={e => { e.dataTransfer.setData('text/plain', d.id); e.dataTransfer.effectAllowed = 'move'; }}>
         <div className="ot-line">
-          <span className="ot-ico" style={{ color: d.style.color }}>{TOOL_ICON[d.kind]}</span>
+          <span className="ot-ico" style={{ color: onPanel(d.style.color) }}>{TOOL_ICON[d.kind]}</span>
           {renaming === d.id
             ? <input className="ot-name-input" autoFocus defaultValue={d.name || drawingTitle(d)} aria-label="Drawing name"
                 onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}

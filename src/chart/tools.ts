@@ -1,7 +1,7 @@
 // The drawing tools of 0.31.0: what each one looks like, and what the mouse can grab on it. A drawing becomes a "figure": a list of
 // strokes, areas and words in screen pixels. The chart paints the figure and tests the pointer against the same figure, so what is
 // seen and what can be grabbed are always the same thing. The older tools (trend line, zone, Fib, Gann Box, patch…) are in Chart.ts.
-import { dashOf, extendRay, isFree, levelText, levelsOf, optOf, spanText, type Anchor, type Drawing, type Pt } from './drawings';
+import { alphaOf, dashOf, extendRay, isFree, levelText, levelsOf, optOf, spanText, type Anchor, type Drawing, type Pt } from './drawings';
 import { cornerCursor, type Box, type Grip, type Side } from './hit';
 
 export interface Bar { g: number; d: number; o: number; h: number; l: number; c: number; v: number; buyV?: number; sellV?: number }
@@ -91,7 +91,7 @@ const two = (v: number) => Math.abs(v).toFixed(2), sign = (v: number) => (v >= 0
 /** The figure of a drawing. P: its points in pixels (fewer than the tool needs while it is still being drawn). */
 export function figureOf(d: Drawing, P: Pt[], env: FigEnv, sel: boolean): Fig {
   const s = d.style, f: Fig = { prims: [], grips: [], sides: [], body: null, cur: 'pointer' }, [a, b, c] = P, n = P.length, col = s.color, dash = dashOf(s), W = env.w, H = env.h;
-  const alpha = Math.max(0.05, Math.min(1, s.opacity ?? 1)), zone = s.fillColor ?? col, zoneA = Math.max(0, Math.min(1, s.fillOpacity ?? 0.16));
+  const alpha = alphaOf(d), zone = s.fillColor ?? col, zoneA = Math.max(0, Math.min(1, s.fillOpacity ?? 0.16));
   const line = (p: Pt, q: Pt, o: Partial<Extract<Prim, { k: 'path' }>> = {}) => f.prims.push({ k: 'path', pts: [p, q], color: col, width: s.width, dash, alpha, ...o });
   const shape = (pts: Pt[], o: Partial<Extract<Prim, { k: 'path' }>> = {}) => { f.prims.push({ k: 'path', pts, close: true, color: col, width: s.width, dash, alpha, ...(s.fill ? { fill: zone, fillAlpha: zoneA } : {}), ...o }); if (s.fill || sel) f.body = pts; };
   const area = (pts: Pt[], color = zone, strength = zoneA) => f.prims.push({ k: 'path', pts, close: true, fill: color, fillAlpha: strength, hit: false });

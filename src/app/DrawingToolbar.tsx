@@ -5,7 +5,9 @@ import { keyText } from './keys';
 import { Front } from './Front';
 import { useDialog } from './inputs';
 import { useFloat, type Place } from './useFloat';
-import { type MagnetMode, COLORS, GANN_LEVELS, ICONS, TOOL_GROUPS, TOOLS, TOOL_OPTIONS, canExtend, canExtendSides, defaultLevels, hasZoneFill, isMark, optOf, toolPoints, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, lineOf, presetPatch, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
+import { LookIcon, TemplateMenu } from './TemplateMenu';
+import { onPanel } from '../chart/themes';
+import { type MagnetMode, COLORS, GANN_LEVELS, ICONS, TOOL_GROUPS, TOOLS, TOOL_OPTIONS, canExtend, canExtendSides, defaultLevels, hasZoneFill, isMark, optOf, toolPoints, favPreset, favTool, hasLevels, isLocked, levelText, levelsOf, lineOf, presetPatch, presetsFor, tlevelsOf, toolLabel, type Drawing, type DrawingSet, type DrawStyle, type Level, type Preset, type ToolKind } from '../chart/drawings';
 
 const I = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 /** A point of a drawing in an icon. */
@@ -202,7 +204,7 @@ export function DrawingToolbar({ tool, onTool, ds, version, shown, onShown, sele
 interface StyleProps {
   /** the live market: a line can ring */ alerts: boolean;
   ds: DrawingSet; ids: string[]; version: number; onStyle: (s: DrawStyle) => void; onEditText: () => void; onDelete: () => void; onClose: () => void;
-  presets: Preset[]; onSaveTemplate: () => void; onGroup: () => void; onLevels: () => void;
+  presets: Preset[]; onPresets: (l: Preset[]) => void; onGroup: () => void; onLevels: () => void; /** the default look of its tool: is there one of the user's own, save this look as it, give it to the drawing (0.48.1) */ own: boolean; onDefault: () => void; onUseDefault: () => void; favorites: string[]; onFavorites: (f: string[]) => void; onNote?: (text: string) => void;
   /** Open the drawing's settings window (0.18.0). */
   onSettings?: () => void;
   /** Copy the selected drawing(s) a little to the right (0.23.0). */
@@ -211,11 +213,12 @@ interface StyleProps {
   pos: Place; onPos: (p: Place) => void; pinned?: boolean;
 }
 const ICON = {
+  tpl: I('M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 13v7M13 16.5h7'),
   bell: I('M6 9a6 6 0 0112 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 20.5a2.2 2.2 0 004 0'),
   pen: I('M4 20l1-4 11-11 3 3L8 19zM13.5 7.5l3 3'), fill: I('M5 12l7-7 7 7-6.5 6.5a1.5 1.5 0 01-2 0zM5 12h14M20 16s1.6 2 1.6 3a1.6 1.6 0 01-3.2 0c0-1 1.6-3 1.6-3z'), text: I('M6 6h12M12 6v13'), gear: I('M12 9a3 3 0 100 6 3 3 0 000-6zM12 3l1 2.6 2.7.9 2.5-1.2 1.5 2.6-1.8 2.1.3 2-.3 2 1.8 2.1-1.5 2.6-2.5-1.2-2.7.9L12 21l-1-2.6-2.7-.9-2.5 1.2-1.5-2.6 1.8-2.1-.3-2 .3-2-1.8-2.1 1.5-2.6 2.5 1.2 2.7-.9z'),
   lock: I('M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3'), unlock: I('M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 016.7-1.4'), bin: I('M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3'), more: I('M5 12h.01M12 12h.01M19 12h.01'), copy: I('M9 9h11v11H9zM5 15H4V4h11v1'), group: I('M3 6h6l2 2h10v11H3z')
 };
-type Pop = 'color' | 'fill' | 'line' | 'more' | null;
+type Pop = 'tpl' | 'color' | 'fill' | 'line' | 'more' | null;
 const LINES = [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']] as const;
 
 /** The frame both bars share: the grip, and one open list at a time (closed by Esc or a click elsewhere). */
@@ -245,17 +248,18 @@ const Lines = ({ s, set }: { s: DrawStyle | null; set: (p: Partial<DrawStyle>) =
 
 /** Floating bar for the selected drawing(s): small, with its choices in lists, so it does not cover the chart (0.29.0; before, it was
  *  one row of 1,000 px over the candles). It can be moved by its grip. */
-export function SelectionBar({ alerts, ds, ids, version, onStyle, onEditText, onDelete, onClone, onClose, presets, onSaveTemplate, onGroup, onLevels, onSettings, pos, onPos, pinned }: StyleProps) {
+export function SelectionBar({ alerts, ds, ids, version, onStyle, onEditText, onDelete, onClone, onClose, presets, onPresets, own, onDefault, onUseDefault, favorites, onFavorites, onNote, onGroup, onLevels, onSettings, pos, onPos, pinned }: StyleProps) {
   void version;
   const [pop, setPop] = useState<Pop>(null), open = (p: Pop) => setPop(o => (o === p ? null : p));
   const key = ids.join(); useEffect(() => { setPop(null); }, [key]);
   if (ids.length > 1) return <MultiBar {...{ ds, ids, onStyle, onDelete, onClone, onClose, onGroup, pos, onPos, pinned, pop, setPop }} />;
   const id = ids[0], d = ds.items[id]; if (!d) return null;
   const locked = isLocked(d, ds.folders), s = d.style, isText = d.kind === 'text', zone = hasZoneFill(d.kind), filled = zone || hasLevels(d.kind), words = d.kind === 'text' || d.kind === 'note' || d.kind === 'callout', lined = !isMark(d.kind);
-  const mine = presets.filter(p => p.kind === d.kind);
   const set = (p: Partial<DrawStyle>) => { const n = { ...s, ...p }; ds.update(id, { style: n }); onStyle(n); };
   const flag = (label: string, on: boolean, patch: Partial<Drawing>) => <button className={'sb-item' + (on ? ' on' : '')} aria-pressed={on} onClick={() => ds.update(id, patch)}><i className="ctx-tick" aria-hidden="true">{on ? '✓' : ''}</i>{label}</button>;
-  const list = pop === 'color' ? <Swatches what="Colour" value={isText ? s.textColor ?? s.color : s.color} onPick={c => set(isText ? { color: c, textColor: undefined } : { color: c })} />
+  const list = pop === 'tpl' ? <TemplateMenu key={id} d={d} presets={presets} onPresets={onPresets} own={own} locked={locked} onNote={onNote} onDefault={() => { onDefault(); setPop(null); }} onUseDefault={() => { onUseDefault(); setPop(null); }} favorites={favorites} onStar={f => onFavorites(favorites.includes(f) ? favorites.filter(x => x !== f) : [...favorites, f])}
+      onApply={p => { ds.update(id, presetPatch(p)); onStyle(p.style); setPop(null); }} />
+    : pop === 'color' ? <Swatches what="Colour" value={isText ? s.textColor ?? s.color : s.color} onPick={c => set(isText ? { color: c, textColor: undefined } : { color: c })} />
     : pop === 'line' ? <Lines s={s} set={set} />
     : pop === 'fill' ? <><label className="check sb-row"><input type="checkbox" checked={s.fill} onChange={e => set({ fill: e.target.checked })} /> {d.kind === 'rect' ? 'Fill the zone' : zone ? 'Fill the shape' : 'Colour between the levels'}</label>
         {zone && s.fill && <><Swatches what="Fill" value={s.fillColor ?? s.color} onPick={c => set({ fillColor: c })} />
@@ -265,15 +269,12 @@ export function SelectionBar({ alerts, ds, ids, version, onStyle, onEditText, on
         {(TOOL_OPTIONS[d.kind] ?? []).filter(o => o.type === 'check').map(o => <span key={o.key} style={{ display: 'contents' }}>{flag(o.label, !!optOf(d, o.key), { opt: { ...d.opt, [o.key]: !optOf(d, o.key) } })}</span>)}
         {canExtend(d.kind) && flag('Extend right', !!d.extend, { extend: !d.extend })}
         {(d.kind === 'fib' || d.kind === 'gann' || d.kind === 'fibext') && flag('Reverse the levels', !!d.reverse, { reverse: !d.reverse })}
-        {onClone && <button className="sb-item" title="Ctrl + drag also copies it" onClick={onClone}><i className="ctx-tick" />Clone</button>}
-        <b className="sb-cap">Templates</b>
-        {mine.map(p => <button key={p.id} className="sb-item" onClick={() => { ds.update(id, presetPatch(p)); onStyle(p.style); setPop(null); }}><i className="dot" style={{ background: p.style.color }} />{p.name}</button>)}
-        {!mine.length && <span className="muted sb-empty">None for {toolLabel(d.kind).toLowerCase()} yet</span>}
-        <button className="sb-item sb-save" onClick={() => { setPop(null); onSaveTemplate(); }}><i className="ctx-tick" />Save this style as a template…</button></>
+        {onClone && <button className="sb-item" title="Ctrl + drag also copies it" onClick={onClone}><i className="ctx-tick" />Clone</button>}</>
     : null;
   const btn = (p: Exclude<Pop, null>, label: string, icon: ReactElement, mark?: string) => <button className={'sb-i' + (pop === p ? ' on' : '')} aria-label={label} title={label} aria-expanded={pop === p} disabled={locked} onClick={() => open(p)}>{icon}{mark !== undefined && <u style={{ background: mark }} />}</button>;
   return (
     <FloatBar label="Selected drawing" {...{ pos, onPos, pinned, pop, setPop, list }}>
+      <button className={'sb-i' + (pop === 'tpl' ? ' on' : '')} aria-label="Template" title="Template: save this look, or take a saved one" aria-expanded={pop === 'tpl'} onClick={() => open('tpl')}>{ICON.tpl}</button>
       {btn('color', isText ? 'Text colour' : 'Line colour', ICON.pen, isText ? s.textColor ?? s.color : s.color)}
       {filled && btn('fill', zone ? 'Fill' : 'Background', ICON.fill, s.fill ? s.fillColor ?? s.color : 'transparent')}
       {lined && <button className={'sb-i sb-line' + (pop === 'line' ? ' on' : '')} aria-label="Line width and style" title="Line width and style" aria-expanded={pop === 'line'} disabled={locked} onClick={() => open('line')}><i className={lineOf(s)} style={{ borderTopWidth: s.width }} />{s.width}px</button>}
@@ -313,19 +314,37 @@ interface TplProps {
   favBar: boolean; onFavBar: (on: boolean) => void; onPickTool: (k: ToolKind) => void; onPickPreset: (p: Preset) => void; onClose: () => void;
   /** the tools of a full TradingView bar, besides the ones that are starred already (0.31.0) */
   onFull: () => void;
+  /** 0.48.1: tools and templates from a file, and as a file or a link */ onImport: (f: File) => void; onExport: (how: 'file' | 'link') => void;
 }
 /** Templates and favourites: star a tool or a template to put it on the floating bar; click a template to draw with it. */
-export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, favBar, onFavBar, onPickTool, onPickPreset, onFull, onClose }: TplProps) {
-  const [renaming, setRenaming] = useState<string | null>(null);
+export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, favBar, onFavBar, onPickTool, onPickPreset, onFull, onImport, onExport, onClose }: TplProps) {
+  const [renaming, setRenaming] = useState<string | null>(null), [find, setFind] = useState(''), file = useRef<HTMLInputElement>(null);
   const star = (id: string) => onFavorites(favorites.includes(id) ? favorites.filter(x => x !== id) : [...favorites, id]);
+  const q = find.trim().toLowerCase(), hit = (t: string) => !q || t.toLowerCase().includes(q), shown = presets.filter(p => hit(`${p.name} ${p.text ?? ''}`)), kinds = TOOL_GROUPS.flatMap(g => g.sets.flatMap(x => x.kinds)).filter(k => shown.some(p => p.kind === k)), few = shown.length <= 8;
+  const row = (p: Preset) => (
+    <li key={p.id}>
+      <button className={'tpl-star' + (favorites.includes(favPreset(p.id)) ? ' on' : '')} aria-pressed={favorites.includes(favPreset(p.id))} aria-label={`Favourite: ${p.name}`} onClick={() => star(favPreset(p.id))}>{STAR(favorites.includes(favPreset(p.id)))}</button>
+      {renaming === p.id
+        ? <input className="ot-name-input" autoFocus defaultValue={p.name} aria-label="Template name" onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
+            onBlur={e => { const v = e.target.value.trim(); if (v) onPresets(presets.map(x => x.id === p.id ? { ...x, name: v } : x)); setRenaming(null); }} />
+        : <button className="tpl-name" title="Draw with this template (double-click to rename)" onClick={() => onPickPreset(p)} onDoubleClick={() => setRenaming(p.id)}>
+            <LookIcon p={p} />{p.name} <small className="muted">{[p.text && p.text !== p.name ? `writes “${p.text}”` : '', p.extend ? 'extended' : '', p.reverse ? 'reversed' : '', p.levels ? `${p.levels.filter(l => l.on).length} levels` : ''].filter(Boolean).join(' · ')}</small></button>}
+      <button className="ot-btn" aria-label={`Delete template ${p.name}`} title="Delete template" onClick={() => { onPresets(presets.filter(x => x.id !== p.id)); onFavorites(favorites.filter(x => x !== favPreset(p.id))); }}>×</button>
+    </li>);
   return (
     <div className="tpl-panel" role="dialog" aria-label="Templates and favourites">
       <div className="head"><h2>Templates and favourites</h2><button className="icon-btn" aria-label="Close" onClick={onClose}>×</button></div>
       <label className="check small"><input type="checkbox" checked={favBar} onChange={e => onFavBar(e.target.checked)} /> Show the favourites bar on the chart</label>
       <button className="btn small" onClick={onFull} title="Fib, Short, Long, Zone, Trend line, Fib extension, Gann Box, Vertical and Horizontal line, Path, Circle, Volume profile, Text, Horizontal ray">Put the 14 usual tools on the bar</button>
+      <h3>Templates{presets.length ? ` · ${presets.length}` : ''}</h3>
+      {!presets.length && <p className="note">No templates yet. Select a drawing, then Template › Save as template.</p>}
+      {presets.length > 8 && <input className="tpm-find" type="search" value={find} placeholder="Find a template or a tool" aria-label="Find a template or a tool" onChange={e => setFind(e.target.value)} />}
+      {kinds.map(k => { const l = presetsFor(shown.filter(p => p.kind === k), k); return (
+        <details key={k + (q ? '?' : '')} className="tpl-group" open={few || !!q || undefined}><summary>{toolLabel(k)}<small className="muted"> · {l.length}</small></summary><ul className="tpl-list">{l.map(row)}</ul></details>); })}
+      {q && !shown.length && <p className="note">No template with “{find.trim()}”.</p>}
       <h3>Tools</h3>
-      {TOOL_GROUPS.map(g => { const kinds = g.sets.flatMap(x => x.kinds), on = kinds.filter(k => favorites.includes(favTool(k))).length; return (
-        <details key={g.id} className="tpl-group"><summary>{g.label}{on > 0 && <small className="muted"> · {on} on the bar</small>}</summary>
+      {TOOL_GROUPS.map(g => { const all = g.sets.flatMap(x => x.kinds), kinds = all.filter(k => hit(toolLabel(k))), on = all.filter(k => favorites.includes(favTool(k))).length; if (!kinds.length) return null; return (
+        <details key={g.id + (q ? '?' : '')} className="tpl-group" open={!!q || undefined}><summary>{g.label}{on > 0 && <small className="muted"> · {on} on the bar</small>}</summary>
           <ul className="tpl-list">
             {kinds.map(k => (
               <li key={k}>
@@ -334,22 +353,10 @@ export function TemplatesPanel({ presets, onPresets, favorites, onFavorites, fav
               </li>
             ))}
           </ul></details>); })}
-      <h3>Templates</h3>
-      {!presets.length && <p className="note">No templates yet. Select a drawing, then ⋯ › Save this style as a template.</p>}
-      <ul className="tpl-list">
-        {presets.map(p => (
-          <li key={p.id}>
-            <button className={'tpl-star' + (favorites.includes(favPreset(p.id)) ? ' on' : '')} aria-pressed={favorites.includes(favPreset(p.id))} aria-label={`Favourite: ${p.name}`} onClick={() => star(favPreset(p.id))}>{STAR(favorites.includes(favPreset(p.id)))}</button>
-            {renaming === p.id
-              ? <input className="ot-name-input" autoFocus defaultValue={p.name} aria-label="Template name" onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
-                  onBlur={e => { const v = e.target.value.trim(); if (v) onPresets(presets.map(x => x.id === p.id ? { ...x, name: v } : x)); setRenaming(null); }} />
-              : <button className="tpl-name" title="Draw with this template (double-click to rename)" onClick={() => onPickPreset(p)} onDoubleClick={() => setRenaming(p.id)}>
-                  <i className="dot" style={{ background: p.style.color }} />{p.name} <small className="muted">{toolLabel(p.kind)}{p.extend ? ' · extended' : ''}{p.style.dash ? ' · dashed' : ''}{p.reverse ? ' · reversed' : ''}{p.levels ? ` · ${p.levels.filter(l => l.on).length} levels` : ''}</small></button>}
-            <button className="ot-btn" aria-label={`Delete template ${p.name}`} title="Delete template" onClick={() => { onPresets(presets.filter(x => x.id !== p.id)); onFavorites(favorites.filter(x => x !== favPreset(p.id))); }}>×</button>
-          </li>
-        ))}
-      </ul>
-      <p className="note">Templates are saved to your Google Drive and work in every market and on every device.</p>
+      <h3>Keep or share</h3>
+      <div className="row-gap tight tpl-io"><button className="btn small" onClick={() => file.current?.click()}>Import…</button><button className="btn small" onClick={() => onExport('file')}>Save to a file</button><button className="btn small" title="Whoever opens it can take your templates over; nothing else of your account is in it" onClick={() => onExport('link')}>Copy a link</button>
+        <input ref={file} type="file" accept=".json,application/json" hidden aria-label="File with tools and templates" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onImport(f); }} /></div>
+      <p className="note">Your templates, the default look of each tool and your saved looks of the chart. They are kept in your Google Drive and work in every market and on every device.</p>
     </div>
   );
 }
@@ -375,7 +382,7 @@ export function FavoritesBar({ favorites, presets, tool, activePreset, onPickToo
       {items.map(({ f, k, p }) => {
         const on = p ? activePreset === p.id : tool === k && !activePreset;
         return <button key={f} className={'db' + (on ? ' on' : '') + (p ? ' fav-preset' : '')} aria-pressed={on} aria-label={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)} title={p ? `${p.name} (${toolLabel(k)})` : toolLabel(k)}
-          onClick={() => (p ? onPickPreset(p) : onPickTool(k))}>{TOOL_ICON[k]}{p && <span className="fav-name" style={{ color: p.style.color }}>{p.name}</span>}</button>;
+          onClick={() => (p ? onPickPreset(p) : onPickTool(k))}>{TOOL_ICON[k]}{p && <span className="fav-name" style={{ color: onPanel(p.style.color) }}>{p.name}</span>}</button>;
       })}
       <button className="db fav-x" aria-label="Hide the favourites bar" title="Hide the favourites bar (Templates and favourites › show it again)" onClick={onHide}>×</button>
     </div>

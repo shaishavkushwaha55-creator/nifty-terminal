@@ -21,6 +21,8 @@ import { CupTime } from './TimeChoice';
 import { cupStamp } from '../core/arena/past';
 import { usePast } from './usePast';
 import { inviteFrom } from './Invites';
+import { ImportTools } from './ImportTools';
+import { mergePack, packCode, packFrom, packIn, packOf, readPack, type PackParts, type ToolPack } from '../chart/toolpack';
 import { tradingBefore } from '../core/mp/tape';
 import { MpBoardStrip } from './MpBoard';
 import { limitsOf } from '../core/calc/guard';
@@ -32,7 +34,7 @@ import { REAL_PRICES, REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
 import { CupMenu, MarketMenu } from './MarketMenu';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
-import { palette } from '../chart/themes';
+import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar } from './TopBar';
 import { ChartPanel, chartActions, type SavedLayouts } from './ChartPanel';
@@ -367,7 +369,22 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [tool, setTool] = useState<ToolKind | null>(null);
   const [selDrawing, setSelDrawing] = useState<string[]>([]);
   const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
-  const { presets, save: savePresets, applyRemote: applyRemotePresets } = usePresets(store);
+  const { presets, save: savePresets, applyRemote: applyRemotePresets, ready: presetsReady } = usePresets(store);
+  // 0.48.1: tools and templates from a link ("…#tools=…", it stays in this browser) or a file: a window shows what is in it before anything changes
+  const [pack, setPack] = useState<ToolPack | 'bad' | null>(null);
+  useEffect(() => {
+    const look = () => { const c = packIn(location.hash); if (!c) return; history.replaceState(null, '', location.pathname + location.search); void packFrom(c).then(x => setPack(x ?? 'bad')); };
+    look(); window.addEventListener('hashchange', look); return () => window.removeEventListener('hashchange', look);      // also when the link is put into the address of a terminal that is open
+  }, []);
+  const importTools = (x: ToolPack, take: PackParts) => {
+    const s0 = latest.current, before = { presets, defaults: s0.chart.toolDefaults, looks: s0.chartTemplates }, r = mergePack(x, take, presets, s0); setPack(null); if (take.templates) savePresets(r.presets); update(r.settings);
+    const said = [take.templates && x.templates.length ? `${x.templates.length} template${x.templates.length === 1 ? '' : 's'}` : '', take.tools && Object.keys(x.tools).length ? `the default look of ${Object.keys(x.tools).length} tools` : '', take.looks && x.looks.length ? `${x.looks.length} look${x.looks.length === 1 ? '' : 's'} of the chart` : ''].filter(Boolean);
+    setToast({ text: `Imported: ${said.join(', ')}.`, act: { label: 'Undo', run: () => { savePresets(before.presets); const s = latest.current; update({ ...s, chart: { ...s.chart, toolDefaults: before.defaults }, chartTemplates: before.looks }); } } });
+  };
+  const exportTools = async (how: 'file' | 'link') => {
+    const raw = packOf(account ? account.profile.name : 'MAARG', presets, latest.current); if (how === 'file') { void download('maarg-tools.json', JSON.stringify(raw, null, 1), 'application/json'); return; }
+    const url = location.origin + location.pathname + '#tools=' + await packCode(raw); try { await navigator.clipboard.writeText(url); setToast({ text: 'Link copied. Whoever opens it sees your templates and can take them over.' }); } catch { setNotice('The link could not be copied. Use "Save to a file".'); }
+  };
   const [menu, setMenu] = useState<{ x: number; y: number; price: number | null; g: number | null; drawing?: string; plus?: boolean } | null>(null);
   /** A short message over the chart that goes by itself (0.29.0); the banner is for what needs an answer. */
   const [toast, setToast] = useState<{ text: string; act?: { label: string; run: () => void } } | null>(null);
@@ -402,7 +419,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
   usePatchSync(view, vds, !!rp.src, rp.key + ':' + vds.version, riskPrefs, settings.chart.tf, settings.autoPatch !== false);
   const feed = useMemo(() => view.chartFeed(), [view]);
-  const pal = useMemo(() => palette(settings.theme, settings.customColors), [settings.theme, settings.customColors]);
+  const pal = useMemo(() => { const p = palette(settings.theme, settings.customColors); onChart.bg = p.bg; onChart.ink = p.ink; onChart.theme = settings.theme; return p; }, [settings.theme, settings.customColors]);
 
   // theme for the whole app
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
@@ -859,7 +876,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           cardRef={cardRef} fullscreen={fs} onFullscreen={toggleFs} height={narrow && !fs ? chartH : undefined}
           dockOpen={narrow ? null : layout.dockOpen} onDock={() => setLayout({ dockOpen: !layout.dockOpen })}
           ds={vds} dsVersion={vds.version} tool={tool} onTool={setTool} selected={selDrawing} onSelect={setSelDrawing} drawStyle={drawStyle} onDrawStyle={setDrawStyle}
-          presets={presets} onPresets={savePresets} picked={picked} onNote={(text, act) => setToast({ text, act })} onChartSettings={() => setShowChart(true)} saved={savedLayouts} keys={settings.keys} onAction={onAction} onActive={setActiveChart} onAlertAt={price => { if (rp.src) setToast({ text: 'Alerts are for the live market. Leave the replay first.' }); else lineAt(price, true); }}
+          presets={presets} onPresets={savePresets} onImportTools={f => { void f.text().then(t => setPack(readPack(JSON.parse(t)) ?? 'bad')).catch(() => setPack('bad')); }} onExportTools={how => { void exportTools(how); }} picked={picked} onNote={(text, act) => setToast({ text, act })} onChartSettings={() => setShowChart(true)} saved={savedLayouts} keys={settings.keys} onAction={onAction} onActive={setActiveChart} onAlertAt={price => { if (rp.src) setToast({ text: 'Alerts are for the live market. Leave the replay first.' }); else lineAt(price, true); }}
           onTradePatch={(d, r, w) => {
             if (d.patch) vds.update(d.id, { patch: { ...d.patch, pending: true, contract: r.c } }, false);   // the trade fixes the contract
             setTicketReq({ kind: r.c.type, strike: r.c.K, exp: r.c.type === 'FUT' ? undefined : r.c.exp, side: r.c.side === 'buy' ? 1 : -1, lots: r.lots, ...(w.tp ? { niftyTarget: d.pts[1].p } : {}), ...(w.sl ? { niftyStop: d.pts[2].p } : {}), from: d.patch?.pid, patchEnd: d.pts[1].g, nonce: Date.now() });
@@ -896,6 +913,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {menu && menuItems.length > 0 && <ContextMenu key={menu.x + ':' + menu.y} x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
       {toast && createPortal(<div className="toast" role="status"><span>{toast.text}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
       {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
+      {pack && <Front><ImportTools pack={pack} presets={presets} ready={presetsReady} id={account?.id ?? 'this terminal'} onImport={importTools} onClose={() => setPack(null)} /></Front>}
       {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
       {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} open={view.mk.clock(view.mk.now().d * view.mk.DAY)} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} make={make} onClose={() => { setShowControl(false); setMake(null); }} onCups={l => onCups?.(l)} cup={about ?? hello?.id ?? null} onOpenArena={openArena}

@@ -44,6 +44,9 @@ export function ChartSettings({ settings, onChange, onClose, second, flow }: Pro
                 {type !== 'hollow' && check("byPrev", "Colour by the previous close", "Up when it closed above the candle before, whatever its own open was")}
               </>}
               {(type === 'line' || type === 'area') && <div className="cs-row"><span>Line colour</span>{pick("line", "Line colour", "#2962ff")}</div>}
+              <h3>Letters under the candles</h3>
+              {check("marks", "News (N), flash moves (F) and the day's open (O)")}
+              <p className="note tight">On charts up to 1 hour. A daily or weekly candle has an open and some news every time, so it would always carry a letter.</p>
               {type === 'ha' && <p className="note">Heikin Ashi prices are averages. Orders, stops and the price axis always use the traded prices.</p>}
             </>}
             {tab === 'status' && <><h3>At the top left of the chart</h3>

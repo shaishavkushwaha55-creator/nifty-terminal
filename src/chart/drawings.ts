@@ -19,11 +19,13 @@ export interface DrawStyle {
   /** 0.18.0 (TradingView-like settings; all optional, older drawings look the same): line style, line opacity 0–1,
    *  background colour and opacity, text size, bold, italic and colour. */
   line?: 'solid' | 'dashed' | 'dotted'; opacity?: number; fillColor?: string; fillOpacity?: number;
-  textSize?: number; bold?: boolean; italic?: boolean; textColor?: string;
+  textSize?: number; bold?: boolean; italic?: boolean; textColor?: string; /** 0.48.1: how strong the words are, 0–1; missing: as strong as the line */ textOpacity?: number;
 }
 /** The line style, also for drawings saved before 0.18.0 (dash on/off). */
 export const lineOf = (s: DrawStyle): 'solid' | 'dashed' | 'dotted' => s.line ?? (s.dash ? 'dashed' : 'solid');
 export const dashOf = (s: DrawStyle) => { const l = lineOf(s), w = s.width; return l === 'dashed' ? [6 + w, 4 + w] : l === 'dotted' ? [Math.max(1.5, w), 3 + w] : []; };
+/** How strong the lines of a drawing are. Only a filled shape can have none (0.48.1): its colour still shows where it is. */
+export const alphaOf = (d: Pick<Drawing, 'kind' | 'style'>) => (d.style.opacity === 0 && d.style.fill && hasZoneFill(d.kind) ? 0 : Math.max(0.05, Math.min(1, d.style.opacity ?? 1)));
 /** A tool's own default (Save as default in the drawing's settings). */
 export interface ToolDefault { style?: Partial<DrawStyle>; extend?: boolean; extendLeft?: boolean; extendRight?: boolean; textH?: TextH; textV?: TextV; opt?: ToolOpts; levels?: Level[]; tlevels?: Level[]; reverse?: boolean }
 /** A tool's own settings (0.31.0): rows of a volume profile, arrow ends of a path… Missing = the default in TOOL_OPTIONS. */
@@ -141,6 +143,8 @@ export const isPatch = (k: ToolKind): k is 'long' | 'short' => k === 'long' || k
 const BY_KIND = new Map(TOOLS.map(t => [t.kind, t]));
 export const toolPoints = (k: ToolKind) => BY_KIND.get(k)?.points ?? 2;
 export const toolLabel = (k: ToolKind) => BY_KIND.get(k)?.label ?? 'Drawing';
+/** The tool's name inside a sentence: "rectangle", "rectangles", "Fib extension". */
+export function toolWord(k: ToolKind, n = 1): string { const t = toolLabel(k).replace(/ \(.*\)$/, ''), w = /^(Fib|Gann|Elliott|XABCD|ABCD|VWAP|Head)/.test(t) ? t : t[0].toLowerCase() + t.slice(1); return n === 1 || /s$/.test(w) ? w : w + (/(sh|ch|x)$/.test(w) ? 'es' : 's'); }
 /** Free-hand strokes keep the exact place of the pen, not whole candles. */
 export const isFree = (k: ToolKind) => k === 'brush' || k === 'marker';
 /** Tools whose two points are the corners of a box. */
@@ -162,8 +166,13 @@ const PROFILE: ToolOption[] = [
   { key: 'split', label: 'Buy and sell volume apart', type: 'check', def: true }, { key: 'poc', label: 'Point of control (POC) line', type: 'check', def: true }, { key: 'val', label: 'Value area high and low lines', type: 'check', def: false },
   { key: 'up', label: 'Up volume', type: 'color', def: '#26a69a' }, { key: 'dn', label: 'Down volume', type: 'color', def: '#ef5350' }
 ];
+/** The colours of a patch until the user picks his own (0.48.1): the target green, the stop red. */
+export const TP_COL = '#089981', SL_COL = '#f23645';
+const PATCH: ToolOption[] = [{ key: 'tp', label: 'Target zone', type: 'color', def: TP_COL }, { key: 'sl', label: 'Stop zone', type: 'color', def: SL_COL }];
 /** The tools' own settings, shown in the settings window under Style. */
 export const TOOL_OPTIONS: Partial<Record<ToolKind, ToolOption[]>> = {
+  long: PATCH, short: PATCH, gann: [{ key: 'frame', label: 'Frame around the box', type: 'check', def: true }],
+  text: [{ key: 'bg', label: 'Background', type: 'check', def: false }, { key: 'bgc', label: 'Its colour', type: 'color', def: '#2962ff' }, { key: 'bgo', label: 'Its strength (%)', type: 'num', def: 15, min: 5, max: 100 }],
   path: [{ key: 'a0', label: 'Arrow at the start', type: 'check', def: false }, { key: 'a1', label: 'Arrow at the end', type: 'check', def: true }],
   poly: [{ key: 'closed', label: 'Closed shape', type: 'check', def: false }],
   channel: [{ key: 'mid', label: 'Middle line', type: 'check', def: true }],
@@ -184,8 +193,8 @@ export const drawingsPrefix = (wk: string) => `drawings/sim/${wk}/`;
 export const drawingPath = (wk: string, id: string) => `${drawingsPrefix(wk)}${id}`;
 export const foldersPath = (wk: string) => `${drawingsPrefix(wk)}folders`;
 export type MagnetMode = 'off' | 'weak' | 'strong';
-/** A saved style for one tool ("template" in TradingView). */
-export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; opt?: ToolOpts; extendLeft?: boolean; extendRight?: boolean; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean; textH?: TextH; textV?: TextV }
+/** A saved style for one tool ("template" in TradingView). text (0.48.1): the words it puts on the drawing. */
+export interface Preset { id: string; name: string; kind: ToolKind; style: DrawStyle; text?: string; opt?: ToolOpts; extendLeft?: boolean; extendRight?: boolean; extend?: boolean; levels?: Level[]; tlevels?: Level[]; reverse?: boolean; textH?: TextH; textV?: TextV }
 const copyLevels = (l?: Level[]) => (l ? l.map(x => ({ ...x })) : undefined);
 /** What a template puts on a drawing (style, extend, levels, reverse), as fresh copies. */
 export function presetPatch(p: Preset): Partial<Drawing> {
@@ -195,17 +204,43 @@ export function presetPatch(p: Preset): Partial<Drawing> {
   if (TOOL_OPTIONS[p.kind]) o.opt = p.opt ? { ...p.opt } : undefined;
   if (hasLevels(p.kind)) { o.levels = copyLevels(p.levels); o.reverse = !!p.reverse; if (p.kind === 'gann') o.tlevels = copyLevels(p.tlevels); }
   if (hasTextPos(p.kind) && (p.textH || p.textV)) { o.textH = p.textH; o.textV = p.textV; }
+  if (p.text && hasWords(p.kind)) o.text = p.text;
   return o;
 }
-/** A new template from a drawing's look. */
-export function presetFrom(name: string, d: Drawing): Preset {
+/** Tools that can carry words: a label, or the words themselves. */
+export const hasWords = (k: ToolKind) => !isPatch(k) && k !== 'range' && k !== 'prange' && k !== 'drange' && k !== 'plabel' && k !== 'icon';
+/** The templates one drawing can take: those of its tool, by name; a patch takes the ones of both directions (0.48.1). */
+export const presetsFor = (list: Preset[], k: ToolKind): Preset[] => list.filter(p => p.kind === k || (isPatch(p.kind) && isPatch(k))).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+/** The same name for the same tool: saving it again replaces the old one, which keeps its star. */
+export function putPreset(list: Preset[], p: Preset): Preset[] {
+  const i = list.findIndex(x => sameTemplate(x, p)); return i < 0 ? [...list, p] : list.map((x, k) => (k === i ? { ...p, id: x.id } : x));
+}
+export const sameTemplate = (a: Pick<Preset, 'name' | 'kind'>, b: Pick<Preset, 'name' | 'kind'>) => a.kind === b.kind && a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+/** A new template from a drawing's look; words: with the words on it. */
+export function presetFrom(name: string, d: Drawing, words = false): Preset {
   const p: Preset = { id: newId('p'), name, kind: d.kind, style: { ...d.style } };
   if (canExtend(d.kind)) p.extend = !!d.extend;
   if (canExtendSides(d.kind)) { p.extendLeft = !!d.extendLeft; p.extendRight = !!d.extendRight; }
   if (d.opt && TOOL_OPTIONS[d.kind]) p.opt = { ...d.opt };
   if (hasLevels(d.kind)) { p.levels = copyLevels(levelsOf(d)); p.reverse = !!d.reverse; if (d.kind === 'gann') p.tlevels = copyLevels(tlevelsOf(d)); }
   if (hasTextPos(d.kind) && (d.textH || d.textV)) { if (d.textH) p.textH = d.textH; if (d.textV) p.textV = d.textV; }
+  if (words && d.text && hasWords(d.kind)) p.text = d.text;
   return p;
+}
+
+/** This drawing's look as the default of its tool ("Save as default"): new ones start like it. */
+export function defaultFrom(d: Drawing): ToolDefault {
+  const k = d.kind, t: ToolDefault = { style: { ...d.style } };
+  if (canExtendSides(k)) { t.extendLeft = !!d.extendLeft; t.extendRight = !!d.extendRight; } if (canExtend(k)) t.extend = !!d.extend;
+  if (d.opt && TOOL_OPTIONS[k]) t.opt = { ...d.opt }; if (hasLevels(k) && d.levels) t.levels = copyLevels(d.levels); if (k === 'gann' && d.tlevels) t.tlevels = copyLevels(d.tlevels); if (d.reverse) t.reverse = true;
+  if (hasTextPos(k)) { if (d.textH) t.textH = d.textH; if (d.textV) t.textV = d.textV; } return t;
+}
+/** What "Use default" changes on a drawing: the look saved for its tool, else the one a new terminal starts with. Its words stay. */
+export function defaultPatch(k: ToolKind, t: ToolDefault | undefined): Partial<Drawing> {
+  const o: Partial<Drawing> = { style: { ...DEFAULT_STYLE, ...KIND_STYLE[k], ...t?.style } as DrawStyle };
+  if (canExtendSides(k)) { o.extendLeft = !!t?.extendLeft; o.extendRight = !!t?.extendRight; } if (canExtend(k)) o.extend = !!t?.extend;
+  if (TOOL_OPTIONS[k]) o.opt = t?.opt ? { ...t.opt } : undefined; if (hasLevels(k)) { o.levels = copyLevels(t?.levels); o.reverse = !!t?.reverse; if (k === 'gann') o.tlevels = copyLevels(t?.tlevels); }
+  if (hasTextPos(k)) { o.textH = t?.textH; o.textV = t?.textV; } return o;
 }
 
 // ----- Fib retracement and Gann Box (Stage 2, app 0.11.0) -----

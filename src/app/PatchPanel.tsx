@@ -2,8 +2,9 @@
 // "Patch ki poori jaankari" (Phase 0 wireframes, page "Real: risk aur monitor"). Opens when a patch is clicked.
 import { BellIcon } from './Alerts';
 import { PremiumCurve } from './PremiumCurve';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NumBox } from './inputs';
+import { TemplateMenu, type TemplateMenuProps } from './TemplateMenu';
 import { isLocked, type Drawing, type DrawingSet } from '../chart/drawings';
 import { ExitBoxes } from './ExitBoxes';
 import { Filling } from './Exits';
@@ -27,9 +28,11 @@ interface Props {
   progress: PatchProgress | null;
   /** The open trade this patch belongs to (0.35.0): its target and stop are set here too. */
   trade?: { t: Trades; x: Pos; onSay: (text: string, bad: boolean) => void; onChanged: () => void } | null;
+  /** Its two colours and its templates (0.48.1); onCols: this patch only. */
+  look: Omit<TemplateMenuProps, 'd'> & { cols: { tp: string; sl: string }; onCols: (c: { tp: string; sl: string }) => void };
 }
 
-export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, onClone, side, prefs, onPrefs, onTrade, progress, trade }: Props) {
+export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose, onDelete, onClone, side, prefs, onPrefs, onTrade, progress, trade, look }: Props) {
   const kind = d.kind as 'long' | 'short', geo = geoOf(kind, d.pts), data = d.patch as PatchData;
   const r = useMemo(() => planPatch(geo, data, m, risk), [d, m, risk]); // eslint-disable-line react-hooks/exhaustive-deps
   const locked = isLocked(d, ds.folders), short = kind === 'short';
@@ -43,7 +46,12 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const bell = <button className={'pp-bell' + (muted ? ' off' : '')} aria-pressed={!muted} aria-label={muted ? `Alerts off for ${data.pid}` : `Alerts on for ${data.pid}`}
     title={muted ? 'Alerts are off for this patch. Click to turn them on.' : 'Alerts on: entry, Gann 0.5, halfway to SL, TP, SL, time up (Settings → Alerts). Click to turn them off for this patch.'}
     onClick={() => setData({ alerts: muted ? undefined : false })}>{BellIcon(muted)}</button>;
-  const box = useRef<HTMLElement>(null);
+  const box = useRef<HTMLElement>(null), lookBox = useRef<HTMLSpanElement>(null), [lookOn, setLookOn] = useState(false);
+  useEffect(() => {
+    if (!lookOn) return; const off = (e: PointerEvent) => { if (!lookBox.current?.contains(e.target as Node)) setLookOn(false); }, esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); setLookOn(false); } };
+    window.addEventListener('pointerdown', off, true); window.addEventListener('keydown', esc, true); return () => { window.removeEventListener('pointerdown', off, true); window.removeEventListener('keydown', esc, true); };
+  }, [lookOn]);
+  const shut = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => { f(...a); setLookOn(false); };
   const [customOn, setCustomOn] = useState(false), rrBox = useRef<HTMLInputElement>(null);   // the Custom RR box is open, even while it says 2 or 3
   // drag the inner edge to resize; the width is saved
   const startResize = (e: React.PointerEvent) => {
@@ -87,6 +95,10 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <button className={'pp-in' + (inTrade ? ' on' : '')} aria-pressed={inTrade} disabled={locked || linked} onClick={() => setData({ inTrade: !data.inTrade })}
           title={linked ? 'IN while your paper position in this contract is open' : 'IN trade: you have taken this trade (here or in the Zerodha app). Idea: only a plan.'}>IN trade<span className="pp-knob"><i /></span></button>
         {bell}
+        <span className="pp-look" ref={lookBox}><button className="sbt" aria-haspopup="true" aria-expanded={lookOn} title="Template: the colours of this patch, saved looks, and the look new patches start with" onClick={() => setLookOn(!lookOn)}>Template ▾</button>
+          {lookOn && <div className="sb-pop tpm-pop" role="group" aria-label="Look of this patch">
+            <div className="ds-row">{([['tp', 'Target zone'], ['sl', 'Stop zone']] as const).map(([k, t]) => <label key={k}>{t} <input type="color" value={look.cols[k]} disabled={locked} onChange={e => look.onCols({ ...look.cols, [k]: e.target.value })} /></label>)}</div>
+            <TemplateMenu {...look} d={{ ...d, opt: look.cols }} locked={locked} onApply={shut(look.onApply)} onDefault={shut(look.onDefault)} onUseDefault={shut(look.onUseDefault)} /></div>}</span>
         <button className="sbt" aria-pressed={d.hidden} onClick={() => ds.update(d.id, { hidden: !d.hidden })} title="Hide only the drawing; the trade, its numbers and monitoring stay">{d.hidden ? 'Show' : 'Hide'}</button>
         <button className="sbt" aria-pressed={d.locked} onClick={() => ds.update(d.id, { locked: !d.locked })}>{d.locked ? 'Locked' : 'Lock'}</button>
         {onClone && <button className="sbt" title="A new planned patch a little to the right (Ctrl+C, Ctrl+V)" onClick={onClone}>Clone</button>}
