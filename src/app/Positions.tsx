@@ -5,10 +5,10 @@ import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { openPnl } from '../core/calc/pnl';
 import { ExitBoxes } from './ExitBoxes';
 import { ExitAll, ExitControl, Filling } from './Exits';
-import { f2, inr, sgn, usd, usdText } from './format';
+import { f2, inr, lots1, sgn, usd, usdText } from './format';
 import { patchOf, showPatch, type Pos, type Trades } from './tradeLines';
 
-const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+const lotsWord = (n: number) => `${lots1(n)} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 /** "Auto patch" in the trading panel (0.40.0): saved with the player's settings. */
 export interface AutoPatch { on: boolean; set: (on: boolean) => void }
 export const AutoPatchSwitch = ({ a }: { a: AutoPatch }) => <button type="button" role="switch" aria-checked={a.on} className={'sw-row' + (a.on ? ' on' : '')} onClick={() => a.set(!a.on)} title={'On: a trade that fills gets its patch on the chart. Off: it does not.\nA patch is only a drawing and places no order. Add or remove it at any time with "Patch" in Positions.'}><span>Auto patch</span><small>{a.on ? 'drawn when a trade fills' : 'no patch when a trade fills'}</small><span className="sw" aria-hidden="true"><i /></span></button>;
@@ -52,7 +52,7 @@ function Pro({ t, x, feed, onSay, onChanged }: { t: Trades; x: Pos; feed: ArenaF
       {x.trail != null ? <span className="trail on">Stop follows {x.trail} points behind <button className="link-btn" disabled={off} onClick={() => void go({ a: 'trail', key, dist: null })}>Stop following</button></span>
         : <form className="trail" onSubmit={e => { e.preventDefault(); if (n >= 1) void go({ a: 'trail', key, dist: n }); }}><label>Trailing stop <input className="mono" inputMode="numeric" value={dist} placeholder="30" aria-label="Points the stop follows behind the price" onChange={e => setDist(e.target.value.replace(/\D/g, '').slice(0, 4))} /> points</label> <button className="btn small" disabled={off || !(n >= 1 && n <= 2000)} title="The stop moves with every new best price and never goes back">Follow</button></form>}
       {x.type === 'FUT' && (!sure ? <button className="btn small" disabled={off} onClick={() => setSure(true)}>Reverse…</button>
-        : <span className="confirm inline" role="alertdialog" aria-label="Reverse the position"><span>{x.qty > 0 ? 'Sell' : 'Buy'} {lotsWord(2 * lots)}: {x.qty > 0 ? 'long' : 'short'} {lots} becomes {x.qty > 0 ? 'short' : 'long'} {lots}. Target and stop go.</span><button className="btn small danger" disabled={off} onClick={() => void go({ a: 'reverse' })} autoFocus>Yes, reverse</button><button className="btn small" onClick={() => setSure(false)}>No</button></span>)}
+        : <span className="confirm inline" role="alertdialog" aria-label="Reverse the position"><span>{x.qty > 0 ? 'Sell' : 'Buy'} {lotsWord(2 * lots)}: {x.qty > 0 ? 'long' : 'short'} {lots1(lots)} becomes {x.qty > 0 ? 'short' : 'long'} {lots1(lots)}. Target and stop go.</span><button className="btn small danger" disabled={off} onClick={() => void go({ a: 'reverse' })} autoFocus>Yes, reverse</button><button className="btn small" onClick={() => setSure(false)}>No</button></span>)}
     </div>
   );
 }

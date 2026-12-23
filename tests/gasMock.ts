@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FetchLike } from '../src/core/storage/Gateway';
+import { offsetAt } from '../src/core/time';
 
 export const SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';
 
@@ -55,7 +56,7 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
   const sheets: FakeSheet[] = [makeSheet('Sheet1', grid)];
   const clock = { t: Date.UTC(2026, 11, 20, 13, 0, 0) };
   const log: string[] = [];
-  const stats = { propReads: 0, propWrites: 0 };
+  const stats = { propReads: 0, propWrites: 0, /** questions to the time zone database */ zones: 0 };
 
   const ss = {
     getName: () => 'NIFTY_Terminal_Data',
@@ -75,6 +76,8 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
   const Utilities = {
     getUuid: () => { if (seed == null) return randomUUID(); const h = next() + next() + next() + next(); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20)}`; },
     computeDigest: (_alg: string, s: string) => Array.from(createHash('sha256').update(s, 'utf8').digest()).map(toSigned),
+    /** as Java's SimpleDateFormat writes it; the server only asks for "Z": "-0500" */
+    formatDate: (d: Date, zone: string, f: string) => { if (f !== 'Z') throw new Error('this mock knows only Z'); stats.zones++; const m = offsetAt(zone, d.getTime()), a = Math.abs(m); return (m < 0 ? '-' : '+') + String(Math.floor(a / 60)).padStart(2, '0') + String(a % 60).padStart(2, '0'); },
     base64Encode: (bytes: number[]) => Buffer.from(bytes.map(b => (b < 0 ? b + 256 : b))).toString('base64'),
     DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' }
   };
@@ -102,8 +105,9 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
   const fakeConsole = { log: (s: string) => log.push(s) };
 
   type Gs = { doPost(e: unknown): { getContent(): string }; doGet(): { getContent(): string }; setup(): string; pieces_(j: string): string[] };
-  const load = (path: string): Gs => new Function('SpreadsheetApp', 'PropertiesService', 'CacheService', 'Utilities', 'LockService', 'ContentService', 'console', 'Date',
-    readFileSync(path, 'utf8') + '\nreturn { doPost: doPost, doGet: doGet, setup: setup, pieces_: pieces_ };')(SpreadsheetApp, PropertiesService, CacheService, Utilities, LockService, ContentService, fakeConsole, FakeDate) as Gs;
+  // Intl: nothing on the server may need a time zone database, Google does not promise one there (0.44.0)
+  const load = (path: string): Gs => new Function('SpreadsheetApp', 'PropertiesService', 'CacheService', 'Utilities', 'LockService', 'ContentService', 'console', 'Date', 'Intl',
+    readFileSync(path, 'utf8') + '\nreturn { doPost: doPost, doGet: doGet, setup: setup, pieces_: pieces_ };')(SpreadsheetApp, PropertiesService, CacheService, Utilities, LockService, ContentService, fakeConsole, FakeDate, undefined) as Gs;
   let gs = load(file);
   /** Another version of the code on the same data: what "New version" does in Google's editor. */
   const update = (path: string) => { gs = load(path); };

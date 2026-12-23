@@ -529,7 +529,7 @@ export function ChartPanel(p: Props) {
             <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : 'Minutes (3, 5, 75), hours (1H), D, W, M'}</span>
           </div>)}
         {p.session.market === 'closed' && p.multi && !p.replay.src && (
-          <div className="closed-chip" role="status"><b>{/^CLOSED|^Starts/.test(p.multi.text) ? 'Market closed' : /^RECONN/.test(p.multi.text) ? 'No connection' : 'No trading now'}</b><span className="muted">{/^RECONN/.test(p.multi.text) ? 'trying again…' : p.multi.text.replace('CLOSED · ', '')}</span></div>
+          <div className="closed-chip" role="status"><b>{/^(MARKET )?CLOSED|^Starts/.test(p.multi.text) ? 'Market closed' : /^RECONN/.test(p.multi.text) ? 'No connection' : 'No trading now'}</b><span className="muted">{/^RECONN/.test(p.multi.text) ? 'trying again…' : p.multi.text.replace(/^(MARKET )?CLOSED · /, '')}</span></div>
         )}
         {p.session.market === 'closed' && !p.multi && (
           <div className="closed-chip" role="status">

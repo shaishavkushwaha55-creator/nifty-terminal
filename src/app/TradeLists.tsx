@@ -5,12 +5,12 @@ import { NSE_RATES } from '../core/calc/charges';
 import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
 import { TradeFees } from './Charges';
 import { WorkingOrder } from './Exits';
-import { f2, inr, sgn, usd } from './format';
+import { f2, inr, lots1, sgn, usd } from './format';
 import { sound } from './sound';
 import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import type { Trades } from './tradeLines';
 
-const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+const lotsWord = (n: number) => `${lots1(n)} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
 export function OpenOrders({ src, t }: { src: SimSource; t: Trades }) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null), orders = src.openOrders(), n = (qty: number) => lotsWord(Math.round(qty / src.lotSize * 1e4) / 1e4);

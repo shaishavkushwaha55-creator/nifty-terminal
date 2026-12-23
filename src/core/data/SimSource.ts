@@ -40,6 +40,8 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 
 /** Multiplayer (0.21.0): the same history for everyone, ending where the competition starts; live days come from the gatekeeper. */
 export { MP_HISTORY };
+/** What another market than NIFTY changes in the making of a market. */
+const another = (o?: { def: MarketDef; fx: FxPrefs }) => (o && o.def.id !== 'nifty' ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
 export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean }
 
 /** Sessions in a row without a break before SIM pauses by itself: a trading year. */
@@ -75,14 +77,16 @@ export class SimSource implements DataSource {
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
   constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with */ other?: { def: MarketDef; fx: FxPrefs }) {
     this.mk = market ? market : multi
-      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
-      : makeMarket(seed, other && other.def.id !== 'nifty' ? { ...SIM_HISTORY, intraDays: other.def.history.days ?? SIM_HISTORY.intraDays, market: other.def, fx: other.fx } : SIM_HISTORY);
+      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true })
+      : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
     if (this.mk.A.fx) this.priceStep = this.mk.def.step;
   }
   /** Which market this is: its name, hours, money and rules (0.43.0). */
   get def(): MarketDef { return this.mk.def ?? MARKETS.nifty; }
   /** A market in another currency: ₹ for one $, ₹ and $ that one point of one lot is worth, and its margin. null: NIFTY. */
-  get fx(): { rate: number; value: number; usd: number; margin: number; min: number; step: number; max: number; closeOut: number; fee: number } | null { const f = this.mk.A.fx; return f ? { ...f, usd: f.value / f.rate } : null; }
+  get fx(): { rate: number; value: number; usd: number; margin: number; min: number; step: number; max: number; closeOut: number; fee: number } | null { const f = this.mk.A.fx; return f ? { ...f, usd: f.value / f.rate, ...(this.largest != null ? { max: this.largest } : {}) } : null; }
+  /** Most lots of one order in a competition of another market (0.44.0); null: as in the private account. */
+  largest: number | null = null;
   /** Another rate, lot, margin or commission from now on (0.43.0); why not, or null. */
   setMoney(p: Partial<FxPrefs>, force = false): string | null { const bad = this.mk.setMoney(p, force); if (!bad) { this.paperChanged(); this.emit(); } return bad; }
   /** The margin account of such a market, in ₹. */
@@ -310,14 +314,14 @@ export class SimSource implements DataSource {
   async placeRemote(o: OrderRequest): Promise<OrderResult> {
     if (!this.remote) return { ok: false, message: 'Not connected to the Multiplayer market.' };
     if (!this.mk.isLive() || this.atClose) return { ok: false, message: this.closedMsg() };
-    const inst = SimSource.inst(o.instrument), lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
+    const inst = SimSource.inst(o.instrument), lots = this.mk.A.fx ? o.lots : Math.floor(o.lots), qty = lots * this.mk.A.lot;
     if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // the same check the gatekeeper makes
       const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : q.ask;
       const need = px * qty, have = this.getBalance().available;
       if (need > have) return { ok: false, message: `Not enough balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
     }
     const b = o.bracket || {};
-    return this.remote.place({ inst, side: o.side, lots: o.lots, type: o.type, px: o.price, trig: o.trigger, src: o.source || '',
+    return this.remote.place({ inst, side: o.side, lots: o.lots, type: o.type, ...(o.from != null ? { from: o.from } : {}), px: o.price, trig: o.trigger, src: o.source || '',
       tgt: b.target ?? null, sl: b.stop ?? null, ulTP: b.niftyTarget ?? null, ulSL: b.niftyStop ?? null });
   }
   cancelRemote(id: number) { return this.remote ? this.remote.cancel(id) : Promise.resolve({ ok: false, message: 'Not connected.' }); }
@@ -396,9 +400,9 @@ export class SimSource implements DataSource {
   /** Set by a competition (0.42.0): what its server says about traded value, the book of the contract that is looked at, and lots by contract. */
   shared: { tv: number[] | null; book(key: string): { b: number[][]; a: number[][] } | null; chain(exp: number): Record<string, number> | null; /** the screen shows this contract's book, or the lots of this expiry; null: not any more */ look(x: { bk?: string | null; ch?: number | null }): void } | null = null;
   /** Traded today: futures lots and ₹ crore, option lots and ₹ crore of premium; then ₹ crore of an average day in both. null: this market does not say. */
-  turnover(): number[] | null { return this.multi ? this.shared?.tv ?? null : this.mk.turnover(); }
+  turnover(): number[] | null { return this.mk.A.fx ? null : this.multi ? this.shared?.tv ?? null : this.mk.turnover(); }
   /** Contracts traded today and on an average day, in a market that counts them (0.43.0). */
-  contracts(): { n: number; want: number; part: number } | null { return this.multi ? null : this.mk.contracts(); }
+  contracts(): { n: number; want: number; part: number } | null { return this.mk.contracts(); }
   /** The order book of a contract, 20 prices a side. null: not known here. */
   book20(i: OrderRequest['instrument']): { b: number[][]; a: number[][] } | null { const x = SimSource.inst(i); return this.multi ? this.shared?.book(this.mk.ikey(x)) ?? null : this.mk.depth(x as never, 20); }
   /** What a market order of so many lots would pay on average now. */

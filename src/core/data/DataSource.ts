@@ -22,6 +22,9 @@ export interface OrderRequest {
   price?: number; trigger?: number; source?: string;
   /** Exit orders placed when the entry fills: premium levels, or NIFTY levels (spot). */
   bracket?: { target?: number; stop?: number; niftyTarget?: number; niftyStop?: number };
+  /** A market order whose target and stop were given in points or money: the price they were counted from. In a competition the price may move before the order
+   *  arrives; they keep their distance from the real fill (0.44.0). */
+  from?: number;
 }
 export interface OrderResult { ok: boolean; message: string | null }
 export interface Position { key: string; name: string; qty: number; avg: number; realised: number }

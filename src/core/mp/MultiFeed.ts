@@ -17,13 +17,13 @@ interface BarsAnswer { mp: MpPublic | null; clock?: MpClock; days: Day[]; today:
 interface TickAnswer { clock?: MpClock; board?: MpBoard; k: number; from: number; open?: number; steps: string; acct?: MpAcct }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** The gatekeeper numbers days from the competition's first day; this market numbers them after its history. */
-export function accountToLocal(state: any, live0: number): any {
+/** The gatekeeper numbers days from the competition's first day; this market numbers them after its history. minutes: those of a full session. */
+export function accountToLocal(state: any, live0: number, minutes = DAY): any {
   const s = JSON.parse(JSON.stringify(state || {}));
   const fix = (inst: any) => { if (inst && inst.type !== 'FUT' && typeof inst.exp === 'number') inst.exp += live0; return inst; };
   const pos: any = {};
   for (const k of Object.keys(s.pos || {})) {
-    const p = s.pos[k]; fix(p.inst); if (typeof p.g0 === 'number') p.g0 += live0 * DAY;
+    const p = s.pos[k]; fix(p.inst); if (typeof p.g0 === 'number') p.g0 += live0 * minutes;
     pos[p.inst.type === 'FUT' ? 'FUT' : `${p.inst.exp}|${p.inst.K}|${p.inst.type}`] = p;
   }
   s.pos = pos;

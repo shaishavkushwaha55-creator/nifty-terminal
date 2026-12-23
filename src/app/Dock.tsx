@@ -135,10 +135,10 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
         </section>
       )}
       {tab === 'trade' && src.fx && <FxPanel src={src} ds={ds} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
-        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} autoPatch={autoPatch} />}
+        lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} autoPatch={autoPatch} />}
       {tab === 'trade' && !src.fx && <TradePanel src={src} ds={ds} onKind={onKind} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
         lockedText={multi && !replay ? multi.closedText : undefined} dayLimits={dayLimits} replay={!!replay} marks={marks} arena={arena} autoPatch={autoPatch} />}
-      {tab === 'cup' && arena && <><CupTab feed={arena} onAsk={() => onAskRole?.()} /><Turnover src={src} /></>}
+      {tab === 'cup' && arena && <><CupTab feed={arena} onAsk={() => onAskRole?.()} /><Turnover src={src} /><ContractsToday src={src} /></>}
       {tab === 'desk' && arena && desk && (pro(arena) ? <AdvancedTab key={arena.hello!.me!.role} feed={arena} trades={{ src, ds, m: src.patchMarket(), risk, can: canTrade }} charges={chargesInPnl} onChanged={() => onTraded?.()} wide={wide} autoPatch={autoPatch} /> : <DeskTab key={arena.hello!.me!.role} feed={arena} />)}
       {tab === 'objects' && <><div className="seg full sub" role="tablist" aria-label="Objects or numbers"><button role="tab" aria-selected={!data} className={data ? '' : 'on'} onClick={() => setData(false)}>Object tree</button><button role="tab" aria-selected={data} className={data ? 'on' : ''} onClick={() => setData(true)} title="Every number of the candle under the crosshair">Data window</button></div>
         {data ? <DataWindow /> : <ObjectTree ds={ds} version={dsVersion} selected={selDrawing} onSelect={onSelDrawing} currentTf={tf} />}</>}

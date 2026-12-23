@@ -18,3 +18,5 @@ export const SPEEDS = [1, 5, 10, 60, 300, 3600, 18000];
 export const speedLabel = (s: number) => s === 1 ? '1x (real)' : s.toLocaleString('en-IN') + 'x';
 /** Large amounts in the words people use: ₹5 lakh, ₹2.5 crore; below one lakh the full number. */
 export const inrWords = (v: number) => { const a = Math.abs(v), s = v < 0 ? '−' : '', n = (x: number) => x.toLocaleString('en-IN', { maximumFractionDigits: x < 10 ? 2 : x < 100 ? 1 : 0 }); return a >= 9_999_500 ? `${s}₹${n(a / 1e7)} crore` : a >= 99_995 ? `${s}₹${n(a / 1e5)} lakh` : inr(v); };
+/** A number of lots: 0.5, 12, 36,000 (parts of a lot without the dust of binary fractions). */
+export const lots1 = (n: number) => (Math.round(n * 1e4) / 1e4).toLocaleString('en-IN');

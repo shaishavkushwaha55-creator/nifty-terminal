@@ -19,6 +19,7 @@ export function openFoot(t: string): Foot {
   const f: Foot = {}, i = t.indexOf('|'); if (i < 0) return f; let p = n36(t.slice(0, i));
   for (const x of t.slice(i + 1).split(',')) { if (x) { const [b, s] = x.split('.'); f[p] = [b ? n36(b) : 0, s ? n36(s) : 0]; } p++; } return f;
 }
-/** "first price|aabbcc…", two characters for each price (at most 1,295 lots). */
-export function packHeat(h: Heat): string { return `${b36(h.lo)}|${Array.from(h.q, x => b36(Math.max(0, Math.min(1295, x))).padStart(2, '0')).join('')}`; }
-export function openHeat(t: string): Heat | null { const i = t.indexOf('|'); if (i < 0) return null; const q: number[] = []; for (let k = i + 1; k + 1 < t.length; k += 2) q.push(n36(t.slice(k, k + 2))); return { lo: n36(t.slice(0, i)), q }; }
+/** "first price|aabbcc…", two characters for each price: at most 1,295 of `unit` lots (a market where thousands stand at a price writes them in larger steps, and says so
+ *  at the end: "…|3c"). */
+export function packHeat(h: Heat, unit = 1): string { return `${b36(h.lo)}|${Array.from(h.q, x => b36(Math.max(0, Math.min(1295, x / unit))).padStart(2, '0')).join('')}${unit > 1 ? '|' + b36(unit) : ''}`; }
+export function openHeat(t: string): Heat | null { const [lo, x, u] = t.split('|'); if (x == null) return null; const q: number[] = [], unit = u ? n36(u) : 1; for (let k = 0; k + 1 < x.length; k += 2) q.push(n36(x.slice(k, k + 2)) * unit); return { lo: n36(lo), q }; }

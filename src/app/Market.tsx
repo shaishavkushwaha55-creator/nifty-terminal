@@ -44,7 +44,7 @@ export function Turnover({ src }: { src: SimSource }) {
     <p className="note">Bar: against an average day (₹{(wf + wo).toLocaleString('en-IN')} crore). The mark shows where such a day stands at this time. Options count by their premium. Every lot is a trade between two different traders.</p></section>);
 }
 /** 1.24 million, 845,200. */
-const million = (v: number) => (v >= 1e6 ? (v / 1e6).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' million' : v.toLocaleString('en-IN'));
+const million = (v: number) => (v >= 1e6 ? (v / 1e6).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' million' : Math.round(v).toLocaleString('en-IN'));
 /** The same for a market that counts contracts (0.43.0). */
 export function ContractsToday({ src }: { src: SimSource }) {
   const t = src.contracts(); if (!t) return null; const n = src.mk.now(), short = src.mk.lenOf(n.d) < src.mk.DAY;

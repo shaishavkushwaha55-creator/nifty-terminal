@@ -907,6 +907,10 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 .ac-give input { width: 128px; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); color: var(--text); } .ac-give small { min-width: 58px; }
 .ac-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .ac-caps { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 12px; margin: 8px 0; } .ac-old { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .on-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line2); } .on-dot.on { background: var(--profit); }
+.ac-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ac-pick label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; font-size: 13px; }
+.ac-pick label.on { border-color: var(--iris); background: color-mix(in srgb, var(--iris) 9%, var(--panel)); } .ac-pick label.off { opacity: .55; cursor: not-allowed; } .ac-pick label:focus-within { outline: 2px solid var(--iris); outline-offset: 1px; } .ac-pick input { margin: 2px 0 0; accent-color: var(--iris); } .ac-pick small { display: block; margin-top: 2px; line-height: 1.45; }
+@media (max-width: 560px) { .ac-pick { grid-template-columns: 1fr; } }
 .ac-new { display: grid; gap: 12px; } .ac-new h3, .ac-new .note { margin: 0; } .ac-new .t-grid .field { max-width: none; } .ac-new .row-gap.tight { margin: 0; } .ac-new .link-btn { justify-self: start; }
 .card .note.tight + .kv, .card .note.tight + .desk-row, .card .note.tight + .lab-actions { margin-top: 10px; } .ac .ac-buttons.row-gap { margin: 12px 0; } .ac-now .ac-speed { margin-bottom: 0; }
 @media (max-width: 480px) { .row:has(.comp-pill) .tick-line .up, .row:has(.comp-pill) .tick-line .down { display: none; } }     /* the price stays whole next to the sign of a competition */

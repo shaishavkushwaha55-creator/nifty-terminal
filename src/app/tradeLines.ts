@@ -1,5 +1,6 @@
 // What the chart, the patch and the Positions card know about open trades and waiting orders (0.35.0). One truth: the account. A level
 // that was just let go is shown at once and marked "…" until the server of a competition has answered.
+import { lots1 } from './format';
 import type { SimSource } from '../core/data/SimSource';
 import { DEFAULT_STYLE, newId, type Drawing, type DrawingSet } from '../chart/drawings';
 import type { TF, TradeAction } from '../chart/Chart';
@@ -10,7 +11,7 @@ import { DEFAULT_SL_POINTS, autoPatchPoints, futuresContract, geoOf, levelForPre
 
 type Pos = ReturnType<SimSource['positionsDetailed']>[number]; type Ord = ReturnType<SimSource['openOrders']>[number];
 export interface Trades { src: SimSource; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; can: boolean; /** the chart's timeframe, for a patch that is made here */ tf?: TF }
-const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`, sgn = (v: number) => (v >= 0 ? '+' : '−') + pts(Math.abs(v)), f = (x: number) => pts(x);
+const lotsWord = (n: number) => `${lots1(n)} lot${n === 1 ? '' : 's'}`, sgn = (v: number) => (v >= 0 ? '+' : '−') + pts(Math.abs(v)), f = (x: number) => pts(x);
 const isFut = (x: { type: string }) => x.type === 'FUT', contract = (x: Pos): PatchContract => ({ type: x.type as 'CE' | 'PE', K: x.K ?? 0, exp: x.exp ?? 0, side: x.qty > 0 ? 'buy' : 'sell' });
 
 /** Changes on their way to the server: this screen shows them already. */
@@ -61,11 +62,11 @@ function suggest(t: Trades, kind: ExitKind, x: Pos): number {
 export function tradeMarks(t: Trades): TradeMark[] {
   const { src } = t, step = src.priceStep, out: TradeMark[] = [], can = t.can && src.canSetExits;
   for (const x of src.positionsDetailed()) {
-    if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, of = more ? ` of ${n + more}` : '', out2 = x.leaving ? ` · exiting ${x.leaving.done} of ${x.leaving.all}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
+    if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, N = lots1(n), of = more ? ` of ${lots1(n + more)}` : '', out2 = x.leaving ? ` · exiting ${lots1(x.leaving.done)} of ${lots1(x.leaving.all)}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
     const show = (kind: ExitKind) => { const mine = x[kind], level = q && q[kind] !== undefined ? q[kind]! : levelOf(t, x, mine); return level == null ? null : exitMark(t, x, kind, level, mine?.prem && q?.[kind] === undefined ? `₹${mine.v.toFixed(2)}` : kind === 'sl' && x.trail != null ? `${f(level)} (follows ${x.trail})` : undefined); };
     out.push({
       key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can, ...(q ? { busy: true } : {}), ...(patchOf(t.ds, x) ? {} : { bare: true }), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
-      title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${n}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${n}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${n}${of}` : `${name} ×${n}${of}`,
+      title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${N}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${N}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${N}${of}` : `${name} ×${N}${of}`,
       pnl: `${fut ? '' : 'NIFTY '}${sgn(move)}${fut ? ' pts' : ''} · ${signedMoney(rs, t.m)}`, pnlShort: signedRupees(rs),
       at: (kind, level) => ({ ...exitMark(t, x, kind, level), bad: crossed(kind, level, now, x.up, f) })
     });
@@ -77,7 +78,7 @@ export function tradeMarks(t: Trades): TradeMark[] {
   }
   for (const x of src.advanced()) if (x.k === 'ice') {                        // an iceberg is one line, whatever shows of it (0.37.0)
     const key = 'a' + x.id, q = asked.get(key), level = q?.price ?? x.px!, dir = x.side, left = x.lots - x.done, none = () => ({ level, text: '', short: '', up: true, bad: 'An iceberg has no target or stop. Set them on the position.' });
-    out.push({ key, kind: 'order', dir, level, g0: null, step, can, plain: true, ...(q ? { busy: true } : {}), tp: null, sl: null, up: null, pnl: '', pnlShort: '', title: `ICEBERG ${x.side > 0 ? 'BUY' : 'SELL'} ${left} of ${x.lots} lots @ ${f(level)}${x.st === 'paused' ? ' · paused' : ''}`, short: `ICE ${left}`, at: none });
+    out.push({ key, kind: 'order', dir, level, g0: null, step, can, plain: true, ...(q ? { busy: true } : {}), tp: null, sl: null, up: null, pnl: '', pnlShort: '', title: `ICEBERG ${x.side > 0 ? 'BUY' : 'SELL'} ${lots1(left)} of ${lots1(x.lots)} lots @ ${f(level)}${x.st === 'paused' ? ' · paused' : ''}`, short: `ICE ${lots1(left)}`, at: none });
   }
   return out;
 }

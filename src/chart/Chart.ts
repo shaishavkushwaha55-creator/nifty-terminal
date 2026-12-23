@@ -657,7 +657,7 @@ export class Chart {
         }
       }
       ctx.textAlign = 'center';
-      if (view.bw >= 34 && b.buyV != null && b.sellV != null) { const d = b.buyV - b.sellV; ctx.fillStyle = d >= 0 ? C.up : C.dn; ctx.fillText('Δ ' + (d >= 0 ? '+' : '') + d, xc, G.ph - 24); ctx.fillStyle = C.text; ctx.fillText('V ' + b.v, xc, G.ph - 10); }
+      if (view.bw >= 34 && b.buyV != null && b.sellV != null) { const d = b.buyV - b.sellV; ctx.fillStyle = d >= 0 ? C.up : C.dn; ctx.fillText('Δ ' + (d >= 0 ? '+' : '') + d, xc, G.ph - 24); ctx.fillStyle = C.text; ctx.fillText('V ' + Math.round(b.v), xc, G.ph - 10); }
       ctx.textAlign = 'left';
     }
   }

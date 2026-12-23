@@ -2,10 +2,10 @@
 // of it is one more press; "Exit all" asks once. The same controls stand in the Positions card, in Open orders and in the patch of the trade.
 import { useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
-import { f2 } from './format';
+import { f2, lots1 } from './format';
 import type { Pos, Trades } from './tradeLines';
 
-const lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`;
+const lotsWord = (n: number) => `${lots1(n)} lot${n === 1 ? '' : 's'}`;
 type Say = (text: string, bad: boolean) => void;
 type OpenOrder = ReturnType<SimSource['openOrders']>[number];
 
@@ -25,7 +25,7 @@ export function ExitControl({ t, x, disabled, onSay, onChanged }: { t: Trades; x
     </span>
     {part != null && <div className="exit-part">
       <label>Exit <input className="mono" inputMode={step < 1 ? 'decimal' : 'numeric'} value={part} aria-label="Lots to exit" onFocus={e => e.target.select()} onChange={e => setPart(e.target.value.replace(step < 1 ? /[^\d.]/g : /\D/g, ''))} onKeyDown={e => { if (e.key === 'Enter' && ok) void go(n); if (e.key === 'Escape') setPart(null); }} autoFocus /> of {lotsWord(lots)}</label>
-      {[0.25, 0.5, 0.75].map(q => snap(lots * q)).filter((v, i, a) => v >= min && v < lots && a.indexOf(v) === i).map(v => <button key={v} type="button" className={'btn small' + (n === v ? ' on' : '')} onClick={() => setPart(String(v))}>{v}</button>)}
+      {[0.25, 0.5, 0.75].map(q => snap(lots * q)).filter((v, i, a) => v >= min && v < lots && a.indexOf(v) === i).map(v => <button key={v} type="button" className={'btn small' + (n === v ? ' on' : '')} onClick={() => setPart(String(v))}>{lots1(v)}</button>)}
       <button type="button" className="btn small primary" disabled={!can || !ok} onClick={() => void go(n)}>Exit {ok ? lotsWord(n) : ''}</button>
     </div>}
   </>);
@@ -33,7 +33,7 @@ export function ExitControl({ t, x, disabled, onSay, onChanged }: { t: Trades; x
 
 /** What is still being bought, sold or closed for a position, with a button that stops it. */
 export function Filling({ t, x, onSay, onChanged }: { t: Trades; x: Pos; onSay: Say; onChanged: () => void }) {
-  const [busy, setBusy] = useState(0), rows = [x.coming ? { ...x.coming, text: `${x.qty > 0 ? 'Buying' : 'Selling'}: ${x.coming.done} of ${lotsWord(x.coming.all)}`, stop: 'Cancel rest' } : null, x.leaving ? { ...x.leaving, text: `Exiting: ${x.leaving.done} of ${lotsWord(x.leaving.all)}`, stop: 'Stop exit' } : null];
+  const [busy, setBusy] = useState(0), rows = [x.coming ? { ...x.coming, text: `${x.qty > 0 ? 'Buying' : 'Selling'}: ${lots1(x.coming.done)} of ${lotsWord(x.coming.all)}`, stop: 'Cancel rest' } : null, x.leaving ? { ...x.leaving, text: `Exiting: ${lots1(x.leaving.done)} of ${lotsWord(x.leaving.all)}`, stop: 'Stop exit' } : null];
   return <>{rows.map(r => r && <div className="filling" key={r.id}><span>{r.text}</span><FillBar done={r.done} all={r.all} /><button className="btn small" disabled={!t.can || busy === r.id} onClick={() => { setBusy(r.id); void dropOrder(t.src, r.id, onSay).then(() => { setBusy(0); onChanged(); }); }}>{busy === r.id ? 'Stopping…' : r.stop}</button></div>)}</>;
 }
 
@@ -50,7 +50,7 @@ export function ExitAll({ t, positions, waiting, onSay, onChanged }: { t: Trades
 /** An order that is filling, in Open orders: how far, at what average, and how to stop it. */
 export function WorkingOrder({ t, o, onSay }: { t: Trades; o: OpenOrder; onSay: Say }) {
   const [busy, setBusy] = useState(false);
-  return (<div className="t-row working"><div><b>{o.exit ? 'Exit' : o.side > 0 ? 'Buy' : 'Sell'} {lotsWord(o.all)}</b> <span className="muted">{o.name}</span><br /><small className="mono">{o.done} filled{o.avg != null ? ` at ${f2(o.avg)}` : ''} · {o.all - o.done} to go{o.type === 'LMT' ? ` · up to ${f2(o.price!)}` : ''}</small></div>
+  return (<div className="t-row working"><div><b>{o.exit ? 'Exit' : o.side > 0 ? 'Buy' : 'Sell'} {lotsWord(o.all)}</b> <span className="muted">{o.name}</span><br /><small className="mono">{lots1(o.done)} filled{o.avg != null ? ` at ${f2(o.avg)}` : ''} · {lots1(o.all - o.done)} to go{o.type === 'LMT' ? ` · up to ${f2(o.price!)}` : ''}</small></div>
     <button className="btn small" disabled={!t.can || busy} onClick={() => { setBusy(true); void dropOrder(t.src, o.id, onSay).then(() => setBusy(false)); }}>{busy ? 'Stopping…' : o.exit ? 'Stop exit' : o.done ? 'Cancel rest' : 'Cancel'}</button><FillBar done={o.done} all={o.all} /></div>);
 }
 

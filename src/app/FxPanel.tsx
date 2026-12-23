@@ -1,6 +1,7 @@
 // The trading panel of a market priced in dollars (0.43.0; the owner's document of 22 Dec 2026, 16:01, section 7). NIFTY's panel (TradePanel) stays as it is.
 // Lots from 0.1; target and stop as a price, in points or in $; margin and the result in $ and ₹ before the order; the margin account in ₹ at one fixed rate.
 import { useEffect, useState } from 'react';
+import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import type { SimSource } from '../core/data/SimSource';
 import type { DrawingSet } from '../chart/drawings';
 import { dayState, guardMessage, NO_LIMITS, type DayLimits } from '../core/calc/guard';
@@ -25,10 +26,10 @@ const px = (v: number) => (Number.isInteger(v) ? v.toLocaleString('en-IN') : f2(
 interface Props {
   src: SimSource; tickKey: number; canTrade: boolean; chargesInPnl: boolean; onCharges: (on: boolean) => void;
   ds: DrawingSet; onTraded?: () => void; preset: TicketPreset | null; risk: RiskPrefs;
-  lockedText?: string; dayLimits?: DayLimits; replay?: boolean; marks?: MarkBook; autoPatch: AutoPatch;
+  lockedText?: string; dayLimits?: DayLimits; replay?: boolean; marks?: MarkBook; autoPatch: AutoPatch; /** the competition it trades in (0.44.0) */ arena?: ArenaFeed | null;
 }
 
-export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, onTraded, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, autoPatch }: Props) {
+export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, onTraded, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, autoPatch, arena = null }: Props) {
   void tickKey;                                               // drawn again with every tick
   const fx = src.fx!, name = src.def.name, step = src.priceStep, inst = { type: 'FUT' } as const, snap = (v: number) => Math.round(Math.round(v / fx.step) * fx.step * 1e4) / 1e4, lotsWord = (n: number) => `${n.toLocaleString('en-IN')} lot${n === 1 ? '' : 's'}`;
   const [side, setSide] = useState<1 | -1>(1), [type, setType] = useState<OType>('MKT'), [price, setPrice] = useState(''), [lots, setLots] = useState('1'), [tp, setTp] = useState(''), [sl, setSl] = useState('');
@@ -67,7 +68,7 @@ export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, o
   const place = (force = false) => {
     const bad = wrong(); if (bad) { setMsg({ ok: false, text: bad }); return; }
     const g = guardMessage(dayLimits, day); if (g && !force) { if (dayLimits.rule === 'block') { setAsk(null); setMsg({ ok: false, text: g + ' New orders are blocked for the rest of the day (Settings → General → Daily limits).' }); return; } setMsg(null); setAsk(g); return; } setAsk(null);
-    const order = { instrument: inst, side, lots: n, type, price: type === 'LMT' ? at : undefined, trigger: type === 'SL' ? at : undefined, source: 'Ticket', bracket: tpAt != null || slAt != null ? { target: tpAt ?? undefined, stop: slAt ?? undefined } : undefined }, words = `${side > 0 ? 'Buy' : 'Sell'} ${lotsWord(n)} ${name}`;
+    const order = { instrument: inst, side, lots: n, type, price: type === 'LMT' ? at : undefined, trigger: type === 'SL' ? at : undefined, source: 'Ticket', ...(type === 'MKT' && unit !== 'price' && (tpAt != null || slAt != null) ? { from: entry } : {}), bracket: tpAt != null || slAt != null ? { target: tpAt ?? undefined, stop: slAt ?? undefined } : undefined }, words = `${side > 0 ? 'Buy' : 'Sell'} ${lotsWord(n)} ${name}`;
     if (src.multi) { if (sending) return; setSending(true); setMsg({ ok: true, text: 'Sending the order…' }); void src.placeRemote(order).then(r => { setSending(false); setMsg({ ok: r.ok, text: r.ok ? `${words}: ${r.message ?? 'done.'}` : r.message || 'The order was not placed.' }); }); return; }
     const r = src.placeOrder(order), done = src.mk.A.trades[0]?.px as number | undefined; setMsg(r.ok ? { ok: true, text: `${words}: ${type === 'MKT' ? `filled${done != null ? ' at ' + f2(done) : ''}` : 'order placed'}.` } : { ok: false, text: r.message || 'The order was not placed.' });
   };
@@ -115,7 +116,7 @@ export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, o
         {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
       </section>
 
-      <PositionsCard t={trades} arena={null} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
+      <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
       <AccountCard src={src} />
       {!replay && <OrderBook src={src} contract={inst} name={name} order={type === 'MKT' && L > 0 ? { side, lots: L } : null} mine={src.openOrders().filter(o => o.type === 'LMT').map(o => o.price!)} />}
       <OpenOrders src={src} t={trades} />

@@ -2,6 +2,7 @@
 // One place for every number, used by the server that runs the market and by the screens that explain it.
 import type { Bot } from './engine';
 import type { Desk } from './optionMarket';
+import { MARKETS, USD_INR, type MarketDef, type MarketId } from '../markets';
 
 export type Role = 'retail' | 'big' | 'hedge' | 'maker' | 'vol' | 'event' | 'lab';
 /** adv: the panel of advanced orders, for everybody who has a role (0.37.0; before: 'program' and 'iceberg' for two of them). */
@@ -31,6 +32,25 @@ export const ROLES: Record<Role, RoleRule> = {
   lab: { name: 'Market Lab Controller', capital: 2 * CR, group: 'control', tools: ['adv', 'lab'], maxLots: 100, burst: 50, pace: 2, charges: true, what: 'Has every control of the Market Lab. Each change is announced to all players.' }
 };
 export const ROLE_LIST = Object.keys(ROLES) as Role[];
+
+/** What a NIFTY lot weighs in another market: so many contracts for each lot of an average day there (NAS100: 3 million against 41,700, 72). */
+export const weighs = (d: MarketDef) => (d.volume ?? 41_700) / 41_700;
+const two = (x: number) => { const e = 10 ** (Math.floor(Math.log10(x)) - 1); return Math.round(x / e) * e; }, STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10], nice = (x: number) => { const e = 10 ** Math.floor(Math.log10(x)), r = x / e; return STEPS.reduce((a, b) => (Math.abs(b - r) < Math.abs(a - r) ? b : a)) * e; };
+/** Lots of this market that weigh as much as n lots do in NIFTY, rounded to two digits: limits of roles and of their tools. */
+export const scaled = (n: number, market: MarketId = 'nifty', lot = 1) => (MARKETS[market].money === '₹' ? n : two(n * weighs(MARKETS[market])) / lot);
+const made = new Map<string, Record<Role, RoleRule>>();
+/** The roles in the market of a competition (0.44.0). In another market than NIFTY each of them weighs what it weighs there: the same part of a day's volume at once and
+ *  in all, and the capital that such a position needs at that market's margin, as well used as in NIFTY. With NIFTY's ₹10 crore a Big Player could hold 0.03% of a day's
+ *  NAS100 volume and would move nothing. The Retail trader has the same ₹5 lakh everywhere. Limits are lots of `lot` contracts. */
+export function rolesOf(market: MarketId = 'nifty', lot = 1): Record<Role, RoleRule> {
+  const d = MARKETS[market]; if (d.money === '₹') return ROLES; const key = market + '|' + lot, had = made.get(key); if (had) return had;
+  const px = d.history.to * d.pointValue * USD_INR * (d.margin ?? 0.05), out = {} as Record<Role, RoleRule>;
+  for (const r of ROLE_LIST) {
+    const R = ROLES[r]; if (R.maxLots == null) { out[r] = { ...R, what: `Buy and sell from ${d.minLot} lots, as far as the margin allows.` }; continue; }
+    const most = scaled(R.maxLots, market), used = R.maxLots * 65 * 24_000 * (0.1 + EXPOSURE) / R.capital; out[r] = { ...R, capital: nice(most * px / used), maxLots: most / lot, burst: scaled(R.burst!, market, lot), pace: scaled(R.pace, market, lot) };
+  }
+  made.set(key, out); return out;
+}
 export const GROUPS: Record<Group, string> = { retail: 'Retail', inst: 'Institutions', control: 'Market controls' };
 
 /** Capital of the market's own traders, ₹. Nothing is added later: what one of them wins, somebody else has lost. */
@@ -49,6 +69,10 @@ export const CLOSE_OUT = 0.5;
  *  The Master and the private simulator can set other numbers up to these. */
 export const TURNOVER = { fut: 6_500, opt: 33_500 }, TURNOVER_MOST = { fut: 20_000, opt: 150_000 };
 export const MAX_ORDER_LOTS = 1000;
+/** The same in another market, in its lots: as many contracts for each of those (NAS100: 72,000). */
+export const largestOrder = (market: MarketId = 'nifty', lot = 1) => { const d = MARKETS[market]; return d.money === '₹' ? MAX_ORDER_LOTS : Math.max(1, Math.round(MAX_ORDER_LOTS * weighs(d) / lot / 1000)) * 1000; };
+/** Most capital the Master can give one player, ₹: 1,000 crore, and 10,000 crore in a market where the roles are larger. */
+export const mostCapital = (market: MarketId = 'nifty') => (MARKETS[market].money === '₹' ? 1e10 : 1e11);
 /** A market order takes the best price on the other side and the ones behind it, this many points in all; 0.2 seconds later, when the market
  *  makers are back, it goes on. The Master may set another range for the competition. */
 export const RANGE = 5;

@@ -254,7 +254,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   function iv(K: number, Sp: number, expD: number) { const n = now(); return skewIv(ivAtm(), K, Sp, expD, n.d, n.m); }
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
-    if (inst.type === 'FUT') { const t = !isLive() || atSpot != null ? null : NIFTY && !eng.deep ? eng.touch : [eng.fn.bestBid() ?? Sp - 1, eng.fn.bestAsk() ?? Sp + 1]; return { mid: Sp, bid: t ? t[0] : Sp - 0.5, ask: t ? t[1] : Sp + 0.5, ltp: Sp }; }
+    if (inst.type === 'FUT') { const t = !isLive() || atSpot != null ? null : opt!.engine || (NIFTY && !eng.deep) ? eng.touch : [eng.fn.bestBid() ?? Sp - 1, eng.fn.bestAsk() ?? Sp + 1]; return { mid: Sp, bid: t ? t[0] : Sp - 0.5, ask: t ? t[1] : Sp + 0.5, ltp: Sp }; }
     const n = now();
     return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivAtm());
   }

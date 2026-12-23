@@ -106,6 +106,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | NAS100: Account card (0.43.0) | Naya ✓ | Balance, equity, used aur free margin, aur kis daam par sab band ho jayega. |
 | NAS100 mein Chain tab, CE/PE button (0.43.0) | Remove ✓ | NAS100 mein options hain hi nahi. NIFTY mein sab waisa hi hai. |
 | Lab tab aur Master Control → Markets (0.43.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Rate aur margin tabhi badlenge jab koi position ya order khula na ho. |
+| Master Control → Competition: Market, Hours (0.44.0) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Any time": aap kholte ho, aap band karte ho. "With the real market": asli market ke time par khud khulta aur band hota hai. Server version 9 ke baad. |
+| NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
+| "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
 | Daam ki patti par labels (0.43.0) | Improve ✓ | Paas-paas ke daam ab ek doosre ko nahi dhakte. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |

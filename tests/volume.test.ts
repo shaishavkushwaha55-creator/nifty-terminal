@@ -4,6 +4,7 @@ import { ArenaEngine, BASE_LOTS, BOTS, DAY_STEPS, SPC } from '../src/core/arena/
 import { ArenaHost } from '../src/core/arena/host';
 import { DESKS, OptionMarket, doneBy, type OptInst } from '../src/core/arena/optionMarket';
 import { Prices } from '../src/core/arena/prices';
+import { worldOf } from '../src/core/arena/world';
 import { BOT_CAPITAL, DESK_CAPITAL, EXPOSURE, SCAN, TURNOVER } from '../src/core/arena/rules';
 import { SimSource } from '../src/core/data/SimSource';
 import { makeSim } from '../src/core/sim/engine';
@@ -15,7 +16,7 @@ import { FUT, boss, buy, ce, cup, key, sell, who } from './arenaCup';
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0), med = (a: number[], q = 0.5) => a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * q))];
 /** An option market around a price that walks by itself. */
 function options(seed = 7, want = 33_500) {
-  const P = new Prices('2026-12-21', { c: [], d: [], v: [] }); P.last = 24000; let s = seed, step = 0; const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return s / 0x7fffffff - 0.5; };
+  const P = new Prices(worldOf({ start: '2026-12-21', lot: 65 }), { c: [], d: [], v: [] }); P.last = 24000; let s = seed, step = 0; const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return s / 0x7fffffff - 0.5; };
   const w = { spot: () => P.last, iv: () => P.atm(), quote: (i: OptInst) => P.option(i), expiries: (m: number) => P.expiries(m) }, o = { P, w, O: new OptionMarket({ seed: 99, want }, w), go(steps: number) { for (let i = 0; i < steps; i++) { if (step % SPC === 0 && step) P.push(P.last, Math.floor((step - 1) / DAY_STEPS)); P.last = Math.round(P.last + rnd() * 5); P.at(step + 1, P.last); if (step % DAY_STEPS === 0) o.O.begin(P.k); o.O.run(15, 15); step++; } } };
   o.go(1); return o;
 }

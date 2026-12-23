@@ -2,10 +2,10 @@
 // to do. Before, the MULTI switch was hidden until a competition ran, so nobody could tell that the mode exists.
 import { useEffect, useState } from 'react';
 import { gatewayLink } from '../core/storage/Gateway';
-import type { Hello } from '../core/arena/ArenaFeed';
+import { resting, type Hello } from '../core/arena/ArenaFeed';
 import { useDialog } from './inputs';
 import { MarketList } from './MarketMenu';
-import type { MarketId } from '../core/markets';
+import { MARKETS, type MarketId } from '../core/markets';
 
 export type MultiStatus =
   | { k: 'site' }                                            // not the website version (no gatekeeper here)
@@ -60,10 +60,10 @@ export function ModeDialog({ mode, multi, onMode, market, onComp, onMaster, onCl
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
-              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: 'Live now', paused: 'Market closed', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
+              <span className={'pill ' + (h?.st === 'live' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : h ? { lobby: 'Starts soon', live: resting(h) ? 'Market closed' : 'Live now', paused: 'Market closed', ended: '' }[h.st] : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
             <p>One simulated market for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
             {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
-            {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}
+            {h && <div className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}{h.hours === 'real' ? ' · real market hours' : ''}</small></span>{g!.mayOpen ? (g!.here !== 'arena' && <button className="btn primary" onClick={() => { onClose(); onMode('multi', false); }}>Open</button>) : <button className="btn primary" onClick={onComp}>{h.asked ? 'Details' : 'Join…'}</button>}</div>}
             {g?.older && <div className="mode-comp"><span><b>{g.older}</b><br /><small className="muted">older kind: real clock, Mon–Fri 09:15–15:30</small></span>{g.here !== 'older' && <button className={'btn' + (h || g.organizer && g.version >= 4 ? '' : ' primary')} onClick={() => { onClose(); onMode('multi', true); }}>Open</button>}</div>}
             {g?.older && !h && !old && g.organizer && <div className="mode-comp"><span><b>New kind of competition</b><br /><small className="muted">starts and ends whenever you like, roles with capital, one live market for all</small></span><button className="btn primary" onClick={onMaster}>Create</button></div>}
             {g && !h && !g.older && !old && (g.organizer

@@ -1,6 +1,7 @@
 // Everything that belongs to one market (0.40.0; the owner's document of 22 Dec 2026, 16:01, sections 3, 4 and 6): hours, time zone, holidays, currency, size of
 // a lot, price step, volume and how it moves. The engines, the chart and the accounts read it from here. A new market is one more entry at the end of this file.
 import { NSE_HOLIDAYS } from './sim/nseHolidays';
+import { offsetAt } from './time';
 
 export type MarketId = 'nifty' | 'nas100';
 export interface MarketDef {
@@ -29,8 +30,9 @@ export interface MarketDef {
   history: { from: number | null; to: number; last: string; vol: number; /** trading days of one-minute candles; absent: as many as NIFTY has */ days?: number };
   /** Points that a new patch puts its stop away from the entry. */
   stop: number;
-  /** How the live market moves (sim/engine.ts: EngineMarket); absent: as NIFTY does. */
-  live?: { vol: number; news: number; night: number };
+  /** How the live market moves (sim/engine.ts: EngineMarket); absent: as NIFTY does. cup: the same for a competition, whose engine is another one
+   *  (arena/engine.ts: vol, legs, walk), measured with lab/nasarena.lab.ts. */
+  live?: { vol: number; news: number; night: number; cup: { move: number; legs: number; walk: number } };
 }
 
 // ---------------------------------------------------------------- the calendar of the US exchanges
@@ -53,12 +55,46 @@ function us(y: number) {
 export const usHoliday = (day: string) => US_EXTRA.has(day) || us(Number(day.slice(0, 4))).off.has(day);
 export const usEarly = (day: string) => us(Number(day.slice(0, 4))).early.has(day);
 
+// ---------------------------------------------------------------- the trading days of a market, and when they open
+export const addDay = (day: string, n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
+export const isOpenDay = (d: MarketDef, day: string) => { const w = new Date(day + 'T00:00:00Z').getUTCDay(); return w > 0 && w < 6 && !d.holiday(day); };
+/** The first trading day on or after a date, and the last one before it. */
+export function openDayFrom(d: MarketDef, day: string): string { for (let i = 0; i < 30 && !isOpenDay(d, day); i++) day = addDay(day, 1); return day; }
+export function openDayBefore(d: MarketDef, day: string): string { day = addDay(day, -1); for (let i = 0; i < 30 && !isOpenDay(d, day); i++) day = addDay(day, -1); return day; }
+/** Minutes of the session of a day. */
+export const sessionOf = (d: MarketDef, day: string) => d.short(day) ?? d.minutes;
+/** Minutes east of UTC on a trading day, at its midday in London (clocks change at night, outside every session). The clock changes come from a time zone
+ *  database, for past and future years: on a screen the browser's (time.ts), on the server Google's (zoneSource, set by gatekeeper.gs). Only where neither can be
+ *  asked the rule that holds since 2007 stands in: New York from the second Sunday of March to the first Sunday of November. A test compares the three. */
+const RULES: Record<string, (day: string) => number> = {
+  'Asia/Kolkata': () => 330,
+  'America/New_York': day => { const y = Number(day.slice(0, 4)); return day >= iso(y, 3, nth(y, 3, 0, 2)) && day < iso(y, 11, nth(y, 11, 0, 1)) ? -240 : -300; }
+};
+export const ruleOffset = (d: MarketDef, day: string) => RULES[d.zone](day);
+type ZoneSource = (zone: string, ms: number) => number;
+let ask: ZoneSource | null = typeof Intl === 'undefined' ? null : offsetAt; const found = new Map<string, number>();
+/** Another time zone database than the browser's. */
+export function zoneSource(f: ZoneSource | null) { ask = f; found.clear(); }
+export function offsetOf(d: MarketDef, day: string): number {
+  const key = d.zone + day; let v = found.get(key); if (v !== undefined) return v;
+  try { v = ask ? ask(d.zone, Date.parse(day + 'T12:00:00Z')) : NaN; } catch { v = NaN; } if (!(Math.abs(v) <= 900)) v = ruleOffset(d, day); found.set(key, v); return v;
+}
+/** The moment (UTC, ms) when a trading day opens. */
+export const openMs = (d: MarketDef, day: string) => Date.parse(day + 'T00:00:00Z') + (d.open - offsetOf(d, day)) * 60_000;
+/** The date in the market's own zone at a moment. */
+export function dayAt(d: MarketDef, ms: number): string { const day = new Date(ms + offsetOf(d, new Date(ms).toISOString().slice(0, 10)) * 60_000).toISOString().slice(0, 10); return new Date(ms + offsetOf(d, day) * 60_000).toISOString().slice(0, 10); }
+/** The session that is running at a moment, or the next one: its day, and when it opens and closes. */
+export function sessionAt(d: MarketDef, ms: number): { day: string; open: number; close: number } { let day = openDayFrom(d, dayAt(d, ms)); for (;;) { const open = openMs(d, day), close = open + sessionOf(d, day) * 60_000; if (ms < close) return { day, open, close }; day = openDayFrom(d, addDay(day, 1)); } }
+
+/** The real market is open at this moment. */
+export const openNow = (d: MarketDef, ms: number) => sessionAt(d, ms).open <= ms;
+
 // ---------------------------------------------------------------- the markets
 /** Heavy after the opening and before the close, light around midday: the shape of a US index future's day session. On average 1. */
 const usShape = (x: number) => 0.6 + 1.75 * Math.exp(-x * 390 / 32) + 1.15 * Math.exp(-(1 - x) * 390 / 24), usMean = (() => { let s = 0; for (let m = 0; m < 390; m++) s += usShape((m + 0.5) / 390); return s / 390; })();
 export const MARKETS: Record<MarketId, MarketDef> = {
   nifty: { id: 'nifty', name: 'NIFTY', full: 'NIFTY 50', zone: 'Asia/Kolkata', open: 555, minutes: 375, holiday: d => NSE_HOLIDAYS.has(d), short: () => null, money: '₹', pointValue: 65, minLot: 1, lotStep: 1, unit: 'lots', step: 1, options: true, margin: null, closeOut: 0.5, fee: null, volume: null, busy: null, history: { from: null, to: 24000, last: '2026-11-27', vol: 1 }, stop: 30 },
-  nas100: { id: 'nas100', name: 'NAS100', full: 'Nasdaq-100 (Micro E-mini)', zone: 'America/New_York', open: 570, minutes: 390, holiday: usHoliday, short: d => (usEarly(d) ? 210 : null), money: '$', pointValue: 1, minLot: 0.1, lotStep: 0.1, unit: 'contracts', step: 1, options: false, margin: 0.05, closeOut: 0.5, fee: 0, volume: 3_000_000, busy: (m, n) => usShape((m + 0.5) / n) / usMean, history: { from: 16000, to: 27900, last: '2026-12-21', vol: 1.25, days: 1256 }, stop: 40, live: { vol: 1.1, news: 1.25, night: 0.0055 } }
+  nas100: { id: 'nas100', name: 'NAS100', full: 'Nasdaq-100 (Micro E-mini)', zone: 'America/New_York', open: 570, minutes: 390, holiday: usHoliday, short: d => (usEarly(d) ? 210 : null), money: '$', pointValue: 1, minLot: 0.1, lotStep: 0.1, unit: 'contracts', step: 1, options: false, margin: 0.05, closeOut: 0.5, fee: 0, volume: 3_000_000, busy: (m, n) => usShape((m + 0.5) / n) / usMean, history: { from: 16000, to: 27900, last: '2026-12-21', vol: 1.25, days: 1256 }, stop: 40, live: { vol: 1.1, news: 1.25, night: 0.0055, cup: { move: 1.35, legs: 0.55, walk: 2 } } }
 };
 /** ₹ for one $: the interbank close of 18 December 2026. It can be changed; a market keeps the rate it started with. */
 export const USD_INR = 92.35;

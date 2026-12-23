@@ -5,14 +5,16 @@
 // Money: every rupee belongs to somebody. A futures trade moves money between two traders in the book, an option trade between two traders in
 // the option's own book (optionMarket.ts, 0.42.0; before, one market maker sold and bought every option and covered himself in futures).
 // Charges go to the exchange. New money comes in only when the Master gives somebody capital (`issued`).
-import { ArenaEngine, BASE_LOTS, BEATS, BOTS, DAY, DAY_STEPS, NORMAL, SPC, fmt, type Bot, type Controls, type EngineData, type Fill, type Side } from './engine';
+import { ArenaEngine, BASE_LOTS, BEATS, BOTS, NORMAL, SPC, fmt, type Bot, type Controls, type EngineData, type Fill, type Side } from './engine';
+import { sizeOf, worldOf, type World } from './world';
+import { fxLimits, openMs, type FxPrefs, type MarketId } from '../markets';
 import { DESKS, OptionMarket, type Desk, type OptData } from './optionMarket';
 import { ADV_NAMES, MOST, advName, live as going, nextPart, planned, rungs, type Adv, type AdvKind } from './advanced';
 import { FLOW_MINUTES, HEAT_REACH, packFoot, packHeat, type Heat } from './flow';
-import { Prices, hhmm, keyOf, type Inst, type Minutes } from './prices';
+import { Prices, keyOf, type Inst, type Minutes } from './prices';
 import {
-  BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS,
-  TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type VolLevel
+  BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS, largestOrder, mostCapital, rolesOf, scaled,
+  TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type RoleRule, type VolLevel
 } from './rules';
 import { decodeSteps, encodeSteps } from '../mp/tape';
 import { NSE_RATES, addFees, fillFees, noFees, readRates, sameRates, sumFees, type ChargeRates, type Fees } from '../calc/charges';
@@ -33,6 +35,10 @@ export interface Conf {
   rates?: ChargeRates;
   /** ₹ crore that trade on an average day in futures and in options (0.42.0); absent: TURNOVER. */
   vol?: { fut: number; opt: number };
+  /** 0.44.0. The market that is played (absent: NIFTY; then `lot` is what an account counts for one unit, world.ts), its money and margin as the Master had them set
+   *  when he made the competition (commission and contracts a day can be changed later), and its hours: 'real' opens and closes with the real market, always at 1x;
+   *  absent: the Master opens it when he wants, and closed hours are skipped. */
+  market?: MarketId; fx?: FxPrefs; hours?: 'real';
 }
 export type Status = 'lobby' | 'live' | 'paused' | 'ended';
 export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: number; type: 'MKT' | 'LMT' | 'SL' | 'ULX'; px?: number; trig?: number; lvl?: number; dir?: number; tgt?: number | null; sl?: number | null; ulTP?: number | null; ulSL?: number | null; t: string; src?: string; exit?: boolean; grp?: string; why?: string; /** its target and stop were set with its first fill (0.35.0) */ set?: 1;
@@ -41,11 +47,13 @@ export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: 
   at?: number; all?: number; done?: number; val?: number; hot?: 1;
   /** For players with a role (0.37.0). adv: the ladder it belongs to. off: paused. worst: a market order waits while the price is beyond it.
    *  trail: a stop that follows the price, d points behind the best one so far. */
-  adv?: number; off?: 1; worst?: number; trail?: { d: number; top: number } }
-export interface Pos { inst: Inst; q: number; avg: number; real: number; /** its number in the account */ n: number; t0: string; why0: string; s0: number; g0: number; sAvg: number; /** what its entry cost and is booked; `due`: not booked yet (from before 0.41.0) */ fee?: number[]; due?: number[] }
+  adv?: number; off?: 1; worst?: number;
+  /** The price from which the player counted his target and stop, in points or money (0.44.0): they keep that distance from the price he really got. */
+  from?: number; trail?: { d: number; top: number } }
+export interface Pos { /** when it was opened, UTC (markets with summer time, 0.44.0) */ at0?: number; inst: Inst; q: number; avg: number; real: number; /** its number in the account */ n: number; t0: string; why0: string; s0: number; g0: number; sAvg: number; /** what its entry cost and is booked; `due`: not booked yet (from before 0.41.0) */ fee?: number[]; due?: number[] }
 /** oid: the order that closed it (all its fills are one line); u: the account's version at the last change of the line. */
-export interface Closed { oid?: number; u?: number; id: number; name: string; inst: Inst; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number; charges: number; /** brokerage, STT, exchange, SEBI, stamp duty, GST (0.41.0) */ fees?: number[]; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string; spotIn: number | null; spotOut: number; /** the number of the position it belongs to */ pn: number }
-export interface TradeLine { t: string; name: string; side: Side; qty: number; px: number; why: string; /** the order and its single fills [time, quantity, price] (0.36.0) */ oid?: number; fills?: [string, number, number][]; /** its charges in ₹ (0.41.0) */ ch?: number }
+export interface Closed { /** opened and closed, UTC (markets with summer time, 0.44.0) */ at0?: number; at1?: number; oid?: number; u?: number; id: number; name: string; inst: Inst; dir: number; qty: number; lots: number; entry: number; exit: number; pts: number; gross: number; charges: number; /** brokerage, STT, exchange, SEBI, stamp duty, GST (0.41.0) */ fees?: number[]; openedAt: string; closedAt: string; entryWhy: string; exitWhy: string; spotIn: number | null; spotOut: number; /** the number of the position it belongs to */ pn: number }
+export interface TradeLine { /** UTC */ at?: number; t: string; name: string; side: Side; qty: number; px: number; why: string; /** the order and its single fills [time, quantity, price] (0.36.0) */ oid?: number; fills?: [string, number, number][]; /** its charges in ₹ (0.41.0) */ ch?: number }
 export interface Quotes { on: boolean; gap: number; size: number; levels: number; max: number; lean: boolean; why: string }
 export interface Tools { mm?: Quotes; vol?: { level: VolLevel; at: number }; ev?: { day: number; n: number; at: number }; lab?: { quiet: number } }
 export interface Acct {
@@ -95,7 +103,8 @@ export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: 
 /** What a screen already has: G steps of the market (−1: nothing yet; −2: it does not want the market), the account's version (−2: not
  *  wanted), the newest feed line, the ranking's version. */
 export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number;
-  /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number }
+  /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number;
+  /** 0.44.0: this screen can show other markets than NIFTY. */ mk?: 1 }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
 const inr = (v: number) => (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN'), r2 = (x: number) => Math.round(x * 100) / 100, r4 = (x: number) => Math.round(x * 1e4) / 1e4;
@@ -114,6 +123,8 @@ const p2 = (v: number) => v.toFixed(2);
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ArenaHost {
   s: State; E: ArenaEngine; P: Prices; O: OptionMarket;
+  /** The market it is played in, and its roles with their limits in units. */
+  W: World; private roles: Record<Role, RoleRule>;
   /** When somebody was last connected, by player; not saved: after a restart everybody is new. */
   seen: Record<string, number> = {};
   /** Requests so far (the server's own count) and where an account's older closed trades go. */
@@ -121,19 +132,21 @@ export class ArenaHost {
   private deal: { uid: string; id: number; f: number; val: number } | null = null;     // the market order being filled now
 
   constructor(saved: State) {
-    this.s = JSON.parse(JSON.stringify(saved)) as State; this.E = new ArenaEngine(this.s.E); this.P = new Prices(this.s.conf.start, this.s.mins);
+    this.s = JSON.parse(JSON.stringify(saved)) as State; this.W = worldOf(this.s.conf); this.roles = this.rules(); this.E = new ArenaEngine(this.s.E, this.W); this.P = new Prices(this.W, this.s.mins);
     this.P.ivx = this.s.ivx; this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
     const P = this.P, w = { spot: () => P.last, iv: () => P.atm(), quote: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => P.option(i), expiries: (m: number) => P.expiries(m) }, c = this.s.conf, first = !this.s.opt;
     this.O = new OptionMarket(this.s.opt ?? { seed: (c.seed ^ 0x9E3779B9) >>> 0, want: this.vol.opt }, w, c.lot); this.s.opt = this.O.d; if (first) this.newMarket();
-    for (const A of Object.values(this.s.accts)) { this.modern(A); for (const p of Object.values(A.pos)) owed(p, this.rates); }
+    for (const A of Object.values(this.s.accts)) { this.modern(A); if (this.W.inr) for (const p of Object.values(A.pos)) owed(p, this.rates); }
   }
+  /** Limits are written in lots, orders are counted in units. */
+  private rules() { const { inr, parts } = this.W, c = this.s.conf, R = rolesOf(c.market, c.fx?.lot); if (inr) return R; const u = (x: number | null) => (x == null ? null : Math.round(x * parts)); return Object.fromEntries(Object.entries(R).map(([k, r]) => [k, { ...r, maxLots: u(r.maxLots), burst: u(r.burst), pace: r.pace * parts }])) as Record<Role, RoleRule>; }
   /** ₹ crore a day that this market aims at. */
   get vol() { return this.s.conf.vol ?? TURNOVER; }
   /** The size of the futures market against the normal one, from its ₹ crore and the price now. */
-  private resize() { this.E.d.z = Math.max(0.1, Math.min(6, Math.round(this.vol.fut * 1e7 / (this.E.d.last * this.s.conf.lot) / BASE_LOTS * 1000) / 1000)); this.O.resize(this.vol.opt); }
+  private resize() { if (!this.W.inr) { this.E.d.z = sizeOf(this.s.conf.fx!.volume, this.W); return; } this.E.d.z = Math.max(0.1, Math.min(6, Math.round(this.vol.fut * 1e7 / (this.E.d.last * this.s.conf.lot) / BASE_LOTS * 1000) / 1000)); this.O.resize(this.vol.opt); }
   /** A competition that began before 0.42.0: what its option market maker held goes to the new option market, which starts in the middle of the day. */
   private newMarket() {
-    const om = this.s.om, lot = this.s.conf.lot; this.resize(); if (this.step % DAY_STEPS || this.E.d.bt) this.O.begin(this.P.k, (this.step % DAY_STEPS) * BEATS + this.E.d.bt);
+    const om = this.s.om, lot = this.s.conf.lot; this.resize(); if (!this.W.def.options) return; if (this.step % this.W.steps || this.E.d.bt) this.O.begin(this.P.k, (this.step % this.W.steps) * BEATS + this.E.d.bt);
     for (const p of Object.values(om.pos)) if (p.inst.type !== 'FUT') this.O.hand('om', p.inst, Math.sign(p.q) as Side, Math.abs(p.q) / lot, 0); this.O.d.cash.om += om.cash / lot * 20; this.s.om = { cash: 0, pos: {} };
   }
   /** Programs and icebergs from before 0.37.0 go on as advanced orders. */
@@ -144,7 +157,7 @@ export class ArenaHost {
     delete t.prog; delete t.ice;
   }
   static create(x: Setup): ArenaHost {
-    const last = x.before.slice(-130), E = new ArenaEngine({ seed: x.conf.seed, price: x.conf.price0, caps: BOT_CAPITAL, lot: x.conf.lot, before: last }).dump();
+    const last = x.before.slice(-130), W = worldOf(x.conf), E = new ArenaEngine({ seed: x.conf.seed, price: x.conf.price0, caps: BOT_CAPITAL, lot: W.inr ? x.conf.lot : 65, before: last, ...(W.inr ? {} : { z: sizeOf(x.conf.fx!.volume, W) }) }, W).dump();
     const h = new ArenaHost({ v: 1, conf: x.conf, st: 'lobby', clock: { at: x.now, speed: 1, until: null }, E, mins: { c: last.map(b => b[3]), d: last.map(b => b[5]), v: last.map(() => null) }, ivx: 0, om: { cash: 0, pos: {} }, fees: 0, cover: 0, issued: 0,
       accts: {}, asks: {}, days: [], today: null, cur: [], feed: [], fn: 0, plan: [], results: null, endedAt: null, bv: 1, rids: [] });
     h.say('comp', `${x.conf.name} was created.`); return h;
@@ -153,58 +166,66 @@ export class ArenaHost {
 
   // ================================================================ time
   get step() { return this.E.d.step; }
+  /** The day that is running or comes next, its steps, and the steps of it that are over. */
+  private get dayNo() { return Math.floor(this.step / this.W.steps); }
+  private get daySteps() { return this.W.len(this.dayNo) * SPC; }
+  private get inDay() { return this.step % this.W.steps; }
+  /** It opens and closes with the real market. */
+  get real() { return this.s.conf.hours === 'real'; }
   /** Trading is possible now. */
-  get open() { return this.s.st === 'live' && this.s.clock.until == null && (this.step % DAY_STEPS !== 0 || this.E.d.bt > 0); }
+  get open() { return this.s.st === 'live' && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0); }
   /** Runs the market up to now (a day at most 7,500 steps; at most `max` steps in one call). Returns the steps run. */
   tick(now: number, max = 20_000): number {
     const s = this.s, c = s.clock, from = this.step; let n = 0;
     while (s.st === 'live' && n < max * BEATS) {
       if (c.until != null) { if (now < c.until) break; c.at = c.until; c.until = null; }
       const per = BEAT_MS / c.speed, due = Math.floor((now - c.at) / per + 1e-6); if (due <= 0) break;
-      const left = (DAY_STEPS - (this.step % DAY_STEPS)) * BEATS - this.E.d.bt, run = Math.min(due, left, max * BEATS - n);
+      const left = (this.daySteps - this.inDay) * BEATS - this.E.d.bt, run = Math.min(due, left, max * BEATS - n);
       for (let i = 0; i < run; i++) this.one();
       n += run; c.at += run * per;
-      if (run === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; c.until = c.at + s.conf.breakMs; } else if (run === due) break;
+      if (run === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; c.until = this.real ? openMs(this.W.def, this.W.date(this.dayNo)) : c.at + s.conf.breakMs; } else if (run === due) break;
     }
     return this.step - from;
   }
   /** Nobody has been connected since `from`: the market waited until `to` (called by the server before the first request afterwards). */
   waited(from: number, to: number) {
-    const c = this.s.clock; if (this.s.st !== 'live' || to <= from) return;
+    const c = this.s.clock; if (this.s.st !== 'live' || to <= from || this.real) return;      // the real market does not wait for anybody
     this.tick(from); if (c.until != null) c.until += to - from; else c.at += to - from;
     const min = Math.round((to - from) / 60_000); this.say('comp', `The market waited ${min >= 120 ? Math.round(min / 60) + ' hours' : min + ' minutes'}: nobody was connected.`);
   }
   /** What the players' orders and tools do in every beat: before the bots, and right after the market makers have set their prices. */
   private hooks = {
-    start: () => { if (this.E.d.bt === 0 && this.step % DAY_STEPS === 0) this.openDay(); this.tools(); this.work(); this.settle(); },
+    start: () => { if (this.E.d.bt === 0 && this.inDay === 0) this.openDay(); this.tools(); this.work(); this.settle(); },
     quote: () => { this.quotes(); this.settle(); }
   };
   /** One beat: 0.2 seconds of market. */
   private one() {
     const s = this.s, E = this.E, P = this.P, at = this.step;
     if (E.d.bt === 0) {
-      if (at > 0 && at % SPC === 0) P.push(E.d.cs[E.d.cs.length - 1][3], Math.floor((at - 1) / DAY_STEPS));      // the minute before this one is finished
+      if (at > 0 && at % SPC === 0) P.push(E.d.cs[E.d.cs.length - 1][3], Math.floor((at - 1) / this.W.steps));      // the minute before this one is finished
       P.at(at + 1, E.d.last);
       if (s.plan.length) for (const p of s.plan.filter(x => at >= x.at)) { s.plan = s.plan.filter(x => x !== p); this.happen(p); }
     }
-    const rec = E.beat(this.hooks), end = !!rec && this.step % DAY_STEPS === 0;
-    this.settle(); P.last = E.d.last; this.O.run(1, 1);
+    const rec = E.beat(this.hooks), end = !!rec && this.inDay === 0;
+    this.settle(); P.last = E.d.last; if (this.W.def.options) this.O.run(1, 1);
     if (rec) { const F = s.today!.fut ?? (s.today!.fut = [0, 0]); F[0] += rec.v; F[1] += rec.val; s.cur.push([rec.last, rec.hi, rec.lo, rec.v]); if (this.step % 5 === 0) this.lookAtBook(); if (this.step % SPC === 0) this.minuteDone(); }
     if (E.events.length) this.events();
     this.after(!!rec, end); P.last = E.d.last;
   }
   private openDay() {
     const s = this.s, d = this.E.d; this.P.last = d.last;
-    s.today = { k: this.P.k, date: this.P.date(this.P.k), prev: d.prevClose, open: d.open, bars: [], steps: [], fut: [0, 0] }; s.cur = []; this.resize(); this.O.begin(this.P.k);
+    s.today = { k: this.P.k, date: this.P.date(this.P.k), prev: d.prevClose, open: d.open, bars: [], steps: [], fut: [0, 0] }; s.cur = []; this.resize(); if (this.W.def.options) this.O.begin(this.P.k);
     for (const A of Object.values(s.accts)) for (const o of A.orders.slice()) if (o.inst.type === 'FUT' && o.type === 'LMT' && !o.off) this.rest(A, o);
   }
   /** Four times a minute: what stands in the book around the price. The heatmap shows the average of the minute. */
   private lookAtBook() {
     const s = this.s, n = 2 * HEAT_REACH + 1, h = s.ht ?? (s.ht = { lo: this.E.d.last - HEAT_REACH, q: new Array(n).fill(0), n: 0 }), q = this.E.bookAt(h.lo, n); for (let i = 0; i < n; i++) h.q[i] += q[i]; h.n++;
   }
+  /** The heatmap's smallest difference, in units: 1 in NIFTY; in a market where thousands stand at a price a part of what is usual there. */
+  private get heatStep() { return this.W.inr ? 1 : Math.max(1, Math.ceil(this.E.d.z / 6)); }
   private flowDone(T: Today) {
     const s = this.s, h = s.ht, F = T.flow ?? (T.flow = []), H = T.heat ?? (T.heat = []), at = T.bars.length - 1; while (F.length < at) { F.push(''); H.push(''); }
-    F[at] = this.E.d.fpo; H[at] = h && h.n ? packHeat({ lo: h.lo, q: h.q.map(x => x / h.n) }) : ''; delete s.ht; if (at >= FLOW_MINUTES) F[at - FLOW_MINUTES] = H[at - FLOW_MINUTES] = '';
+    F[at] = this.E.d.fpo; H[at] = h && h.n ? packHeat({ lo: h.lo, q: h.q.map(x => x / h.n) }, this.heatStep) : ''; delete s.ht; if (at >= FLOW_MINUTES) F[at - FLOW_MINUTES] = H[at - FLOW_MINUTES] = '';
   }
   private minuteDone() {
     const s = this.s, T = s.today!, o = T.bars.length ? T.bars[T.bars.length - 1][3] : T.open, c = s.cur;
@@ -216,7 +237,7 @@ export class ArenaHost {
     const s = this.s, T = s.today!; const b = T.bars;
     s.days.push({ k: T.k, date: T.date, prev: T.prev, open: T.open, close: b[b.length - 1][3], bars: encodeSteps(T.open, { last: b.map(x => x[3]), hi: b.map(x => x[1]), lo: b.map(x => x[2]), v: b.map(x => x[4]) }) });
     s.cur = []; for (const A of this.live()) { for (const o of A.orders.slice()) if (taking(o)) this.end(A, o, 'The market closed.'); for (const x of A.adv ?? []) if (going(x) && (x.k === 'twap' || x.k === 'vwap')) this.halt(A, x, 'The market closed.'); }
-    this.say('close', `Market closed: day ${T.k + 1} ended at ${fmt(b[b.length - 1][3])}.`);
+    this.say('close', `Market closed: day ${T.k + 1} ended at ${fmt(b[b.length - 1][3])}.`); const gone = (this.W.DAY - this.W.len(T.k)) * SPC; if (gone > 0) for (const A of Object.values(s.accts)) { A.last += gone; A.since += gone; }      // hours that a short day does not have are not idle time
     if (s.conf.days > 0 && T.k + 1 >= s.conf.days) this.finish(now, `${s.conf.name} is over after ${s.conf.days} market day${s.conf.days === 1 ? '' : 's'}.`);
   }
   private say(k: string, text: string, full?: string) { const s = this.s; s.feed.push({ n: ++s.fn, step: this.E ? this.step : 0, k, text, ...(full ? { full } : {}) }); if (s.feed.length > 120) s.feed.splice(0, s.feed.length - 120); }
@@ -232,6 +253,9 @@ export class ArenaHost {
   /** Cash, equity and what is still free. free: cash, or less while futures or sold options need margin. need: that margin.
    *  `add` asks the same with one more trade in the account. */
   money(A: Acct, add?: { inst: Inst; q: number; px: number }) {
+    const { margin, pv } = this.W; if (margin != null) {      // a market with a fixed margin (0.44.0): a part of the value of what is open; free is what equity has beyond it
+      const p = A.pos.FUT, L = this.E.d.last, q = (p?.q ?? 0) + (add?.q ?? 0), cash = A.cap + A.real - A.ch - A.base, equity = cash + ((p ? (L - p.avg) * p.q : 0) + (add ? (L - add.px) * add.q : 0)) * pv, need = Math.abs(q) * L * pv * margin; return { cash, equity, free: equity - need, need };
+    }
     const S = this.E.d.last, items = Object.values(A.pos).filter(p => p.q).map(p => ({ inst: p.inst, q: p.q, cost: p.avg * p.q }));
     if (add) { const m = items.find(x => keyOf(x.inst) === keyOf(add.inst)); if (m) { m.q += add.q; m.cost += add.px * add.q; } else items.push({ inst: add.inst, q: add.q, cost: add.px * add.q }); }
     let cash = A.cap + A.real - A.ch - A.base, open = 0, risky = false, notional = 0;
@@ -251,14 +275,15 @@ export class ArenaHost {
   private poor(A: Acct, inst: Inst, side: Side, qty: number, px: number): string | null {
     const had = A.pos[keyOf(inst)]?.q ?? 0; if (had && Math.sign(had) === -side && qty <= Math.abs(had)) return null;
     const m = this.money(A, { inst, q: side * qty, px }), now = this.money(A); if (m.free >= 0) return null;
+    if (this.W.margin != null) return `Not enough margin: this order needs about ${inr(now.free - m.free)}, free ${inr(Math.max(0, now.free))}.`;
     const need = Math.max(0, now.free - m.free);
     return `Not enough ${side > 0 && inst.type !== 'FUT' ? 'balance' : 'margin'}: this order needs about ${inr(need)}, available ${inr(Math.max(0, now.free))}.`;
   }
   private lotsHeld(A: Acct) { let fut = 0, opt = 0; for (const p of Object.values(A.pos)) if (p.q) { if (p.inst.type === 'FUT') fut = p.q / this.s.conf.lot; else opt += Math.abs(p.q) / this.s.conf.lot; } return { fut, opt }; }
   /** Position limits of the role. */
   private tooMany(A: Acct, inst: Inst, side: Side, lots: number): string | null {
-    const R = ROLES[A.role], h = this.lotsHeld(A), had = (A.pos[keyOf(inst)]?.q ?? 0) / this.s.conf.lot;
-    if (inst.type === 'FUT') { const to = Math.abs(h.fut + side * lots); return R.maxLots != null && to > R.maxLots && to > Math.abs(h.fut) ? `A ${R.name} can hold at most ${lotsWord(R.maxLots)} of futures (you hold ${h.fut}).` : null; }
+    const R = this.roles[A.role], h = this.lotsHeld(A), had = (A.pos[keyOf(inst)]?.q ?? 0) / this.s.conf.lot;
+    if (inst.type === 'FUT') { const to = Math.abs(h.fut + side * lots); return R.maxLots != null && to > R.maxLots && to > Math.abs(h.fut) ? `A ${R.name} can hold at most ${this.W.lots(R.maxLots)}${this.W.inr ? ' of futures' : ''} (you hold ${this.W.inr ? h.fut : this.W.n(h.fut)}).` : null; }
     const max = R.maxLots == null ? RETAIL_OPTION_LOTS : R.maxLots * 2, to = h.opt - Math.abs(had) + Math.abs(had + side * lots);
     return to > max && to > h.opt ? `A ${R.name} can hold at most ${lotsWord(max)} of options (you hold ${h.opt}).` : null;
   }
@@ -272,30 +297,30 @@ export class ArenaHost {
   /** Futures lots this player may take from the book at this moment (null: no limit). More comes with every second, so an order is never
    *  refused for its size: it only fills more slowly. */
   takeLeft(A: Acct): number | null {
-    const R = ROLES[A.role]; if (R.burst == null) return null;
+    const R = this.roles[A.role]; if (R.burst == null) return null;
     return Math.max(0, Math.floor(this.speed(A, R.burst, R.pace)[0]));
   }
   private speed(A: Acct, burst: number, pace: number): [number, number] { const now = this.step * BEATS + this.E.d.bt, f = A.fast ?? [burst, now]; return [Math.min(burst, f[0] + (now - f[1]) * pace * BEAT_MS / 1000), now]; }
-  private took(A: Acct, lots: number) { if (!(lots > 0)) return; const R = ROLES[A.role]; if (R.burst != null) { A.fast = this.speed(A, R.burst, R.pace); A.fast[0] -= lots; } }
+  private took(A: Acct, lots: number) { if (!(lots > 0)) return; const R = this.roles[A.role]; if (R.burst != null) { A.fast = this.speed(A, R.burst, R.pace); A.fast[0] -= lots; } }
   /** The time of the market to the second. */
-  private clock() { const s = (this.step % DAY_STEPS) * 3 + Math.floor(this.E.d.bt / 5); return hhmm(Math.floor(s / 60)) + ':' + String(s % 60).padStart(2, '0'); }
+  private clock() { const s = this.inDay * 3 + Math.floor(this.E.d.bt / 5); return this.P.clock(Math.floor(s / 60)) + ':' + String(s % 60).padStart(2, '0'); }
   private tell(A: Acct, text: string, bad = true) { A.note = { n: (A.note?.n ?? 0) + 1, step: this.step, text, bad }; A.ver++; }
 
   /** One fill goes into the account: position, average, realised result, charges, closed trade. */
   private book(A: Acct, inst: Inst, side: Side, qty: number, px: number, why: string, tool = false, oid?: number) {
-    const k = keyOf(inst), P = this.P, S = this.E.d.last, lot = this.s.conf.lot, p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0, n: 0, t0: '', why0: '', s0: S, g0: 0, sAvg: S }), q = p.q, stamp = P.stamp();
-    const start = () => { p.n = ++A.pn; p.t0 = stamp; p.why0 = why; p.s0 = S; p.g0 = P.cursor(); p.sAvg = S; };
+    const k = keyOf(inst), P = this.P, S = this.E.d.last, lot = this.s.conf.lot, p = A.pos[k] || (A.pos[k] = { inst, q: 0, avg: 0, real: 0, n: 0, t0: '', why0: '', s0: S, g0: 0, sAvg: S }), q = p.q, stamp = P.stamp(), now = this.W.inr ? undefined : P.utc();
+    const start = () => { p.n = ++A.pn; if (now != null) p.at0 = now; p.t0 = stamp; p.why0 = why; p.s0 = S; p.g0 = P.cursor(); p.sAvg = S; };
     // 0.41.0: charges when an order fills, brokerage once per order; quotes of the market maker pay none
     const val = px * qty, seen = oid == null ? undefined : (A.brk ??= []).find(x => x[0] === oid), was = seen?.[1] ?? 0; if (seen) seen[1] += val; else if (oid != null) { A.brk!.push([oid, val]); if (A.brk!.length > 60) A.brk!.shift(); }
-    const fees = !ROLES[A.role].charges && why === 'Quotes' ? noFees() : fillFees(inst.type, side, val, was, this.rates), part = (n: number) => fees.map(x => x * n / qty) as Fees, pay = (f: Fees) => { const c = r4(sumFees(f)); A.ch += c; this.s.fees += c; };
+    const { pv, fee } = this.W, fees = !this.roles[A.role].charges && why === 'Quotes' ? noFees() : fee != null ? [fee * qty, 0, 0, 0, 0, 0] as Fees : fillFees(inst.type, side, val, was, this.rates), part = (n: number) => fees.map(x => x * n / qty) as Fees, pay = (f: Fees) => { const c = r4(sumFees(f)); A.ch += c; this.s.fees += c; };
     if (q === 0 || Math.sign(q) === side) { p.fee = addFees(p.fee ?? noFees(), fees); pay(fees); if (q === 0) start(); else p.sAvg = (p.sAvg * Math.abs(q) + S * qty) / (Math.abs(q) + qty); p.avg = (p.avg * Math.abs(q) + px * qty) / (Math.abs(q) + qty); }
     else {
-      const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir, c = closeFees(p, cl, part(cl)), all = c.all.map(r4), ch = r2(sumFees(all)); p.real += gross; A.real += gross; pay(c.now);
+      const cl = Math.min(qty, Math.abs(q)), dir = Math.sign(q), gross = (px - p.avg) * cl * dir * pv, c = closeFees(p, cl, part(cl)), all = c.all.map(r4), ch = r2(sumFees(all)); p.real += gross; A.real += gross; pay(c.now);
       const same = oid != null ? A.closed.slice(0, 12).find(c => c.oid === oid && c.pn === p.n) : undefined, c0 = same ?? A.closed[0];
       if (same || (tool && oid == null && c0 && c0.exitWhy === why && c0.dir === dir && keyOf(c0.inst) === k && c0.closedAt.slice(0, 6) === stamp.slice(0, 6))) {      // the fills of one order are one line, and so are a tool's many small fills of a day
-        const n = c0.qty + cl; c0.entry = r2((c0.entry * c0.qty + p.avg * cl) / n); c0.exit = r2((c0.exit * c0.qty + px * cl) / n); c0.qty = n; c0.lots = n / lot; c0.gross = r2(c0.gross + gross); if (c0.fees) { c0.fees = addFees(c0.fees, all).map(r4); c0.charges = r2(sumFees(c0.fees)); } else c0.charges = r2(c0.charges + ch); c0.pts = r2(c0.gross / n); c0.closedAt = stamp; c0.spotOut = S; c0.u = A.ver + 1;
+        const n = c0.qty + cl; c0.entry = r2((c0.entry * c0.qty + p.avg * cl) / n); c0.exit = r2((c0.exit * c0.qty + px * cl) / n); c0.qty = n; c0.lots = n / lot; c0.gross = r2(c0.gross + gross); if (c0.fees) { c0.fees = addFees(c0.fees, all).map(r4); c0.charges = r2(sumFees(c0.fees)); } else c0.charges = r2(c0.charges + ch); c0.pts = r2(c0.gross / n / pv); c0.closedAt = stamp; if (now != null) c0.at1 = now; c0.spotOut = S; c0.u = A.ver + 1;
       } else {
-        A.closed.unshift({ ...(oid != null ? { oid } : {}), u: A.ver + 1, id: A.cid++, name: P.name(inst), inst, dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, fees: all, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n });
+        A.closed.unshift({ ...(oid != null ? { oid } : {}), u: A.ver + 1, id: A.cid++, name: P.name(inst), inst, dir, qty: cl, lots: cl / lot, entry: r2(p.avg), exit: r2(px), pts: r2((px - p.avg) * dir), gross: r2(gross), charges: ch, fees: all, openedAt: p.t0, closedAt: stamp, entryWhy: p.why0, exitWhy: why, spotIn: p.s0, spotOut: S, pn: p.n, ...(now != null ? { at0: p.at0, at1: now } : {}) });
         if (this.spill && A.closed.length > 60) this.spill(A.uid, A.closed.splice(40)); else if (A.closed.length > 1000) A.closed.pop();
       }
       if (qty > Math.abs(q)) { p.fee = part(qty - cl); delete p.due; pay(p.fee as Fees); p.avg = px; start(); }
@@ -305,7 +330,7 @@ export class ArenaHost {
     if (mine || (tool && oid == null && t0 && t0.why === why && t0.side === side && t0.t === stamp)) {
       t0.px = r2((t0.px * t0.qty + px * qty) / (t0.qty + qty)); t0.qty += qty; if (t0.ch != null) t0.ch = r4(t0.ch + sumFees(fees)); const f = mine?.fills, l = f?.[f.length - 1];
       if (f && l) { if (l[0] === this.clock() || f.length > 39) { l[2] = r2((l[2] * l[1] + px * qty) / (l[1] + qty)); l[1] += qty; } else f.push([this.clock(), qty, r2(px)]); }
-    } else { A.trades.unshift({ t: stamp, name: P.name(inst), side, qty, px: r2(px), why, ch: r4(sumFees(fees)), ...(oid != null ? { oid, fills: [[this.clock(), qty, r2(px)]] } : {}) }); if (A.trades.length > 100) A.trades.pop(); }
+    } else { A.trades.unshift({ ...(now != null ? { at: now } : {}), t: stamp, name: P.name(inst), side, qty, px: r2(px), why, ch: r4(sumFees(fees)), ...(oid != null ? { oid, fills: [[this.clock(), qty, r2(px)]] } : {}) }); if (A.trades.length > 100) A.trades.pop(); }
     if (p.q === 0) delete A.pos[k];
     if (A.orders.some(o => o.exit) || A.adv?.some(x => x.exit && going(x))) this.trim(A, k); this.tidy(A);
   }
@@ -350,7 +375,7 @@ export class ArenaHost {
   private end(A: Acct, o: Order, why?: string, full = false) {
     const some = full || A.orders.includes(o), all = o.all ?? o.lots, done = o.done ?? 0; A.orders = A.orders.filter(x => x !== o); A.ver++; if (!some) return;
     const what = `${sideWord(o.side)} ${this.P.name(o.inst)}`, avg = done ? ` at ${p2(o.val! / done)} on average` : '';
-    if (why) this.tell(A, `${what}: ${done ? `${done} of ${lotsWord(all)} filled${avg}. The rest was cancelled` : 'the order was cancelled'}. ${why}`); else if (o.at! <= this.mark && o.lots <= 0 && done) this.tell(A, `${what}: all ${lotsWord(done)} filled${avg}.`, false);
+    if (why) this.tell(A, `${what}: ${done ? `${this.W.n(done)} of ${this.W.lots(all)} filled${avg}. The rest was cancelled` : 'the order was cancelled'}. ${why}`); else if (o.at! <= this.mark && o.lots <= 0 && done) this.tell(A, `${what}: all ${this.W.lots(done)} filled${avg}.`, false);
   }
   /** While a request is answered: the orders up to this number were there before it. How a new one ended stands in the answer, not in a message. */
   private mark = Infinity;
@@ -391,7 +416,7 @@ export class ArenaHost {
    *  without a target or stop, only make the ones that are there larger. */
   private exits(A: Acct, o: Order, lots: number) {
     const k = keyOf(o.inst), held = A.pos[k]; if (!held || !(lots > 0) || Math.sign(held.q) !== o.side) return;      // an order that only closed a position needs no target or stop
-    const b = o.set ? null : bracketOf(o); if (b) { o.set = 1; this.put(A, k, b); } else this.grow(A, k);
+    const b = o.set ? null : bracketOf(o); if (b && o.from != null && o.done) { const by = Math.round(o.val! / o.done - o.from); if (b.tp) b.tp.v += by; if (b.sl) b.sl.v += by; } if (b) { o.set = 1; this.put(A, k, b); } else this.grow(A, k);
   }
   /** Puts the target and the stop of a position where `e` says, for all of it; what `e` does not name stays. */
   private put(A: Acct, k: string, e: ExitChange) {
@@ -483,9 +508,9 @@ export class ArenaHost {
       }
       hit.sort((a, b) => Number(/stop/i.test(b.why ?? '')) - Number(/stop/i.test(a.why ?? '')));         // both levels in one step: the stop counts, like a careful broker
       for (const o of hit) this.fire(A, o);
-      if ((step && this.step % 5 === 0) || A.shut) this.risk(A);
+      if ((step && (this.step % 5 === 0 || this.W.margin != null)) || A.shut) this.risk(A);      // where a small move can use up the margin: after every step
     }
-    if (atClose) for (const e of this.O.held()) if (this.over(e, true)) this.O.expire(e, E.d.last);      // the other side of every option that was settled just now
+    if (atClose && this.W.def.options) for (const e of this.O.held()) if (this.over(e, true)) this.O.expire(e, E.d.last);      // the other side of every option that was settled just now
     if (atClose || !step) return;
     // what is left from the option market maker of versions before 0.42.0: the futures he covered himself with, and his shift of volatility
     const om = E.lots('om'); if (om) { E.market('om', -Math.sign(om) as Side, Math.min(5, Math.abs(om))); this.settle(); } if (this.P.ivx) this.P.ivx = Math.abs(this.P.ivx) < 2e-4 ? 0 : Math.round(this.P.ivx * 0.98 * 1e5) / 1e5;
@@ -531,8 +556,8 @@ export class ArenaHost {
   private advOut(A: Acct, k: string) { if (k !== 'FUT') return 0; let n = 0; for (const x of A.adv ?? []) if (x.exit && going(x) && x.k !== 'lad') n += x.lots - x.done; for (const o of A.orders) if (o.adv && o.exit) n += o.lots; return n; }
   /** Out of the book with what is left of it. */
   private clear(A: Acct, x: Adv) { for (const r of this.E.ordersOf(own(A.uid))) if (r.tag === 'a' + x.id) this.E.cancel(r.id); if (x.k === 'lad') { A.orders = A.orders.filter(o => o.adv !== x.id); this.tidy(A); } A.ver++; }
-  private finished(A: Acct, x: Adv) { x.st = 'done'; x.why = ''; this.shelf(A); this.tell(A, `${advName(x)} finished: ${x.side > 0 ? 'bought' : 'sold'} ${lotsWord(x.done)} at ${p2(x.val / x.done)} on average.`, false); }
-  private halt(A: Acct, x: Adv, why: string) { x.st = 'off'; x.why = why; this.clear(A, x); this.shelf(A); this.tell(A, `${advName(x)} stopped with ${x.done} of ${lotsWord(x.lots)} done. ${why}`); }
+  private finished(A: Acct, x: Adv) { x.st = 'done'; x.why = ''; this.shelf(A); this.tell(A, `${advName(x)} finished: ${x.side > 0 ? 'bought' : 'sold'} ${this.W.lots(x.done)} at ${p2(x.val / x.done)} on average.`, false); }
+  private halt(A: Acct, x: Adv, why: string) { x.st = 'off'; x.why = why; this.clear(A, x); this.shelf(A); this.tell(A, `${advName(x)} stopped with ${this.W.n(x.done)} of ${this.W.lots(x.lots)} done. ${why}`); }
   /** The list keeps the orders at work and the last eight that are over. */
   private shelf(A: Acct) { let n = 0; A.adv = (A.adv ?? []).filter(x => going(x) || n++ < 8); A.ver++; }
   /** Lots traded since the day began. */
@@ -550,7 +575,7 @@ export class ArenaHost {
   private overTime(A: Acct, x: Adv) {
     const E = this.E, me = own(A.uid), tag = 'a' + x.id, s = x.side; for (const r of E.ordersOf(me)) if (r.tag === tag) E.cancel(r.id);
     if (this.step > x.to! + 200) return this.halt(A, x, 'Its time is over.');
-    const b0 = x.base ?? 0, goal = b0 + (x.lots - b0) * planned(x, this.step, this.dayVol() - x.v0!), late = x.done < goal * 0.85 - 2 || this.step >= x.to! - SPC; if (goal <= x.done && !late) return;
+    const b0 = x.base ?? 0, goal = b0 + (x.lots - b0) * planned(x, this.step, this.dayVol() - x.v0!, this.W.inr ? undefined : { ...this.W, z: this.E.d.z }), late = x.done < goal * 0.85 - 2 || this.step >= x.to! - SPC; if (goal <= x.done && !late) return;
     const best = s > 0 ? E.bestAsk() : E.bestBid(), mine = s > 0 ? E.bestBid() ?? E.d.last - 1 : E.bestAsk() ?? E.d.last + 1, far = x.worst != null && best != null && (s > 0 ? best > x.worst : best < x.worst), why = far ? 'Waits: the price is beyond your worst price.' : ''; if (x.why !== why) { x.why = why; A.ver++; } if (far) return;
     const bad = x.exit ? null : this.room(A, s); if (bad) return this.halt(A, x, bad); const n = Math.min(x.lots - x.done, Math.max(1, Math.ceil(goal - x.done)));
     if (!late) { E.limit(me, s, mine, n, { tag }); return; }
@@ -581,7 +606,17 @@ export class ArenaHost {
   }
   /** A control role that only controls and does not trade loses its controls until it trades again. */
   private asleep(A: Acct): string | null { const idle = this.step - Math.max(A.last, A.since); return idle >= TRADE_EVERY_MIN * SPC ? `Your controls are locked: you have not traded for ${Math.floor(idle / SPC)} market minutes. Make a trade to unlock them (at least one every ${TRADE_EVERY_MIN} minutes).` : null; }
-  private when(steps: number) { const at = this.step + steps, inDay = at % DAY_STEPS; return at < (Math.floor(this.step / DAY_STEPS) + 1) * DAY_STEPS ? hhmm(Math.floor(inDay / SPC)) : 'the next open'; }
+  private when(steps: number) { const at = this.step + steps, inDay = at % this.W.steps; return at < this.dayNo * this.W.steps + this.daySteps ? this.P.clock(Math.floor(inDay / SPC)) : 'the next open'; }
+
+  // ---------------------------------------------------------------- sizes as people write them
+  /** Lots that somebody sent, in units; null: no size that this market has, or not between a and b (units). */
+  private units(v: unknown, a: number, b: number): number | null { const k = this.W.parts; if (k === 1) return int(v, a, b); const x = num(v), u = Math.round((x ?? NaN) * k); return x != null && Math.abs(u - x * k) < 1e-6 && u >= a && u <= b ? u : null; }
+  /** "Enter 0.1 to 58,000 lots, in steps of 0.1." In whole lots it is said without the steps. */
+  private between(a: number, b: number) { const W = this.W; return `Enter ${W.n(a)} to ${W.lots(b)}${W.parts > 1 ? `, in steps of ${W.n(1)}` : ''}.`; }
+  /** As much in this market, in units, as n lots are in NIFTY. */
+  private like(n: number) { return Math.round(scaled(n, this.s.conf.market, this.s.conf.fx?.lot) * this.W.parts); }
+  /** The largest single order. */
+  private get mostLots() { return largestOrder(this.s.conf.market, this.s.conf.fx?.lot) * this.W.parts; }
 
   // ================================================================ requests
   /** One request of one person. Everything a player or the Master can do goes through here. */
@@ -593,6 +628,8 @@ export class ArenaHost {
   private does(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
     const s = this.s; if (s.st === 'ended') return no('This competition is over.');
     this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.');
+    // days in which nobody looked are worked out in pieces: until then the prices are not those of now
+    if (this.real && s.st === 'live' && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && !['join', 'end', 'leave'].includes(a)) return no('The market is catching up with the time when nobody was here. Try again in a few seconds.');
     this.mark = s.on ?? 0; try { return this.ask(w, a, m, now, A, inIt); } finally { this.mark = Infinity; }
   }
   private ask(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
@@ -612,7 +649,7 @@ export class ArenaHost {
     if (!this.open) return no('The market is closed. It opens again in a moment.');
     if (A.shut) return no('Your positions are being closed. Try again in a moment.');
     if (a === 'order') return this.order(A, m.o ?? {});
-    if (a === 'exit') return this.exit(A, String(m.key ?? ''), m.lots == null ? undefined : int(m.lots, 1, 1e6) ?? 0);
+    if (a === 'exit') return this.exit(A, String(m.key ?? ''), m.lots == null ? undefined : this.units(m.lots, 1, 1e8) ?? 0);
     if (a === 'exitAll') return this.exitAll(A, m.cancel !== false);
     if (a === 'adv') return this.advanced(A, m); if (a === 'ord') return this.single(A, m); if (a === 'reverse') return this.reverse(A); if (a === 'trail') return this.trailing(A, String(m.key ?? ''), m.dist == null ? null : int(m.dist, 1, 2000) ?? 0);
     if (a === 'tool') return this.tool(A, m);
@@ -653,26 +690,32 @@ export class ArenaHost {
     const eq = A.cap + A.real - A.ch - A.base; A.gone += eq - A.cap; this.s.issued -= eq; A.out = how; A.shut = false; delete A.want; A.ver++; this.s.bv++;
   }
   /** Closes at the last price without a trade in the book (after the close, or at the end of the competition): the other side are
-   *  the option market makers (all futures settle at the same price). */
+   *  the option market makers (all futures settle at the same price), in a market without options the market makers. */
   private squareAtLast(A: Acct, why: string) {
     A.orders = []; this.stopTools(A, why); this.tidy(A); const L = this.E.d.last;
     for (const k of Object.keys(A.pos)) { const p = A.pos[k]; if (!p) continue; const side = -Math.sign(p.q) as Side, qty = Math.abs(p.q);
-      if (p.inst.type === 'FUT') { const n = side * qty / this.s.conf.lot, me = this.E.d.P[own(A.uid)], om = this.E.d.P.om; me[0] += n; me[1] -= n * L; om[0] -= n; om[1] += n * L; this.book(A, p.inst, side, qty, L, why); }
+      if (p.inst.type === 'FUT') { const n = side * qty / this.s.conf.lot, me = this.E.d.P[own(A.uid)], om = this.E.d.P[this.W.def.options ? 'om' : 'mm']; me[0] += n; me[1] -= n * L; om[0] -= n; om[1] += n * L; this.book(A, p.inst, side, qty, L, why); }
       else { const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === 'CE' ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp; this.O.hand('om', p.inst, -side as Side, qty / this.s.conf.lot, v); this.book(A, p.inst, side, qty, v, why); } }
   }
 
   // ---------------------------------------------------------------- the Master
+  /** A competition that follows the real market begins with the session that is running now, or with the next one. What of the session is over already is traded by the
+   *  bots at once, so the clock is right from the start. */
+  private follow1st(now: number): Reply {
+    const c = this.s.clock, first = openMs(this.W.def, this.W.date(0)); if (now < first) { c.at = first; c.until = first; } else c.at = first;
+    return { ok: true, msg: now < first ? `It follows the real ${this.W.name} market. It opens on ${this.P.label(0)} at ${this.P.clock(0)} (${this.W.def.zone.split('/').pop()!.replace('_', ' ')} time).` : `It follows the real ${this.W.name} market, which is open now.` };
+  }
   private master(w: Who, a: string, m: any, now: number): Reply {
     const s = this.s, c = s.clock, A: Acct | undefined = s.accts[String(m.uid ?? '')];
-    const capOf = (role: Role) => { const v = m.cap == null || m.cap === '' ? s.conf.caps[role] : num(m.cap); return v != null && v >= 10_000 && v <= 1e10 ? v : null; };
+    const capOf = (role: Role) => { const v = m.cap == null || m.cap === '' ? s.conf.caps[role] : num(m.cap); return v != null && v >= 10_000 && v <= mostCapital(s.conf.market) ? v : null; };
     switch (a) {
-      case 'start': if (s.st !== 'lobby') return no('It has already started.'); s.st = 'live'; c.at = now; c.until = null; this.say('comp', `${s.conf.name} started. Good luck!`); return { ok: true, msg: 'Started.' };
-      case 'pause': if (s.st !== 'live') return no('It is not running.'); s.st = 'paused'; c.at = now - c.at; if (c.until != null) c.until -= now; this.say('comp', 'The Master paused the competition.'); return { ok: true, msg: 'Paused.' };      // while paused `at` keeps the part of a step already gone
+      case 'start': if (s.st !== 'lobby') return no('It has already started.'); s.st = 'live'; c.at = now; c.until = null; this.say('comp', `${s.conf.name} started. Good luck!`); if (this.real) return this.follow1st(now); return { ok: true, msg: this.W.inr ? 'Started.' : `The market is open for everybody. Day 1 begins at ${this.P.clock(0)}.` };
+      case 'pause': if (s.st !== 'live') return no('It is not running.'); if (this.real) return no(FOLLOWS); s.st = 'paused'; c.at = now - c.at; if (c.until != null) c.until -= now; this.say('comp', 'The Master paused the competition.'); return { ok: true, msg: 'Paused.' };      // while paused `at` keeps the part of a step already gone
       case 'resume': if (s.st !== 'paused') return no('It is not paused.'); s.st = 'live'; c.at = now - Math.max(0, Math.min(STEP_MS, c.at)); if (c.until != null) c.until += now; this.say('comp', 'The competition goes on.'); return { ok: true, msg: 'Running again.' };
-      case 'speed': { const x = Number(m.x); if (!(SPEEDS as readonly number[]).includes(x)) return no('Choose 1x, 2x, 5x or 10x.'); if (x === c.speed) return { ok: true }; if (s.st === 'live' && c.until == null) c.at = now - (now - c.at) * c.speed / x; else if (s.st === 'paused' && c.until == null) c.at = c.at * c.speed / x; c.speed = x; this.say('comp', `Speed is ${x}x now: one market day takes ${daysTake(x)}.`); return { ok: true, msg: `Speed ${x}x.` }; }
+      case 'speed': { if (this.real) return no('This competition follows the real market: it always runs at 1x.'); const x = Number(m.x); if (!(SPEEDS as readonly number[]).includes(x)) return no('Choose 1x, 2x, 5x or 10x.'); if (x === c.speed) return { ok: true }; if (s.st === 'live' && c.until == null) c.at = now - (now - c.at) * c.speed / x; else if (s.st === 'paused' && c.until == null) c.at = c.at * c.speed / x; c.speed = x; this.say('comp', `Speed is ${x}x now: one market day takes ${daysTake(x, this.W.DAY)}.`); return { ok: true, msg: `Speed ${x}x.` }; }
       case 'end': this.finish(now, 'The Master ended the competition.'); return { ok: true, msg: 'The competition is over. The results are saved.' };
       case 'approve': case 'assign': {
-        const role: Role | null = isRole(m.role) ? m.role : null; if (!role) return no('Choose a role.'); const cap = capOf(role); if (cap == null) return no('Capital must be between ₹10,000 and ₹1,000 crore.');
+        const role: Role | null = isRole(m.role) ? m.role : null; if (!role) return no('Choose a role.'); const cap = capOf(role); if (cap == null) return no(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString('en-IN')} crore.`);
         if (A?.out && A.role === role && (m.cap == null || m.cap === '')) { this.back(A); return { ok: true, msg: `${A.name} is back with the same account.` }; }
         const ask = s.asks[String(m.uid)], who = ask ?? (A ? { uid: A.uid, name: A.name, lid: A.lid } : m.name && m.uid ? { uid: String(m.uid), name: String(m.name).slice(0, 24), lid: String(m.lid ?? '') } : null); if (!who) return no('That request no longer exists.');
         if (A && !A.out && role === 'retail' && A.role !== 'retail' && Object.keys(A.pos).length) {      // positions stay open, the tools and the capital for new ones go
@@ -689,6 +732,8 @@ export class ArenaHost {
         if (typeof m.ask === 'boolean') s.conf.ask = m.ask; if (typeof m.codeOn === 'boolean') s.conf.codeOn = m.codeOn; if (typeof m.code === 'string' && /^[A-Z0-9-]{4,20}$/.test(m.code)) s.conf.code = m.code;
         if (m.days != null) { const d = int(m.days, 0, 250); if (d == null) return no('0 to 250 market days.'); if (d > 0 && d <= this.s.days.length) return no(`${this.s.days.length} days are already over.`); s.conf.days = d; }
         if (m.range != null) { const r = int(m.range, 1, 100); if (r == null) return no('The range of a market order: 1 to 100 points.'); s.conf.range = r; }
+        if (!this.W.inr && (m.rates !== undefined || m.vol !== undefined)) return no(`${this.W.name} has a commission and a number of contracts a day instead.`);
+        if (m.fx !== undefined) { const bad = this.setFx(m.fx); if (bad) return no(bad); }
         if (m.rates !== undefined) { const r = m.rates === null ? NSE_RATES : readRates(m.rates); if (!r) return no('A charge is not a number in its range.'); const now0 = this.rates; if (!sameRates(r, now0)) { if (sameRates(r, NSE_RATES)) delete s.conf.rates; else s.conf.rates = r; this.say('comp', r.off ? 'The Master switched charges off. Trades from now on cost nothing beside their price.' : now0.off ? 'The Master switched charges on again.' : 'The Master changed the charges. They count for trades from now on.'); } }
         if (m.vol !== undefined) {
           const f = m.vol === null ? TURNOVER.fut : num(m.vol?.fut), o = m.vol === null ? TURNOVER.opt : num(m.vol?.opt); if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1000 || o > TURNOVER_MOST.opt) return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString('en-IN')} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString('en-IN')} crore.`);
@@ -699,6 +744,14 @@ export class ArenaHost {
       }
     }
     return no('Unknown request.');
+  }
+  /** What the Master can still change of a market in another currency while it is played: the commission and the contracts of an average day. The rate, the size of a lot
+   *  and the margin stay as they were at the start, so every trade of the competition counts the same. */
+  private setFx(m: any): string | null {
+    const f = this.s.conf.fx; if (!f) return 'This market has no such settings.'; const L = fxLimits(this.W.def), was = { ...f };
+    for (const k of ['fee', 'volume'] as const) if (m?.[k] != null) { const v = num(m[k]), [a, b] = L[k]; if (v == null || v < a || v > b) return k === 'fee' ? `The commission of one lot: $${a} to $${b}.` : `Contracts a day: ${a.toLocaleString('en-IN')} to ${b.toLocaleString('en-IN')}.`; f[k] = k === 'fee' ? r2(v) : Math.round(v); }
+    if (f.fee !== was.fee) { this.W.fee = f.fee * f.rate / this.W.parts; this.say('comp', f.fee ? `The commission is $${f.fee} for one lot and one side from now on.` : 'There is no commission from now on.'); }
+    if (f.volume !== was.volume) { this.resize(); this.say('comp', `The Master set the size of the market: about ${f.volume.toLocaleString('en-IN')} contracts a day.`); } return null;
   }
   /** The end: every open position is valued at the last price, the ranking is final. */
   private finish(now: number, text: string) {
@@ -711,14 +764,14 @@ export class ArenaHost {
 
   // ---------------------------------------------------------------- orders
   private contract(x: any): Inst | string {
-    if (x?.type === 'FUT') return { type: 'FUT' }; if (x?.type !== 'CE' && x?.type !== 'PE') return 'Unknown contract.';
+    if (x?.type === 'FUT') return { type: 'FUT' }; if (!this.W.def.options || (x?.type !== 'CE' && x?.type !== 'PE')) return 'Unknown contract.';
     const K = Number(x.K), exp = Number(x.exp), last = this.E.d.last; if (!(K > 0) || K % 50 !== 0 || Math.abs(K - last) > 3000) return 'This strike cannot be traded now.';
     if (!this.P.expiries().some(e => e.d === exp) || this.P.T(exp) <= 0) return 'This expiry is over. Choose another one.'; return { type: x.type, K, exp };
   }
   private order(A: Acct, x: any): Reply {
     const inst = this.contract(x.inst); if (typeof inst === 'string') return no(inst);
     const side: Side | null = x.side === 1 || x.side === -1 ? x.side : null; if (!side) return no('Choose Buy or Sell.');
-    const lots = int(x.lots, 1, MAX_ORDER_LOTS); if (lots == null) return no(`Enter 1 to ${MAX_ORDER_LOTS} lots.`);
+    const lots = this.units(x.lots, 1, this.mostLots); if (lots == null) return no(this.W.inr ? `Enter 1 to ${MAX_ORDER_LOTS} lots.` : this.between(1, this.mostLots));
     const type = x.type as Order['type']; if (type !== 'MKT' && type !== 'LMT' && type !== 'SL') return no('Unknown order type.');
     if ((A.tool.lab?.quiet ?? 0) > this.step) return no('You started a market event: you can trade again 1 minute after it.');
     if (A.wind) { const had = A.pos[keyOf(inst)]?.q ?? 0; if (Math.sign(had) !== -side || lots * this.s.conf.lot > Math.abs(had)) return no(this.barred(A)!); }
@@ -730,23 +783,23 @@ export class ArenaHost {
     if (fut && ((type === 'LMT' && Math.abs(px! / q.ltp - 1) > 0.1) || (type === 'SL' && Math.abs(trig! / q.ltp - 1) > 0.1))) return no('The price is more than 10% away from the market.');
     let ref = type === 'LMT' ? px! : type === 'SL' ? trig! : side > 0 ? q.ask : q.bid; const qty = lots * lot;
     if (type === 'MKT') {                                       // a large order gets a worse price than the first one shown: the money check uses that price
-      const at = inst.type === 'FUT' ? this.E.estimate(side, Math.min(lots, 300)) : this.O.estimate(inst, side, lots); if (at != null) ref = at;
+      const at = inst.type === 'FUT' ? this.E.estimate(side, Math.min(lots, this.like(300))) : this.O.estimate(inst, side, lots); if (at != null) ref = at;
     }
     const bad = this.poor(A, inst, side, qty, ref) ?? this.tooMany(A, inst, side, lots); if (bad) return no(bad);
     // resting futures orders can all be filled at once: together they must fit the margin and the limits too
     if (fut) { const wait = this.waiting(A, side); if (wait) { const b2 = this.poor(A, inst, side, qty + wait * lot, ref) ?? this.tooMany(A, inst, side, lots + wait); if (b2) return no(`Together with your waiting orders: ${b2}`); } }
-    const o: Order = { id: A.nid, inst, side, qty, lots, type, ...(type === 'LMT' ? { px: fut ? Math.round(px!) : r2(px!) } : {}), ...(type === 'SL' ? { trig: trig! } : {}), ...(worst != null ? { worst: fut ? Math.round(worst) : r2(worst) } : {}), tgt: opt(x.tgt), sl: opt(x.sl), ulTP: opt(x.ulTP), ulSL: opt(x.ulSL), t: this.P.stamp(), src: String(x.src ?? '').slice(0, 40) };
+    const o: Order = { id: A.nid, inst, side, qty, lots, type, ...(type === 'LMT' ? { px: fut ? Math.round(px!) : r2(px!) } : {}), ...(type === 'SL' ? { trig: trig! } : {}), ...(worst != null ? { worst: fut ? Math.round(worst) : r2(worst) } : {}), ...(fut && type === 'MKT' && x.from != null && Math.abs(num(x.from)! / q.ltp - 1) < 0.01 ? { from: num(x.from)! } : {}), tgt: opt(x.tgt), sl: opt(x.sl), ulTP: opt(x.ulTP), ulSL: opt(x.ulSL), t: this.P.stamp(), src: String(x.src ?? '').slice(0, 40) };
     const wrong = this.badExits(o, ref, q.delta); if (wrong) return no(wrong);
     A.nid++; A.ver++;
-    if (type === 'MKT' || (fut && type === 'LMT' && ROLES[A.role].burst != null && this.E.lotsTo(side, o.px!) > 0)) { if (type === 'LMT') o.hot = 1; this.go(A, o); return this.said(A, o); }
+    if (type === 'MKT' || (fut && type === 'LMT' && this.roles[A.role].burst != null && this.E.lotsTo(side, o.px!) > 0)) { if (type === 'LMT') o.hot = 1; this.go(A, o); return this.said(A, o); }
     A.orders.push(o); this.s.look = 1; if (fut && type === 'LMT') { this.rest(A, o); this.settle(); } return { ok: true, id: o.id, msg: A.orders.includes(o) ? 'Order placed.' : 'Order filled.' };
   }
   /** The answer to an order that takes lots at once. */
   private said(A: Acct, o: Order): Reply {
     const all = o.all ?? o.lots, done = o.done ?? 0, on = A.orders.includes(o), avg = done ? p2(o.val! / done) : '';
     if (done >= all) return { ok: true, id: o.id, msg: `Filled at ${avg}.` };
-    if (!on) return done ? { ok: true, id: o.id, msg: `${done} of ${lotsWord(all)} filled at ${avg}. ${A.note?.text.split('. ').slice(1).join('. ') ?? ''}`.trim() } : no(A.note?.text ?? 'The order was cancelled.');
-    return { ok: true, id: o.id, msg: done ? `${done} of ${lotsWord(all)} filled at ${avg} so far. The rest follows.` : o.worst != null ? `Order sent. It waits: the price is beyond your worst price (${o.inst.type === 'FUT' ? fmt(o.worst) : p2(o.worst)}).` : 'Order sent. It fills as soon as somebody takes the other side.' };
+    if (!on) return done ? { ok: true, id: o.id, msg: `${this.W.n(done)} of ${this.W.lots(all)} filled at ${avg}. ${A.note?.text.split('. ').slice(1).join('. ') ?? ''}`.trim() } : no(A.note?.text ?? 'The order was cancelled.');
+    return { ok: true, id: o.id, msg: done ? `${this.W.n(done)} of ${this.W.lots(all)} filled at ${avg} so far. The rest follows.` : o.worst != null ? `Order sent. It waits: the price is beyond your worst price (${o.inst.type === 'FUT' ? fmt(o.worst) : p2(o.worst)}).` : 'Order sent. It fills as soon as somebody takes the other side.' };
   }
   /** Targets and stops must be on their right sides, or they would trigger at once. */
   private badExits(o: Order, ref: number, delta: number): string | null {
@@ -757,13 +810,13 @@ export class ArenaHost {
   }
   private cancel(A: Acct, id: number): Reply {
     const o = A.orders.find(x => x.id === id); if (!o) return no('That order no longer exists.');
-    A.orders = A.orders.filter(x => x !== o); this.tidy(A); if (o.adv) this.recount(A); A.ver++; return { ok: true, msg: taking(o) && o.done ? `The rest is cancelled: ${o.done} of ${lotsWord(o.all ?? o.done)} ${o.exit ? 'closed' : 'filled'}.` : o.exit && taking(o) ? 'Exit stopped.' : o.exit ? (isTarget(o) ? 'Target removed.' : 'Stop removed.') : 'Cancelled.' };      // only this one: a target without a stop is allowed, and the other way round (0.35.0)
+    A.orders = A.orders.filter(x => x !== o); this.tidy(A); if (o.adv) this.recount(A); A.ver++; return { ok: true, msg: taking(o) && o.done ? `The rest is cancelled: ${this.W.n(o.done)} of ${this.W.lots(o.all ?? o.done)} ${o.exit ? 'closed' : 'filled'}.` : o.exit && taking(o) ? 'Exit stopped.' : o.exit ? (isTarget(o) ? 'Target removed.' : 'Stop removed.') : 'Cancelled.' };      // only this one: a target without a stop is allowed, and the other way round (0.35.0)
   }
   /** Closes a position, or `part` lots of it. One press is enough: it goes on until it is done. What is still being bought for it stops first. */
   private exit(A: Acct, key: string, part?: number): Reply {
     const p = A.pos[key]; if (!p) return no('That position is already closed.');
     if ((A.tool.lab?.quiet ?? 0) > this.step) return no('You started a market event: you can trade again 1 minute after it.');
-    const lot = this.s.conf.lot, all = Math.abs(p.q) / lot, lots = part == null ? all : part, side = -Math.sign(p.q) as Side; if (lots < 1 || lots > all) return no(`Enter 1 to ${all} lots: that is what you hold.`);
+    const lot = this.s.conf.lot, all = Math.abs(p.q) / lot, lots = part == null ? all : part, side = -Math.sign(p.q) as Side; if (lots < 1 || lots > all) return no(this.W.inr ? `Enter 1 to ${all} lots: that is what you hold.` : `Enter ${this.W.n(1)} to ${this.W.lots(all)}: that is what you hold.`);
     if (p.inst.type === 'FUT' && lots >= all) this.quiet(A, 'You closed the position.');
     if (lots >= all) for (const o of A.orders.slice()) if (!o.exit && taking(o) && keyOf(o.inst) === key) this.end(A, o);
     const old = A.orders.find(o => o.exit && o.type === 'MKT' && keyOf(o.inst) === key); if (old) { old.all = (old.done ?? 0) + lots; old.lots = lots; old.qty = lots * lot; A.ver++; this.fillUp(A, old); return this.left(A, old, lots, all); }
@@ -774,7 +827,7 @@ export class ArenaHost {
     const names: string[] = [], q = A.tool.mm; if (q?.on) { q.on = false; q.why = why; names.push('Quotes'); for (const r of this.E.ordersOf(own(A.uid))) if (r.tag === 'mm') this.E.cancel(r.id); }
     for (const x of A.adv ?? []) if (going(x)) { x.st = 'off'; x.why = why; this.clear(A, x); names.push(advName(x)); } if (names.length) { this.shelf(A); this.tell(A, `Stopped: ${names.join(', ')}. ${why}`, false); }
   }
-  private left(A: Acct, o: Order, lots: number, all: number): Reply { return !A.orders.includes(o) ? { ok: true, msg: lots >= all ? 'Closed at market.' : `${lotsWord(lots)} closed at market.` } : { ok: true, id: o.id, msg: `Exiting: ${o.done ?? 0} of ${lotsWord(o.all ?? lots)} closed. The rest follows.` }; }
+  private left(A: Acct, o: Order, lots: number, all: number): Reply { return !A.orders.includes(o) ? { ok: true, msg: lots >= all ? 'Closed at market.' : `${this.W.lots(lots)} closed at market.` } : { ok: true, id: o.id, msg: `Exiting: ${this.W.n(o.done ?? 0)} of ${this.W.lots(o.all ?? lots)} closed. The rest follows.` }; }
   private exitAll(A: Acct, cancel: boolean): Reply {
     const k = Object.keys(A.pos); if (cancel) { for (const o of A.orders.slice()) if (!o.exit) { if (taking(o)) this.end(A, o); else A.orders = A.orders.filter(x => x !== o); } this.quiet(A, 'Cancelled by you.'); this.tidy(A); A.ver++; }
     if (!k.length) return cancel ? { ok: true, msg: 'All waiting orders are cancelled.' } : no('You have no open position.');
@@ -786,16 +839,16 @@ export class ArenaHost {
   /** Why this player cannot use them now (null: he can). A retail trader never can, whatever he sends. */
   private barred(A: Acct): string | null {
     if (A.wind) return `The Master took your role back. You can close your open positions; then your Retail account starts with ${inr(A.wind.cap)}.`;
-    return ROLES[A.role].tools.includes('adv') ? null : `${an(A.role, true)} does not have advanced orders.`;
+    return this.roles[A.role].tools.includes('adv') ? null : `${an(A.role, true)} does not have advanced orders.`;
   }
   private advanced(A: Acct, m: any): Reply {
     const bar = this.barred(A), op = String(m.op ?? 'new'); if (bar) return no(bar); if (op === 'new') return this.newAdv(A, m);
     const x = A.adv?.find(y => y.id === Number(m.id) && going(y)); if (!x) return no('That order is over already.'); const name = advName(x), kids = () => A.orders.filter(o => o.adv === x.id);
-    if (op === 'cancel') { x.st = 'off'; x.why = 'Cancelled by you.'; this.clear(A, x); this.shelf(A); return { ok: true, msg: `${name} cancelled: ${x.done} of ${lotsWord(x.lots)} done.` }; }
+    if (op === 'cancel') { x.st = 'off'; x.why = 'Cancelled by you.'; this.clear(A, x); this.shelf(A); return { ok: true, msg: `${name} cancelled: ${this.W.n(x.done)} of ${this.W.lots(x.lots)} done.` }; }
     if (op === 'pause') { if (x.st === 'paused') return no('It is paused already.'); x.st = 'paused'; x.why = ''; x.at = this.step; x.vp = this.dayVol(); for (const o of kids()) o.off = 1; this.tidy(A); A.ver++; return { ok: true, msg: `${name} paused: nothing of it stands in the book.` }; }
     if (op === 'resume') {
       if (x.st !== 'paused') return no('It is not paused.'); x.st = 'on'; for (const o of kids()) delete o.off; const bad = x.exit ? null : this.room(A, x.side); if (bad) { x.st = 'paused'; for (const o of kids()) o.off = 1; return no(bad); }
-      if (x.to != null) { const by = this.step - x.at!; x.from! += by; x.to = Math.max(this.step + SPC, Math.min(x.to + by, (Math.floor(this.step / DAY_STEPS) + 1) * DAY_STEPS)); x.v0! += this.dayVol() - x.vp!; }      // the pause does not count, neither its time nor its volume
+      if (x.to != null) { const by = this.step - x.at!; x.from! += by; x.to = Math.max(this.step + SPC, Math.min(x.to + by, this.dayNo * this.W.steps + this.daySteps)); x.v0! += this.dayVol() - x.vp!; }      // the pause does not count, neither its time nor its volume
       for (const o of kids()) this.stand(A, o); A.ver++; return { ok: true, msg: `${name} goes on.` };
     }
     if (op !== 'edit') return no('Unknown request.');
@@ -810,30 +863,30 @@ export class ArenaHost {
     const x: Adv = { id: A.nid, k, side, lots: 0, done: 0, val: 0, st: 'on', why: '', t: this.P.stamp(), ...(m.exit ? { exit: 1 as const } : {}) }, bad = this.shape(A, x, m) ?? (x.exit ? this.tooFar(A, x, 0) : this.more(A, side, x.lots)); if (bad) return no(bad);
     if (k === 'lad' && A.orders.length + x.n! > MOST.orders) return no(`At most ${MOST.orders} orders can wait at the same time.`);
     A.nid++; A.ver++; (A.adv ??= []).unshift(x); this.shelf(A); if (x.exit && k !== 'lad') { this.trim(A, 'FUT'); this.tidy(A); } if (k === 'lad') this.lay(A, x); else if (k === 'ice') this.iceberg(A, x); this.settle();
-    const what = `${side > 0 ? 'buy' : 'sell'} ${lotsWord(x.lots)}`; return { ok: true, id: x.id, msg: k === 'ice' ? `Iceberg placed: ${what} at ${fmt(x.px!)}, showing ${x.show}.` : k === 'lad' ? `Ladder placed: ${what} in ${x.n} orders from ${fmt(x.p1!)} to ${fmt(x.p2!)}.` : `${ADV_NAMES[k]} started: ${what} over ${Math.round((x.to! - x.from!) / SPC)} minutes.` };
+    const what = `${side > 0 ? 'buy' : 'sell'} ${this.W.lots(x.lots)}`; return { ok: true, id: x.id, msg: k === 'ice' ? `Iceberg placed: ${what} at ${fmt(x.px!)}, showing ${this.W.n(x.show!)}.` : k === 'lad' ? `Ladder placed: ${what} in ${x.n} orders from ${fmt(x.p1!)} to ${fmt(x.p2!)}.` : `${ADV_NAMES[k]} started: ${what} over ${Math.round((x.to! - x.from!) / SPC)} minutes.` };
   }
   /** `n` more lots than already wait: do they fit the money and the limit of the role? */
   private more(A: Acct, side: Side, n: number): string | null { if (!(n > 0)) return null; const all = this.waiting(A, side) + n, F: Inst = { type: 'FUT' }; return this.poor(A, F, side, all * this.s.conf.lot, this.E.d.last) ?? this.tooMany(A, F, side, all); }
   /** An order that only closes cannot close more than is held and not being closed already. `mine`: what it covers now. */
   private tooFar(A: Acct, x: Adv, mine: number): string | null {
     const p = A.pos.FUT, held = p && Math.sign(p.q) === -x.side ? Math.abs(p.q) / this.s.conf.lot : 0, free = held - this.advOut(A, 'FUT') + mine; if (!held) return 'You hold no futures that this order could close.';
-    return x.lots - x.done <= free ? null : free > 0 ? `Enter at most ${lotsWord(x.done + free)}: the rest of your position is already being closed.` : 'Your advanced exits already cover the whole position.';
+    return x.lots - x.done <= free ? null : free > 0 ? `Enter at most ${this.W.lots(x.done + free)}: the rest of your position is already being closed.` : 'Your advanced exits already cover the whole position.';
   }
   /** Reads the details of an advanced order from a request; what a change does not name stays. Gives back what is wrong. */
   private shape(A: Acct, x: Adv, m: any): string | null {
-    const R = ROLES[A.role], L = this.E.d.last, most = R.maxLots! * 2, lots = m.lots == null && x.lots ? x.lots : int(m.lots, 2, most), near = (v: unknown) => { const p = num(v); return p != null && p > 0 && Math.abs(p / L - 1) <= 0.05 ? Math.round(p) : null; };
-    if (lots == null) return `Enter 2 to ${most.toLocaleString('en-IN')} lots.`; if (lots <= x.done) return `${lotsWord(x.done)} are done already. Enter more than that, or cancel the rest.`; x.lots = lots;
+    const W = this.W, show0 = this.like(MOST.show), R = this.roles[A.role], L = this.E.d.last, most = R.maxLots! * 2, lots = m.lots == null && x.lots ? x.lots : this.units(m.lots, 2, most), near = (v: unknown) => { const p = num(v); return p != null && p > 0 && Math.abs(p / L - 1) <= 0.05 ? Math.round(p) : null; };
+    if (lots == null) return W.inr ? `Enter 2 to ${most.toLocaleString('en-IN')} lots.` : this.between(2, most); if (lots <= x.done) return `${W.lots(x.done)} are done already. Enter more than that, or cancel the rest.`; x.lots = lots;
     if (x.k === 'ice') {
-      const px = m.px == null ? x.px ?? null : near(m.px), show = m.show == null ? x.show ?? null : int(m.show, 1, MOST.show); if (px == null) return 'Enter a price within 5% of the market.'; if (show == null || show > lots) return `Show 1 to ${Math.min(MOST.show, lots)} lots.`;
+      const px = m.px == null ? x.px ?? null : near(m.px), show = m.show == null ? x.show ?? null : this.units(m.show, 1, show0); if (px == null) return 'Enter a price within 5% of the market.'; if (show == null || show > lots) return `Show ${W.n(1)} to ${W.inr ? `${Math.min(MOST.show, lots)} lots` : W.lots(Math.min(show0, lots))}.`;
       if (m.px != null && this.E.lotsTo(x.side, px) > 0) return `An iceberg waits in the book: its price must be ${x.side > 0 ? 'below' : 'above'} the market (${fmt(L)}).`; x.px = px; x.show = show; if (m.vary != null) { if (m.vary) x.vary = 1; else delete x.vary; } return null;
     }
     if (x.k === 'lad') {
       const a = m.p1 == null ? x.p1 ?? null : near(m.p1), b = m.p2 == null ? x.p2 ?? null : near(m.p2), n = m.n == null ? x.n ?? null : int(m.n, 2, MOST.rungs); if (a == null || b == null) return 'Enter a first and a last price within 5% of the market.'; if (n == null) return `Enter 2 to ${MOST.rungs} orders.`;
-      if (lots - x.done < n) return `${n} orders need at least ${n} lots.`; if (!rungs(a, b, n, lots - x.done)) return `The prices are too close together: ${n} orders need at least ${n - 1} points from the first to the last.`; x.p1 = a; x.p2 = b; x.n = n; return null;
+      if (lots - x.done < n) return `${n} orders need at least ${W.inr ? `${n} lots` : W.lots(n)}.`; if (!rungs(a, b, n, lots - x.done)) return `The prices are too close together: ${n} orders need at least ${n - 1} points from the first to the last.`; x.p1 = a; x.p2 = b; x.n = n; return null;
     }
     const w = m.worst === undefined ? x.worst ?? null : m.worst == null || m.worst === '' ? null : near(m.worst); if (w == null && m.worst != null && m.worst !== '') return 'The worst price must be within 5% of the market, or empty.'; if (w == null) delete x.worst; else x.worst = w;
-    if (m.mins == null && x.to != null) return null; const left = Math.floor((DAY_STEPS - (this.step % DAY_STEPS)) / SPC), mins = int(m.mins, 2, 240); if (left < 2) return 'The market closes in a moment.'; if (mins == null) return 'Enter 2 to 240 market minutes.'; if (mins > left) return `Only ${left} market minutes are left today.`;
-    const least = x.exit || !R.pace ? 0 : Math.ceil((lots - x.done) / (R.pace * 60)); if (mins < least) return `${lotsWord(lots - x.done)} need at least ${least} minutes: ${an(A.role)} takes at most ${R.pace * 60} lots a minute.`;
+    if (m.mins == null && x.to != null) return null; const left = Math.floor((this.daySteps - this.inDay) / SPC), mins = int(m.mins, 2, 240); if (left < 2) return 'The market closes in a moment.'; if (mins == null) return 'Enter 2 to 240 market minutes.'; if (mins > left) return `Only ${left} market minutes are left today.`;
+    const least = x.exit || !R.pace ? 0 : Math.ceil((lots - x.done) / (R.pace * 60)); if (mins < least) return `${W.lots(lots - x.done)} need at least ${least} minutes: ${an(A.role)} takes at most ${W.inr ? `${R.pace * 60} lots` : W.lots(R.pace * 60)} a minute.`;
     x.base = x.done; x.from = this.step; x.to = this.step + mins * SPC; x.v0 = this.dayVol(); return null;
   }
   /** The orders of a ladder, one by one, for what is still missing. */
@@ -851,9 +904,9 @@ export class ArenaHost {
     const bar = this.barred(A), op = String(m.op ?? ''), o = A.orders.find(x => x.id === Number(m.id)), lot = this.s.conf.lot; if (bar) return no(bar); if (!o) return no('That order no longer exists.'); const fixed = o.exit && !o.adv && !taking(o);
     if (op === 'pause') { if (fixed) return no('A target or a stop cannot be paused: move it or remove it.'); if (o.off) return no('It is paused already.'); o.off = 1; this.tidy(A); A.ver++; return { ok: true, msg: 'Paused: it waits until you let it go on.' }; }
     if (op === 'resume') { if (!o.off) return no('It is not paused.'); delete o.off; const q = this.quoteOf(o.inst), bad = o.exit ? null : o.inst.type === 'FUT' ? this.room(A, o.side) : this.poor(A, o.inst, o.side, o.qty, o.px ?? o.trig ?? (o.side > 0 ? q.ask : q.bid)); if (bad) { o.off = 1; return no(bad); } if (!taking(o)) this.stand(A, o); A.ver++; return { ok: true, msg: 'It goes on.' }; }
-    if (op !== 'edit') return no('Unknown request.'); const lots = m.lots == null ? null : int(m.lots, 1, MAX_ORDER_LOTS), done = o.done ?? 0;
+    if (op !== 'edit') return no('Unknown request.'); const lots = m.lots == null ? null : this.units(m.lots, 1, this.mostLots), done = o.done ?? 0;
     if (m.lots != null) {
-      if (fixed) return no('A target and a stop always cover the whole position.'); if (lots == null) return no(`Enter 1 to ${MAX_ORDER_LOTS.toLocaleString('en-IN')} lots.`); if (lots <= done) return no(`${lotsWord(done)} are filled already. Enter more than that, or cancel the rest.`); const more = lots - done - o.lots;
+      if (fixed) return no('A target and a stop always cover the whole position.'); if (lots == null) return no(this.between(1, this.mostLots)); if (lots <= done) return no(`${this.W.lots(done)} are filled already. Enter more than that, or cancel the rest.`); const more = lots - done - o.lots;
       if (more > 0) { const bad = o.exit ? (more > Math.abs(A.pos[keyOf(o.inst)]?.q ?? 0) / lot - (o.adv ? this.advOut(A, 'FUT') : o.lots) ? 'That is more than you hold.' : null) : o.inst.type === 'FUT' ? this.more(A, o.side, more) : this.poor(A, o.inst, o.side, (lots - done) * lot, o.px ?? this.quoteOf(o.inst).ask); if (bad) return no(bad); }
     }
     if (m.price != null) { const r = this.move(A, o.id, { price: m.price }); if (!r.ok) return r; } if (m.worst !== undefined && o.type === 'MKT') { const w = m.worst === null || m.worst === '' ? null : num(m.worst); if (w == null) delete o.worst; else o.worst = o.inst.type === 'FUT' ? Math.round(w) : r2(w); }
@@ -872,7 +925,7 @@ export class ArenaHost {
     const n = Math.abs(p.q) / lot, side = -Math.sign(p.q) as Side, bad = this.poor(A, F, side, 2 * n * lot, this.E.d.last) ?? this.tooMany(A, F, side, 2 * n); if (bad) return no(bad);
     this.quiet(A, 'You reversed the position.'); for (const o of A.orders.slice()) if (taking(o) && o.inst.type === 'FUT') this.end(A, o); A.orders = A.orders.filter(o => !(o.exit && o.inst.type === 'FUT')); this.tidy(A);      // its target and stop belonged to the old position
     const o: Order = { id: A.nid++, inst: F, side, qty: 2 * n * lot, lots: 2 * n, type: 'MKT', t: this.P.stamp(), src: 'Reverse' }; this.go(A, o);
-    return A.orders.includes(o) ? { ok: true, id: o.id, msg: `Reversing: ${o.done ?? 0} of ${lotsWord(2 * n)} done. The rest follows.` } : { ok: true, id: o.id, msg: `Reversed: you are ${side > 0 ? 'long' : 'short'} ${lotsWord(n)} now.` };
+    return A.orders.includes(o) ? { ok: true, id: o.id, msg: `Reversing: ${this.W.n(o.done ?? 0)} of ${this.W.lots(2 * n)} done. The rest follows.` } : { ok: true, id: o.id, msg: `Reversed: you are ${side > 0 ? 'long' : 'short'} ${this.W.lots(n)} now.` };
   }
   /** A stop that follows the price at a distance in NIFTY points; null: it stays where it is now. */
   private trailing(A: Acct, k: string, dist: number | null): Reply {
@@ -883,13 +936,13 @@ export class ArenaHost {
 
   // ---------------------------------------------------------------- tools and controls of the roles
   private tool(A: Acct, m: any): Reply {
-    if (A.wind) return no(this.barred(A)!); const R = ROLES[A.role], t = A.tool, kind = String(m.t ?? '');
+    if (A.wind) return no(this.barred(A)!); const R = this.roles[A.role], W = this.W, t = A.tool, kind = String(m.t ?? '');
     const drop = (tag: string) => { for (const r of this.E.ordersOf(own(A.uid))) if (r.tag === tag) this.E.cancel(r.id); };
-    if (kind === 'program' || kind === 'iceberg') return no(ROLES[A.role].tools.includes('adv') ? 'This page is older than the server. Refresh it: icebergs and orders over time are in the new panel.' : `${an(A.role, true)} does not have this tool.`);
+    if (kind === 'program' || kind === 'iceberg') return no(R.tools.includes('adv') ? 'This page is older than the server. Refresh it: icebergs and orders over time are in the new panel.' : `${an(A.role, true)} does not have this tool.`);
     if (kind === 'quotes' && R.tools.includes('quotes')) {
       if (m.stop) { if (t.mm) { t.mm.on = false; t.mm.why = 'Stopped by you.'; } drop('mm'); A.ver++; return { ok: true, msg: 'Quotes withdrawn. Your inventory stays open.' }; }
-      const gap = int(m.gap, 1, 25), size = int(m.size, 1, 50), levels = int(m.levels, 1, 5), max = int(m.max, 5, R.maxLots!); if (gap == null) return no('Distance: 1 to 25 points from the price.'); if (size == null) return no('Size: 1 to 50 lots at each price.'); if (levels == null) return no('1 to 5 prices on each side.'); if (max == null) return no(`Inventory limit: 5 to ${R.maxLots} lots.`);
-      t.mm = { on: true, gap, size, levels, max, lean: m.lean !== false, why: '' }; A.ver++; return { ok: true, msg: `Quoting ${size} lots × ${levels} on both sides, ${gap} point${gap === 1 ? '' : 's'} from the price.` };
+      const biggest = this.like(50), gap = int(m.gap, 1, 25), size = this.units(m.size, 1, biggest), levels = int(m.levels, 1, 5), max = this.units(m.max, 5 * W.parts, R.maxLots!); if (gap == null) return no('Distance: 1 to 25 points from the price.'); if (size == null) return no(`Size: ${W.n(1)} to ${W.lots(biggest)} at each price.`); if (levels == null) return no('1 to 5 prices on each side.'); if (max == null) return no(`Inventory limit: 5 to ${W.inr ? `${R.maxLots} lots` : W.lots(R.maxLots!)}.`);
+      t.mm = { on: true, gap, size, levels, max, lean: m.lean !== false, why: '' }; A.ver++; return { ok: true, msg: `Quoting ${W.inr ? `${size} lots` : W.lots(size)} × ${levels} on both sides, ${gap} point${gap === 1 ? '' : 's'} from the price.` };
     }
     if (['vol', 'event', 'lab'].includes(kind) && (R.tools as string[]).includes(kind)) { const lock = this.asleep(A); if (lock) return no(lock); return kind === 'vol' ? this.setVol(A, m) : kind === 'event' ? this.setEvent(A, m) : this.setLab(A, m); }
     return no(`${an(A.role, true)} does not have this tool.`);
@@ -904,7 +957,7 @@ export class ArenaHost {
   }
   private setEvent(A: Acct, m: any): Reply {
     const ev = String(m.ev) as EventKind; if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev)) return no('Choose an event.');
-    const day = Math.floor(this.step / DAY_STEPS), e = A.tool.ev && A.tool.ev.day === day ? A.tool.ev : { day, n: 0, at: -99999 }; if (e.n >= EVENTS_A_DAY) return no(`${EVENTS_A_DAY} events a day. You have used them.`);
+    const day = this.dayNo, e = A.tool.ev && A.tool.ev.day === day ? A.tool.ev : { day, n: 0, at: -99999 }; if (e.n >= EVENTS_A_DAY) return no(`${EVENTS_A_DAY} events a day. You have used them.`);
     const wait = EVENT_GAP_MIN * SPC - (this.step - e.at); if (wait > 0) return no(`Events need ${EVENT_GAP_MIN} market minutes between them. The next one is possible in ${Math.ceil(wait / SPC)}.`);
     A.tool.ev = { day, n: e.n + 1, at: this.step }; A.ver++; this.announce({ kind: 'event', ev, dir: 0, by: A.uid, text: `${EVENT_NAMES[ev]} is out.` }, `${EVENT_NAMES[ev].toLowerCase()} is expected at ${this.when(NOTICE_STEPS)}. The direction is not known.`);
     return { ok: true, msg: 'Announced. It comes in 2 market minutes; the market decides the direction.' };
@@ -942,22 +995,22 @@ export class ArenaHost {
   /** Who gained and who lost since the start: the sum of all lines is always zero. Before the end the players are one line for everybody but the
    *  Master: "Institutions (players)" in a small group would tell who has a role. */
   flows(open = true) {
-    const lot = this.s.conf.lot, d = this.E.d, by: Record<Group, { n: number; v: number }> = { retail: { n: 0, v: 0 }, inst: { n: 0, v: 0 }, control: { n: 0, v: 0 } };
+    const lot = this.s.conf.lot * this.W.pv, d = this.E.d, by: Record<Group, { n: number; v: number }> = { retail: { n: 0, v: 0 }, inst: { n: 0, v: 0 }, control: { n: 0, v: 0 } };
     for (const A of Object.values(this.s.accts)) { const g = by[ROLES[A.role].group]; g.n++; g.v += A.gone + (A.out ? 0 : this.equity(A) - A.cap); }
     const W = this.O.worth(), opt = (b: Bot) => (DESKS as string[]).includes(b) ? W[b as Desk] : 0;
     const rows = open ? (Object.keys(by) as Group[]).filter(g => by[g].n).map(g => ({ k: g as string, name: `${GROUPS[g]} (players)`, v: r2(by[g].v) })) : [{ k: 'players', name: 'Players', v: r2(by.retail.v + by.inst.v + by.control.v) }];
-    for (const b of BOTS) rows.push({ k: b, name: BOT_NAMES[b], v: r2((d.P[b][1] + d.P[b][0] * d.last) * lot + opt(b)) });
+    for (const b of BOTS) if (b !== 'om' || this.W.def.options) rows.push({ k: b, name: BOT_NAMES[b], v: r2((d.P[b][1] + d.P[b][0] * d.last) * lot + opt(b)) });
     rows.push({ k: 'ex', name: 'Exchange (charges)', v: r2(this.s.fees - this.s.cover) }); return rows;
   }
   /** The money that is in the market, ₹: the bots' capital (as large as the market they keep going) and the players'. */
-  pot(open = true): [number, number | null] { const sum = (o: Record<string, number>) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol; return [Math.round(sum(BOT_CAPITAL) * v.fut / TURNOVER.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER.opt), open ? this.live().reduce((a, A) => a + A.cap, 0) : null]; }
+  pot(open = true): [number, number | null] { const sum = (o: Record<string, number>) => Object.values(o).reduce((a, x) => a + x, 0), v = this.vol, bots = this.W.inr ? sum(BOT_CAPITAL) * v.fut / TURNOVER.fut + sum(DESK_CAPITAL) * v.opt / TURNOVER.opt : (sum(BOT_CAPITAL) - BOT_CAPITAL.om) / 65 * this.E.d.z * this.W.pv; return [Math.round(bots), open ? this.live().reduce((a, A) => a + A.cap, 0) : null]; }
   /** All the money there is minus what was put in: 0, always. (Checked by the tests after every step.) */
-  leak() { let v = this.s.fees - this.s.cover - this.s.issued; const lot = this.s.conf.lot, W = this.O.worth(); for (const A of Object.values(this.s.accts)) if (!A.out) v += this.equity(A); for (const b of BOTS) v += this.E.pnl(b) * lot; for (const g of DESKS) v += W[g]; return v; }
+  leak() { let v = this.s.fees - this.s.cover - this.s.issued; const lot = this.s.conf.lot * this.W.pv, W = this.O.worth(); for (const A of Object.values(this.s.accts)) if (!A.out) v += this.equity(A); for (const b of BOTS) v += this.E.pnl(b) * lot; for (const g of DESKS) v += W[g]; return v; }
 
   /** For everybody who is signed in: is there a competition, and what am I in it. */
   hello(w: Who) {
     const s = this.s, A = s.accts[w.uid]; if (s.st === 'ended' && !A && !w.admin) return null;
-    return { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0),
+    return { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: s.conf.market ?? 'nifty', ...(this.real ? { hours: 'real' as const, until: s.clock.until } : {}),
       me: A && !A.out ? { role: A.wind ? 'retail' as Role : A.role, cap: A.cap, want: A.want ?? null, ...(A.wind ? { wind: true } : {}) } : null, asked: s.asks[w.uid]?.role ?? null, out: A?.out ?? null, ...(w.admin ? { asks: Object.keys(s.asks).length + this.live().filter(x => x.want).length } : {}) };
   }
   private stepsFrom(T: Today, from: number): { steps: string; ok: boolean } {
@@ -967,40 +1020,42 @@ export class ArenaHost {
     for (const x of this.s.cur.slice(skip)) { out.last.push(x[0]); out.hi.push(x[1]); out.lo.push(x[2]); out.v.push(x[3]); }
     return { steps: out.last.length ? encodeSteps(before, out) : '', ok: true };
   }
-  /** Traded today: futures lots and ₹ crore, option lots and ₹ crore (premium); then what an average day should bring, ₹ crore. */
-  turnover(): number[] { const F = this.s.today?.fut ?? [0, 0], o = this.O.today; return [F[0], r2(F[1] * this.s.conf.lot / 1e7), o.lots, r2(o.crore), this.vol.fut, this.vol.opt]; }
+  /** Traded today: futures lots and ₹ crore, option lots and ₹ crore (premium); then what an average day should bring, ₹ crore. A market that counts contracts: those of
+   *  today and those of an average day. */
+  turnover(): number[] { const F = this.s.today?.fut ?? [0, 0], o = this.O.today; if (!this.W.inr) return [Math.round(F[0] * this.W.size * 10) / 10, this.s.conf.fx!.volume]; return [F[0], r2(F[1] * this.s.conf.lot / 1e7), o.lots, r2(o.crore), this.vol.fut, this.vol.opt]; }
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
-    const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if (!w.admin && !A) return null;
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 9, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
+    const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk)) return null;      // mk: a screen that knows more markets than NIFTY
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 10, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
-    const dayStart = T ? T.k * DAY_STEPS : 0;
+    const dayStart = T ? T.k * this.W.steps : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
     else if (cur.G < 0) {
-      out.mp = { id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created };
+      out.mp = { id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created, ...(s.conf.market ? { market: s.conf.market, fx: s.conf.fx } : {}), ...(s.conf.hours ? { hours: s.conf.hours } : {}) };
       out.days = s.days; if (T && s.days.length <= T.k) { const n = T.bars.length * SPC; out.today = { k: T.k, date: T.date, prev: T.prev, open: T.open, bars: T.bars, from: n, steps: this.stepsFrom(T, n).steps }; }
     } else if (cur.G < G) {
       if (T && cur.G >= dayStart) { const x = this.stepsFrom(T, cur.G - dayStart); if (x.ok) { out.k = T.k; out.from = cur.G - dayStart; out.open = T.open; out.steps = x.steps; } else out.again = true; }
       else out.again = true;                                                          // the screen missed the end of a day: it loads the market again
     } else if (cur.G > G) out.again = true;
     if (cur.F != null && T && s.days.length <= T.k) {                                   // order flow: the minutes this screen does not have, and the one in progress
-      const n = T.bars.length, from = Math.max(0, n - FLOW_MINUTES, Math.min(n, cur.F - T.k * DAY)), F = T.flow ?? [], H = T.heat ?? [], lo = this.E.d.last - HEAT_REACH;
-      out.flow = { k: T.k, from, f: Array.from({ length: n - from }, (_, i) => F[from + i] ?? ''), h: Array.from({ length: n - from }, (_, i) => H[from + i] ?? ''), now: packFoot(this.E.d.fp), book: packHeat({ lo, q: this.E.bookAt(lo, 2 * HEAT_REACH + 1) }) };
+      const n = T.bars.length, from = Math.max(0, n - FLOW_MINUTES, Math.min(n, cur.F - T.k * this.W.DAY)), F = T.flow ?? [], H = T.heat ?? [], lo = this.E.d.last - HEAT_REACH;
+      out.flow = { k: T.k, from, f: Array.from({ length: n - from }, (_, i) => F[from + i] ?? ''), h: Array.from({ length: n - from }, (_, i) => H[from + i] ?? ''), now: packFoot(this.E.d.fp), book: packHeat({ lo, q: this.E.bookAt(lo, 2 * HEAT_REACH + 1) }, this.heatStep) };
     }
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
     const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, rates: this.rates, vol: this.vol, timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
   private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }
 }
 
+const FOLLOWS = 'This competition follows the real market: it opens and closes by itself. You can end it at any time.';
 /** What everybody in the market can see. The bots' hidden moves (stop hunts, icebergs, programs) stay hidden. */
 const PUBLIC = new Set(['open', 'news', 'bignews', 'flash', 'cascade', 'liq']);
 const MASTER = new Set(['start', 'pause', 'resume', 'speed', 'end', 'approve', 'reject', 'assign', 'remove', 'conf']);
 const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const an = (r: Role, cap = false) => (cap ? 'A' : 'a') + (/^[AEIOU]/.test(ROLES[r].name) ? 'n ' : ' ') + ROLES[r].name;
 /** How long one market day (6 hours 15 minutes) takes at a speed. */
-export const daysTake = (x: number) => { const m = Math.round(DAY / x); return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`; };
+export const daysTake = (x: number, DAY = 375) => { const m = Math.round(DAY / x); return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`; };
 export { IDLE_MS };
