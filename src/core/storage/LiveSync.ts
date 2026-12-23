@@ -32,7 +32,7 @@ export class LiveSync {
     if (this.busy) return; this.busy = true;
     try {
       const first = this.since < 0;
-      const r = await this.gate.call<ChangesAnswer>('changes', first ? { since: -1 } : { since: Math.max(0, this.since - this.overlapMs), seen: this.since });
+      const r = await this.gate.call<ChangesAnswer>('changes', first ? { since: -1 } : { since: Math.max(0, this.since - this.overlapMs), seen: this.since }, 20_000);
       if (first) { this.since = r.now; this.set('on'); return; }
       const out: LiveChange[] = [];
       if (r.reset) {

@@ -82,6 +82,7 @@ body.resizing .chart-host canvas { pointer-events: none; }
 .mk-item { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; align-items: baseline; min-height: 48px; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text); text-align: left; cursor: pointer; } .mk-list .mk-item { border-color: var(--line2); } .mk-item:hover { background: var(--raised); } .mk-item.on { border-color: var(--iris); background: color-mix(in srgb, var(--iris) 12%, transparent); }
 .mk-item b { font-size: 14px; } .mk-item span { color: var(--muted); font-size: 12px; } .mk-item small { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; }
 .mk-item.cup { grid-template-columns: 1fr auto; } .mk-item.cup b { min-width: 0; overflow-wrap: anywhere; } .mk-item.cup span { grid-column: 1 / -1; } .mk-item.cup small { grid-column: auto; font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; white-space: nowrap; } .mk-item.cup small.live { color: var(--profit); }
+.mk-item.new { border: 1px dashed var(--line2); } .mk-item.new small { color: var(--iris); }
 .mode { border-radius: 999px; }
 .mode button { height: 26px; padding: 0 11px; border: none; border-radius: 999px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 800; }
 .mode button.on { background: var(--iris); color: #fff; }

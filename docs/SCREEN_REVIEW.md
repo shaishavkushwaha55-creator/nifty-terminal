@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.47.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.47.1 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -106,10 +106,13 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | NAS100: Account card (0.43.0) | Naya ✓ | Balance, equity, used aur free margin, aur kis daam par sab band ho jayega. |
 | NAS100 mein Chain tab, CE/PE button (0.43.0) | Remove ✓ | NAS100 mein options hain hi nahi. NIFTY mein sab waisa hi hai. |
 | Lab tab aur Master Control → Markets (0.43.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Rate aur margin tabhi badlenge jab koi position ya order khula na ho. |
-| Master Control → Competition: Market, Hours (0.44.0) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Any time": aap kholte ho, aap band karte ho. "With the real market": asli market ke time par khud khulta aur band hota hai. Server version 9 ke baad. |
+| Master Control → Competition: Market, Time (0.44.0, naam 0.47.1 se) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Forward time": market khula rehta hai, agla din turant, raat aur Sunday ko bhi. "Real time": asli market ke time par khud khulta aur band hota hai. |
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
-| NIFTY ▾ top bar mein, MULTI (0.47.0) | Naya ✓ | Do ya zyada competition ho to unki list: naam, market, players, aapka role, LIVE ya band. Ek click se doosri khulti hai; pehli mein aapke orders, TP aur SL chalte rehte hain. Phone par price dabao. |
+| MULTI kya kholta hai (0.47.1) | Improve ✓ | Hamesha chalti hui competition. Purana Multiplayer market sirf Markets window ke sabse neeche hai; usme upar "OLDER MARKET" likha aata hai. |
+| NIFTY ▾ in MULTI: "NAS100 · Start one" (0.47.1) | Naya ✓ | Jis market mein abhi competition nahi hai, woh bhi list mein. Master ke liye ek click se form khulta hai, NAS100 pehle se chuna hua. |
+| Jab Google jawab nahi deta (0.47.1) | Improve ✓ | Pehle screen 5–6 minute atak jaati thi. Ab 12 second baad dobara dekhti hai, order 24 second baad usi number se dobara jaata hai (do baar kabhi nahi bharta). |
+| NIFTY ▾ top bar mein, MULTI (0.47.0) | Naya ✓ | Sab competitions ki list: naam, market, players, aapka role, LIVE ya band. Ek click se doosri khulti hai; pehli mein aapke orders, TP aur SL chalte rehte hain. Phone par price dabao. |
 | Master Control → Competition: har competition ka button (0.47.0) | Naya ✓ | Ek saath teen tak, NIFTY aur NAS100 saath mein. "+ New competition" se nayi, chalti hui ko band kiye bina. Server version 11 ke baad. |
 | Competition ka nishaan: "+1" aur request ki ginti (0.47.0) | Improve ✓ | Sabse pehle woh competition dikhti hai jisme kuch karna hai: request, ya jisme aap abhi nahi ho. |
 | Option Chain ke daam (0.46.0) | Improve ✓ | Asli NIFTY jaise. NIFTY girta hai to options mehnge hote hain. Theta subah aur close ke paas tez, dopahar mein dheema. Pehle CE + PE kharid kar rakhne se average fayda ho jaata tha; ab nahi. |

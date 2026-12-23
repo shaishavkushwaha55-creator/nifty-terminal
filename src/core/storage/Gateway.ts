@@ -59,16 +59,20 @@ export class Gateway {
   constructor(readonly url: string, public token: string | null = null,
               private fetchFn: FetchLike = (u, i) => fetch(u, i)) {}
 
-  async call<T = Record<string, unknown>>(op: string, body: Record<string, unknown> = {}): Promise<T> {
-    const payload = JSON.stringify({ op, ...(this.token ? { token: this.token } : {}), ...body });
-    let res: Awaited<ReturnType<FetchLike>>;
+  /** limit: give up after so many ms (0.47.1). Now and then Google keeps a request for five or six minutes; whoever asked waited just as long, with a screen that stood still. */
+  async call<T = Record<string, unknown>>(op: string, body: Record<string, unknown> = {}, limit = 60_000): Promise<T> {
+    const payload = JSON.stringify({ op, ...(this.token ? { token: this.token } : {}), ...body }), off = new AbortController();
+    let res: Awaited<ReturnType<FetchLike>>, text: string, timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, no) => { timer = setTimeout(() => { no(new GatewayError('slow', `Google did not answer within ${Math.round(limit / 1000)} seconds.`)); off.abort(); }, limit); }), orLate = <X,>(p: Promise<X>) => Promise.race([p, late]);
     try {
       // A plain-text POST is a "simple" request, so browsers do not need a pre-check the gatekeeper cannot answer.
-      res = await this.fetchFn(this.url, { method: 'POST', body: payload, redirect: 'follow', keepalive: small(payload) });
-    } catch { throw new GatewayError('offline', 'Cannot reach your gatekeeper. Check the internet connection.'); }
-    if (!res.ok) throw new GatewayError('http', `The gatekeeper answered with error ${res.status}.`);
+      try { res = await orLate(this.fetchFn(this.url, { method: 'POST', body: payload, redirect: 'follow', keepalive: small(payload), signal: off.signal })); }
+      catch (e) { throw e instanceof GatewayError ? e : new GatewayError('offline', 'Cannot reach your gatekeeper. Check the internet connection.'); }
+      if (!res.ok) throw new GatewayError('http', `The gatekeeper answered with error ${res.status}.`);
+      try { text = await orLate(res.text()); } catch (e) { throw e instanceof GatewayError ? e : new GatewayError('offline', 'The connection broke while your gatekeeper answered.'); }
+    } finally { clearTimeout(timer); }
     let j: Record<string, unknown>;
-    try { j = JSON.parse(await res.text()); }
+    try { j = JSON.parse(text); }
     catch { throw new GatewayError('bad_answer', 'This link did not answer like the terminal gatekeeper. Check that it is the Web app link (ending in /exec) and that "Who has access" is set to Anyone.'); }
     if (!j || j.ok !== true) throw new GatewayError(String(j && j.code || 'error'), gateMessage(j || {}), j || {});
     return j as T;

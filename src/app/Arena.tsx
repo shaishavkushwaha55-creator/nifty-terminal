@@ -45,7 +45,7 @@ export function CupTabs({ cups, now, onPick, more }: { cups: Hello[]; now: strin
 function MarketSwitch({ feed }: { feed: ArenaFeed }) {
   const v = feed.view, [sure, setSure] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(''), n = v.players;
   useEffect(() => { setSure(false); setErr(''); }, [v.st]);
-  if (v.st === 'ended') return null; if (feed.real) return <span className="muted mk-switch" title="This competition opens and closes with the real market. End it in Master Control.">Real market hours</span>;
+  if (v.st === 'ended') return null; if (feed.real) return <span className="muted mk-switch" title="This competition opens and closes with the real market. End it in Master Control.">Real time</span>;
   const go = async (a: 'start' | 'pause' | 'resume') => { if (busy) return; setBusy(true); setErr(''); const r = await feed.send({ a }); setBusy(false); setSure(false); if (!r.ok) setErr(r.msg ?? 'That did not work.'); };
   return (<span className="mk-switch" role="group" aria-label="Market for all players">
     {err && <span className="err">{err}</span>}

@@ -97,7 +97,7 @@ export class MultiFeed {
     this.busy = true;
     try {
       const n = this.eng.next;
-      const r = await this.gate.call<TickAnswer>('mpTick', { k: n.day, step: n.step, ver: this.acct ? this.acct.ver : -1 });
+      const r = await this.gate.call<TickAnswer>('mpTick', { k: n.day, step: n.step, ver: this.acct ? this.acct.ver : -1 }, 20_000);
       if (r.steps) { this.eng.addSteps(r.k, r.from, r.open ?? 0, r.steps); this.src.advance(this.eng.waiting); }
       if (r.acct) this.applyAcct(r.acct);
       if (r.clock) this.clock = r.clock;

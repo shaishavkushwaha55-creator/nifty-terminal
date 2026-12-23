@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { MARKETS, type MarketDef, type MarketId } from '../core/markets';
 import { cityOf, clockText, shownZone, utcOf, wallOf } from '../core/time';
 import { resting, type Hello } from '../core/arena/ArenaFeed';
-import { ROLES } from '../core/arena/rules';
+import { MOST_CUPS, ROLES } from '../core/arena/rules';
 
 /** What a competition is doing now, in a word or two. */
 export const stateWord = (h: Hello) => (resting(h) ? 'Market closed' : ({ lobby: 'Starts soon', live: 'LIVE', paused: 'Market closed', ended: 'Over' })[h.st]);
@@ -36,11 +36,15 @@ export function MarketMenu({ now, at, onPick }: { now: MarketId; at: number; onP
     <MarketList now={now} at={at} onPick={m => { close(); if (m !== now) onPick(m); }} />
     <p>Each market has its own account, drawings and journal. The one you leave waits where it is.</p></>}</Drop>);
 }
-/** The same place in a competition (0.47.0): another competition, and with it perhaps another market. may: its market can be opened; else the window to join it comes up. */
-export function CupMenu({ cups, now, name, may, onPick }: { cups: Hello[]; now: string; name: string; may: (h: Hello) => boolean; onPick: (h: Hello) => void }) {
-  const at = cups.find(h => h.id === now);
-  return (<Drop label={`Competition: ${at?.name ?? ''}, ${name}`} name={name} title={`${at?.name ?? 'This competition'} on ${name}. Click to open another competition.`} menu="Competitions">{close => <>
+/** The same place in Multiplayer (0.47.0): another competition, and with it perhaps another market. may: its market can be opened; else the window to join it comes up. onStart: the Master
+ *  makes a new one from here, on a market that has none now, or on any (0.47.1: before, whoever looked for NAS100 where SIM has it found nothing). */
+export function CupMenu({ cups, now, name, may, onPick, onStart }: { cups: Hello[]; now: string; name: string; may: (h: Hello) => boolean; onPick: (h: Hello) => void; onStart?: (m: MarketId | null) => void }) {
+  const at = cups.find(h => h.id === now), run = cups.filter(h => h.st !== 'ended'), none = list.filter(d => !run.some(h => (h.market ?? 'nifty') === d.id)), full = run.length >= MOST_CUPS;
+  return (<Drop label={`Competition: ${at?.name ?? 'older market'}, ${name}`} name={name} title={`${at?.name ?? 'This market'} on ${name}. Click for the other competitions and markets.`} menu="Competitions">{close => <>
     {cups.map(h => <button key={h.id} type="button" role="menuitemradio" aria-checked={h.id === now} className={'mk-item cup' + (h.id === now ? ' on' : '')} onClick={() => { close(); if (h.id !== now) onPick(h); }}>
       <b>{h.name}</b><small className={stateWord(h) === 'LIVE' ? 'live' : ''}>{stateWord(h)}</small><span>{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'} · {h.me ? ROLES[h.me.role].name : may(h) ? (h.out ? 'you left it' : 'you manage it') : h.asked ? 'you asked to join' : 'not joined yet'}</span></button>)}
-    <p>Each competition has its own account, drawings, alerts and journal. In the one you leave, your orders, targets and stops keep working. Alerts ring only for the one on your screen.</p></>}</Drop>);
+    {onStart && !full && none.map(d => <button key={d.id} type="button" role="menuitem" className="mk-item cup new" onClick={() => { close(); onStart(d.id); }}><b>{d.name}</b><small>Start one</small><span>No {d.name} competition now. {d.options ? 'Options and futures, in ₹' : 'From 0.1 lots, in $ and ₹'}</span></button>)}
+    {onStart && !full && !none.length && <button type="button" role="menuitem" className="mk-item cup new" onClick={() => { close(); onStart(null); }}><b>+ New competition</b><span>Next to the others, on {list.map(d => d.name).join(' or ')}</span></button>}
+    {!onStart && none.length > 0 && <p>{none.map(d => d.name).join(', ')}: no competition now. The Master can start one.</p>}
+    {run.length > 1 && <p>Each competition has its own account, drawings, alerts and journal. In the one you leave, your orders, targets and stops keep working. Alerts ring only for the one on your screen.</p>}</>}</Drop>);
 }

@@ -42,16 +42,18 @@ export const WORDS: Record<string, string> = {
 /** Prices in the server's sentences get their comma: 24,085.97. */
 const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
 /** Answers name times in the market's own zone; here they become this player's (0.45.0). The news keeps the market's times until it is shown (newsText): he may change his zone. */
-export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q).then(r => {
+export const askArena = (gate: Gateway, q: Record<string, unknown> = {}, limit?: number) => gate.call<Answer & Record<string, unknown>>('ar', q, limit).then(r => {
   r.cups ??= r.hello ? [r.hello] : []; const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
 });
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-/** One request that changes something. The connection may break on the way: it is sent again with the same mark, and the server
+/** How long a screen waits before it asks again, and how long a request may take before it is sent again (0.47.1). A look takes 1 to 6 seconds; a request may wait 15 for its turn. */
+const LOOK_MS = 12_000, SEND_MS = 24_000;
+/** One request that changes something. The connection may break on the way, or Google may never answer: it is sent again with the same mark, and the server
  *  does it once. */
 export async function sendArena(gate: Gateway, m: Record<string, unknown>, more: Record<string, unknown> = {}): Promise<Answer> {
   const q = { ...more, m: { ...m, rid: rid() } };
-  for (let go = 0; ; go++) { try { return await askArena(gate, q); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer')) throw e; await wait(go ? 4000 : 1200); } }
+  for (let go = 0; ; go++) { try { return await askArena(gate, q, SEND_MS); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer' && c !== 'slow')) throw c === 'slow' ? new GatewayError(c, 'Google did not answer. Your request may have been done: look at the list of positions and orders before you send it again.') : e; await wait(c === 'slow' ? 200 : go ? 4000 : 1200); } }
 }
 
 /** Requests about the player's own trading: a refusal is heard (0.38.0). */
@@ -145,7 +147,7 @@ export class ArenaFeed {
   async poll() {
     if (this.busy) return; this.busy = true;
     try {
-      const r = await askArena(this.gate, { cur: this.cur, c: this.mp.id }); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
+      const r = await askArena(this.gate, { cur: this.cur, c: this.mp.id }, LOOK_MS); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
       const n = this.eng.waiting; if (n <= 1 || document.visibilityState === 'hidden') this.playAll(); else { this.per = Math.min(3000 / this.view.speed, 2300 / n); this.due = performance.now(); }       // several steps came at once: they are played one after the other until the next answer
       this.onUpdate();
     } catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); return; } this.status = 'error'; this.onUpdate(); }
