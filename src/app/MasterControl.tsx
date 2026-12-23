@@ -7,6 +7,8 @@ import type { MpClock } from '../core/mp/tape';
 import { dayTime, dayYear, inr } from './format';
 import { useDialog } from './inputs';
 import { ArenaControl } from './ArenaControl';
+import { LiveServer } from './LiveServer';
+import { both } from '../core/arena/ArenaFeed';
 import { Invites } from './Invites';
 import type { Hello } from '../core/arena/ArenaFeed';
 import { FxEditor } from './FxSettings';
@@ -14,7 +16,7 @@ import { MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets
 
 interface User { uid: string; id: string; name: string; role: 'admin' | 'player'; created: number; disabled: boolean; devices: number; lastSeen: number; mustChange: boolean; /** gatekeeper 4 */ email?: string }
 interface Act { t: number; uid: string; id: string; name: string; event: string; detail: string; session: string }
-type Tab = 'players' | 'activity' | 'invites' | 'multi' | 'markets';
+type Tab = 'players' | 'activity' | 'invites' | 'multi' | 'markets' | 'server';
 type Ask = { text: string; yes: string; run: () => Promise<void> } | null;
 
 const when = (ms: number) => (ms ? dayTime(ms) : '–');
@@ -56,7 +58,7 @@ export function MasterControl({ account, onClose, start = 'players', onCups, cup
 
   const act = async (op: string, body: Record<string, unknown>, done: string) => {
     setMsg(null);
-    try { const r = await gate.call<Record<string, unknown>>(op, body); setMsg(done); await loadUsers(); return r; } catch (e) { fail(e); return null; }
+    try { const r = await gate.call<Record<string, unknown>>(op, body); if (gate.live && body.uid && (op === 'adminSignOut' || op === 'adminDelete' || op === 'adminResetPassword' || (op === 'adminDisable' && body.disabled))) void gate.live.ask({ off: body.uid }).catch(() => undefined); setMsg(done); await loadUsers(); return r; } catch (e) { fail(e); return null; }
   };
   const players = (users || []).filter(u => u.role === 'player');
   const copy = async (text: string, done: string) => { try { await navigator.clipboard.writeText(text); setMsg(done); } catch { setMsg('Could not copy here. Select the text and copy it.'); } };
@@ -68,7 +70,7 @@ export function MasterControl({ account, onClose, start = 'players', onCups, cup
           <button className="icon-btn" onClick={onClose} aria-label="Close Master Control">×</button></div>
         <div className="dialog-body">
           <nav className="side-tabs" role="tablist" aria-label="Master Control sections">
-            {([...(v4 ? [['multi', 'Competition']] : []), ['players', v4 ? 'Accounts' : 'Players'], ['activity', 'Activity'], ['invites', v4 ? 'Registration' : 'Invite codes'], ['markets', 'Markets'], ...(v4 ? [] : [['multi', 'Multiplayer']])] as [Tab, string][]).map(([id, label]) =>
+            {([...(v4 ? [['multi', 'Competition']] : []), ['players', v4 ? 'Accounts' : 'Players'], ['activity', 'Activity'], ['invites', v4 ? 'Registration' : 'Invite codes'], ['markets', 'Markets'], ...(account.profile.version >= 13 ? [['server', 'Live server']] : []), ...(v4 ? [] : [['multi', 'Multiplayer']])] as [Tab, string][]).map(([id, label]) =>
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setTab(id); setMsg(null); setAsk(null); }}>{label}</button>)}
           </nav>
           <div className="tab-body">
@@ -150,6 +152,7 @@ export function MasterControl({ account, onClose, start = 'players', onCups, cup
               <FxEditor def={d} value={fxPrefsOf(fx.saved[d.id], d)} save="Save" onSave={v => fx.save(d.id, v)} note="A new SIM market and a new competition start with these numbers. One that is running keeps its own: the rate and the rules never change in the middle of a trade."
                 also={fx.now?.id === d.id ? { label: 'Use in my SIM market now', run: v => { fx.save(d.id, v); return fx.now!.use(v); } } : undefined} /></section>))}
             {tab === 'markets' && <p className="note">NIFTY has its own settings: charges and size in the competition, size in the Lab tab of SIM.</p>}
+            {tab === 'server' && <LiveServer gate={gate} version={account.profile.version} onChange={() => onCups(both(gate))} />}
             {tab === 'multi' && v4 && <ArenaControl gate={gate} version={account.profile.version} fx={fx.saved} onMarkets={() => setTab('markets')} users={users || []} me={{ uid: account.profile.uid, name: account.profile.name }} onCups={onCups} cup={cup} make={make} onOpen={onOpenArena} onCopy={(t, d) => void copy(t, d)} />}
             {tab === 'multi' && v4 && mp?.mp?.on && (
               <section className="ac-old"><h3>Older competition: {mp.mp.name || 'no name'}</h3><p className="note tight">Made before 0.30.0: real clock, Mon–Fri 09:15–15:30, prices made in advance; trades do not move them. It runs next to the new kind and is opened from the Markets window (click REAL).</p>

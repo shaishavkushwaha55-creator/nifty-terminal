@@ -110,7 +110,8 @@ export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: 
  *  wanted), the newest feed line, the ranking's version. */
 export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number;
   /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number;
-  /** 0.44.0: this screen can show other markets than NIFTY; 2 (0.46.0): and work out NIFTY's option prices since then. */ mk?: 1 | 2 }
+  /** 0.44.0: this screen can show other markets than NIFTY; 2 (0.46.0): and work out NIFTY's option prices since then. */ mk?: 1 | 2;
+  /** The live server (0.49.0): only what moves with every beat. */ quick?: true }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
 const inr = (v: number) => (v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN'), r2 = (x: number) => Math.round(x * 100) / 100, r4 = (x: number) => Math.round(x * 1e4) / 1e4;
@@ -633,11 +634,13 @@ export class ArenaHost {
   private get mostLots() { return largestOrder(this.s.conf.market, this.s.conf.fx?.lot) * this.W.parts; }
 
   // ================================================================ requests
+  /** So many requests are remembered with their answers: one that comes a second time is not done twice. */
+  ridsKept = 60;
   /** One request of one person. Everything a player or the Master can do goes through here. */
   req(w: Who, m: any, now: number): Reply {
     const s = this.s, a = String(m?.a ?? ''), A = s.accts[w.uid], inIt = !!A && !A.out;
     const rid = typeof m?.rid === 'string' ? w.uid + ':' + m.rid.slice(0, 24) : ''; if (rid) { const old = s.rids.find(x => x[0] === rid); if (old) return old[1]; }
-    const out = this.does(w, a, m, now, A, inIt); if (rid) { s.rids.push([rid, out]); if (s.rids.length > 60) s.rids.shift(); } return out;
+    const out = this.does(w, a, m, now, A, inIt); if (rid) { s.rids.push([rid, out]); if (s.rids.length > this.ridsKept) s.rids.shift(); } return out;
   }
   private does(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
     const s = this.s; if (s.st === 'ended') return no('This competition is over.');
@@ -1055,8 +1058,8 @@ export class ArenaHost {
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= 2))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), tv: this.turnover(), players: this.live().length };
-    if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
+    if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null && !cur.quick) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * this.W.steps : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
     else if (cur.G < 0) {
@@ -1066,14 +1069,14 @@ export class ArenaHost {
       if (T && cur.G >= dayStart) { const x = this.stepsFrom(T, cur.G - dayStart); if (x.ok) { out.k = T.k; out.from = cur.G - dayStart; out.open = T.open; out.steps = x.steps; } else out.again = true; }
       else out.again = true;                                                          // the screen missed the end of a day: it loads the market again
     } else if (cur.G > G) out.again = true;
-    if (cur.F != null && T && s.days.length <= T.k) {                                   // order flow: the minutes this screen does not have, and the one in progress
+    if (cur.F != null && !cur.quick && T && s.days.length <= T.k) {                                   // order flow: the minutes this screen does not have, and the one in progress
       const n = T.bars.length, from = Math.max(0, n - FLOW_MINUTES, Math.min(n, cur.F - T.k * this.W.DAY)), F = T.flow ?? [], H = T.heat ?? [], lo = this.E.d.last - HEAT_REACH;
       out.flow = { k: T.k, from, f: Array.from({ length: n - from }, (_, i) => F[from + i] ?? ''), h: Array.from({ length: n - from }, (_, i) => H[from + i] ?? ''), now: packFoot(this.E.d.fp), book: packHeat({ lo, q: this.E.bookAt(lo, 2 * HEAT_REACH + 1) }, this.heatStep) };
     }
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
-    const bn = this.bn; if (bn !== cur.bn) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
+    const bn = this.bn; if (bn !== cur.bn && !cur.quick) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (w.admin && !cur.quick) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
   private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }

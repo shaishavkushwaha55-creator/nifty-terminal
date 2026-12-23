@@ -13,4 +13,6 @@ export function pickCup(cups: Hello[], id: string | null | undefined, now = Date
 }
 /** The one that this browser opened last. */
 export const savedCup = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
-export const saveCup = (id: string) => { try { localStorage.setItem(KEY, id); } catch { /* this visit only */ } };
+/** live (0.49.0): it runs on the live server, so without that server this screen says so instead of opening another one. */
+export const saveCup = (id: string, live = false) => { try { localStorage.setItem(KEY, id); if (live) localStorage.setItem(KEY + '-live', id); } catch { /* this visit only */ } };
+export const savedLive = (id: string | null) => { try { return !!id && localStorage.getItem(KEY + '-live') === id; } catch { return false; } };

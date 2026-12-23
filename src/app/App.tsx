@@ -13,8 +13,9 @@ import { MasterControl } from './MasterControl';
 import { ModeDialog, type MultiStatus } from './ModeDialog';
 import { TapeEngine } from '../core/mp/TapeEngine';
 import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
-import { ArenaFeed, askArena, sendArena, type Hello } from '../core/arena/ArenaFeed';
-import { canOpen, isNews, pickCup, saveCup, savedCup } from '../core/arena/cups';
+import { ArenaFeed, askArena, askBoth, both, sendArena, type Hello } from '../core/arena/ArenaFeed';
+import { canOpen, isNews, pickCup, saveCup, savedCup, savedLive } from '../core/arena/cups';
+import { AWAY } from '../core/live/LiveLink';
 import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
 import { CupTime } from './TimeChoice';
@@ -199,10 +200,10 @@ function SiteApp() {
   useEffect(() => {
     if (!login) return;
     let live = true; setB(null); setErr(null);
-    const gate = new Gateway(login.url, login.token), boxed = BrowserOutbox.open(login.id);
+    const gate = new Gateway(login.url, login.token), boxed = BrowserOutbox.open(login.id); gate.onLive = l => { l.onCups = () => { if (live) setCups(both(gate)); }; };
     const syncNow = () => (open.current?.store instanceof SyncStore ? open.current.store : null);
     const signOut = (m?: string) => {
-      syncNow()?.stop(); seat?.leave(); clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
+      syncNow()?.stop(); gate.live?.close(); seat?.leave(); clearLogin(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
       void boxed.then(async box => {                                    // after signing out this device holds nothing of the account
         if (!box) return; const left = (await box.all()).filter(x => !/^sim\/live/.test(x.path)).length; await box.clear();
         if (left) setMsg(`${m ? m + ' ' : ''}${left === 1 ? 'One change that' : left + ' changes that'} had not reached Google Drive ${left === 1 ? 'was' : 'were'} removed from this device.`);
@@ -213,14 +214,15 @@ function SiteApp() {
       const remote = new GatewayStore(gate, deviceId());
       // asked at the same time (0.30.0): Google needs one to two seconds for each answer
       const who = whoAmI(gate, login.id).catch((e): Profile => { if ((e as { code?: string }).code !== 'bad_request') throw e;      /* only a gatekeeper that does not know the question is an old one (0.47.1; before, a broken connection counted too) */ return { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; });
-      const which = async (): Promise<Hello[] | null> => { for (let go = 0; ; go++) try { return (await askArena(gate, {}, 20_000)).cups; } catch (e) { const c = (e as { code?: string }).code; if (c === 'signed_out') throw e; if (c === 'bad_request') return []; if (go || mode !== 'multi') return null; } };      // null: Google did not say
+      const which = async (): Promise<Hello[] | null> => { for (let go = 0; ; go++) try { return await askBoth(gate, 20_000, mode === 'multi' ? 8_000 : 3_000); } catch (e) { const c = (e as { code?: string }).code; if (c === 'signed_out') throw e; if (c === 'bad_request') return []; if (go || mode !== 'multi') return null; } };      // null: Google did not say
       const soon = <T,>(p: Promise<T>, other: T) => (mode === 'multi' ? p : Promise.race([p, new Promise<T>(r => setTimeout(() => r(other), 6_000))]));      // SIM does not wait for what only MULTI needs
-      const older = soon(gate.call<{ mp: MpPublic | null }>('mpInfo', {}, 20_000).then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), null), newer = soon(joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).then(r => { if (r.r?.ok && r.hello) { saveCup(r.hello.id); wanted.current = r.hello.id; setCup(r.hello.id); } return r.cups; }).catch(which) : which(), null);
+      const older = soon(gate.call<{ mp: MpPublic | null }>('mpInfo', {}, 20_000).then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), null), newer = soon(joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).then(r => { if (r.r?.ok && r.hello) { saveCup(r.hello.id, r.hello.live); wanted.current = r.hello.id; setCup(r.hello.id); } return r.cups; }).catch(which) : which(), null);
       const [, prof, mp0, list0, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null, list = list0 ?? [], h = pickCup(list, wanted.current), runs = !!h && h.st !== 'ended';
       remote.many = prof.version >= 4;
       let res: Boot | null = null, behind = false;
       if (mode === 'multi') {
         if (!list0 && !(mp && olderNow)) throw new Error('Google did not say which competitions run. This happens now and then; the market itself goes on.');
+        if (!olderNow && gate.live?.state !== 'on' && (h?.live || (savedLive(wanted.current) && !list.some(x => x.id === wanted.current)))) { if (live) setCups(list); throw new Error(AWAY); }      // the chosen one runs there: another competition must not open in its place without a word
         if (canOpen(h, prof.role === 'admin') && !(mp && olderNow)) { res = await bootArena(remote, gate, prof.uid, box, h!.id); behind = !res; }
         if (!res && mp && (olderNow || !runs)) res = await bootMulti(remote, gate, mp, box); else if (!res && runs && !behind) fresh.current = true;      // not in it yet: the window to join it comes up, over the own SIM market
       }
@@ -231,15 +233,15 @@ function SiteApp() {
       if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
       else setErr((e as Error).message || String(e));
     });
-    return () => { live = false; };
+    return () => { live = false; gate.live?.close(); };
   }, [login, run, mode]);
   // a new competition, an answered request: the sign in the top bar follows within half a minute (inside its market: at once)
-  const inArena = b?.multi?.kind === 'arena';
+  const inArena = b?.multi?.kind === 'arena', onLive = b?.multi?.kind === 'arena' && b.multi.ms !== undefined;      // the live server tells its own list by itself; Google's is asked now and then (0.49.0)
   useEffect(() => {
-    if (!account || account.profile.version < 4 || inArena) return;
-    const look = () => { if (document.visibilityState === 'visible') askArena(account.gate, {}, 20_000).then(r => setCups(r.cups)).catch(() => undefined); }, t = setInterval(look, 25_000);
+    if (!account || account.profile.version < 4 || (inArena && !onLive)) return;
+    const look = () => { if (document.visibilityState === 'visible') askArena(account.gate, {}, 20_000).then(r => setCups(r.cups)).catch(() => undefined); }, t = setInterval(look, onLive ? 60_000 : 25_000);
     document.addEventListener('visibilitychange', look); return () => { clearInterval(t); document.removeEventListener('visibilitychange', look); };
-  }, [account, inArena]);
+  }, [account, inArena, onLive]);
   // a Multiplayer market started (or stopped) by the organizer shows up within a minute, without reloading
   useEffect(() => {
     if (!account || account.profile.version < 3) return;
@@ -249,10 +251,10 @@ function SiteApp() {
   if (!login) return <Login link={gatewayLink()} message={msg} label={label} onDone={(l, code) => { joinCode.current = code ?? ''; fresh.current = code !== undefined; saveLogin(l); setMsg(null); setLogin(l); }} />;
   if (err) return (
     <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
-      <div className="row-gap"><button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button>{mode === 'multi' && <button className="btn" onClick={() => setMode('sim')}>Open SIM</button>}</div></div>);
+      <div className="row-gap"><button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button>{mode === 'multi' && err === AWAY && cups.filter(h => h.st !== 'ended' && h.me && !h.live).map(h => <button key={h.id} className="btn" onClick={() => { saveCup(h.id, h.live); setCup(h.id); setRun(r => r + 1); }}>Open {h.name}</button>)}{mode === 'multi' && <button className="btn" onClick={() => setMode('sim')}>Open SIM</button>}</div></div>);
   if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market…'}</p></div>;
   const here = b.multi ? 'multi' : 'sim';
-  return <Terminal key={run + ':' + here} boot={b} account={account} restart={() => setRun(r => r + 1)} cups={cups} cup={cup} onCups={setCups} onCup={id => { saveCup(id); setCup(id); olderNow = false; setB(null); if (here === 'multi') setRun(r => r + 1); else setMode('multi'); }} welcome={fresh}
+  return <Terminal key={run + ':' + here} boot={b} account={account} restart={() => setRun(r => r + 1)} cups={cups} cup={cup} onCups={setCups} onCup={id => { saveCup(id, cups.find(h => h.id === id)?.live); setCup(id); olderNow = false; setB(null); if (here === 'multi') setRun(r => r + 1); else setMode('multi'); }} welcome={fresh}
     mode={here} multiInfo={mpInfo} onMode={(m, older) => { const was = olderNow; olderNow = m === 'multi' && !!older; if (m !== here) { setB(null); setMode(m); } else if (was !== olderNow) { setB(null); setRun(r => r + 1); } }} />;
 }
 
@@ -847,7 +849,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
-        name={view.def.name} market={!multi && !rp.src ? <MarketMenu now={def.id} at={src.mk.utc(src.mk.S.cursor)} onPick={openMarket} /> : multi && !rp.src ? <CupMenu cups={cups.filter(h => isNews(h))} now={arena?.mp.id ?? ''} name={def.name} may={h => canOpen(h, isOrganizer)} onPick={h => (canOpen(h, isOrganizer) ? openArena(h.id) : openAbout(h.id))} onStart={isOrganizer && account && (account.profile.version >= 11 || account.profile.version >= 9 && !cups.some(h => h.st !== 'ended')) ? m => { setMake(m ?? 'nifty'); setShowControl('multi'); } : undefined} /> : undefined}
+        name={view.def.name} market={!multi && !rp.src ? <MarketMenu now={def.id} at={src.mk.utc(src.mk.S.cursor)} onPick={openMarket} /> : multi && !rp.src ? <CupMenu cups={cups.filter(h => isNews(h))} now={arena?.mp.id ?? ''} name={def.name} may={h => canOpen(h, isOrganizer)} most={account?.gate.live ? 6 : 3} onPick={h => (canOpen(h, isOrganizer) ? openArena(h.id) : openAbout(h.id))} onStart={isOrganizer && account && (account.profile.version >= 11 || account.profile.version >= 9 && !cups.some(h => h.st !== 'ended')) ? m => { setMake(m ?? 'nifty'); setShowControl('multi'); } : undefined} /> : undefined}
         mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else setShowModes(true); }}
         comp={<ArenaPill cups={cups} first={hello?.id} inside={arena?.mp.id ?? null} onClick={h => { setAbout(h?.id ?? null); if (isOrganizer && (h?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
       {arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => openAbout(arena.mp.id)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} go={hello && hello.st !== 'ended' ? { name: hello.name, run: () => (mayOpen ? openArena(hello.id) : openAbout(hello.id)) } : undefined} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => { setMake('nifty'); setShowControl('multi'); } : undefined} />}
@@ -904,6 +906,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
         <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : arena ? (arena.real ? 'Real time' : `Forward time · ${arena.view.speed}x`) : 'Real time (IST)') : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
+        {arena && arena.ms !== undefined && multi?.status !== 'error' && <span className="pill open" title="This competition runs on the live server: the time that a message needs to get there and back">Live server{arena.ms == null ? '' : ` · ${arena.ms} ms`}</span>}
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         {!rp.src && <TurnoverLine src={src} />}
         <span className="muted">{multi ? `Shared simulated market. Not real ${def.name} data.` : `Simulated market. Not real ${def.name} data.`}</span>

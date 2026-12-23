@@ -1,6 +1,6 @@
 // Runs server/Code.gs (the gatekeeper) outside Google, with small stand-ins for the Google services it uses.
 import { readFileSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FetchLike } from '../src/core/storage/Gateway';
 import { offsetAt } from '../src/core/time';
@@ -84,6 +84,8 @@ export function loadGatekeeper(startRows: string[][] = [], /** another version o
     computeDigest: (_alg: string, s: string) => Array.from(createHash('sha256').update(s, 'utf8').digest()).map(toSigned),
     /** as Java's SimpleDateFormat writes it; the server only asks for "Z": "-0500" */
     formatDate: (d: Date, zone: string, f: string) => { if (f !== 'Z') throw new Error('this mock knows only Z'); stats.zones++; const m = offsetAt(zone, d.getTime()), a = Math.abs(m); return (m < 0 ? '-' : '+') + String(Math.floor(a / 60)).padStart(2, '0') + String(a % 60).padStart(2, '0'); },
+    base64EncodeWebSafe: (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+    computeHmacSha256Signature: (s: string, key: string) => Array.from(createHmac('sha256', key).update(s).digest()).map(toSigned),
     base64Encode: (bytes: number[]) => Buffer.from(bytes.map(b => (b < 0 ? b + 256 : b))).toString('base64'),
     DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' }
   };

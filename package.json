@@ -1,13 +1,14 @@
 {
   "name": "maarg",
   "private": true,
-  "version": "0.48.1",
+  "version": "0.49.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "build:server": "node scripts/build-server.mjs"
+    "build:server": "node scripts/build-server.mjs",
+    "build:live": "node scripts/build-live.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

@@ -7,6 +7,8 @@
 //  - Only one request at a time may change the market (`turn`). Screens that only look are answered from the quick copy.
 //  - Up to three competitions run side by side (0.47.0), each in a place of its own. A request says which one it means (`c`); one from an
 //    older screen does not, and gets the one its player is in.
+//  - The live server (0.49.0, src/live) uses the same keeper, but forgets nothing: its markets stay in memory (`kept`) and it brings them up to
+//    now five times a second (`beat`). The safe copy and the list of requests are there for a restart.
 import { ArenaHost, type Closed, type Conf, type Cursor, type Reply, type Row, type State, type Who } from './host';
 import { arenaBefore } from './history';
 import { BREAK_MS, IDLE_MS, MOST_CUPS, ROLE_LIST, SPEEDS, mostCapital, rolesOf, type Role } from './rules';
@@ -22,21 +24,30 @@ export interface Disk {
   logGet(at: string): string | null; logPut(at: string, v: string | null): void;
   /** Runs f while nobody else may change the market; null when the turn did not come within `wait` ms. */
   turn<T>(wait: number, f: () => T): T | null;
+  /** The live server: its markets stay in memory, one for each place. */
+  kept?: Map<string, ArenaHost>;
+  /** Google: what stands on the doors of the competitions that run on the live server, as it told last; and a row that it wrote. */
+  others?(): Meta[]; other?(path: string): string | null;
 }
 /** What one screen asks: a request (m), what is new since `cur` (null: everything), past competitions. */
 export interface Query { m?: Record<string, unknown> | null; cur?: Cursor | null; look?: boolean; past?: boolean; open?: string; /** the competition it is about (0.47.0) */ c?: string }
 export interface PastItem { id: string; name: string; /** absent: NIFTY (before 0.44.0) */ market?: MarketId; created: number; ended: number; days: number; players: number; winners: { group: string; name: string; ret: number }[]; me: Row | null }
-interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; asks: number; market?: MarketId; gen?: 2; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** it will, after the market day that is running (0.48.0) */ then?: 'real'; /** never in an answer: see code() */ code: string }
+export interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; asks: number; market?: MarketId; gen?: 2; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** it will, after the market day that is running (0.48.0) */ then?: 'real'; /** never in an answer: see code() */ code: string }
 interface Saved { seq: number; s: State }
 /** What is known about the safe copy: of which competition, when it was begun, and the last request that is in it. */
 interface Safe { id: string; t: number; q: number }
 type Log = { q: number; w?: Who; m?: Record<string, unknown>; t: number; to?: number }[];
 
-const PIECE = 60_000, SAFE_MS = 60_000, LOG_FULL = 6_000, TICK_MS = 2_400, INDEX = 'arena/index', DAY_MS = 86_400_000;
+const PIECE = 60_000, SAFE_MS = 60_000, LOG_FULL = 6_000, TICK_MS = 2_400, INDEX = 'arena/index', OTHERS = 'arlive', DAY_MS = 86_400_000;
 /** Where the competitions lie. The first place is the one from before 0.47.0: the competition that lies there goes on untouched. */
 const PLACES = Array.from({ length: MOST_CUPS }, (_, i) => (i ? String(i + 1) : ''));
 const readJson = <T,>(v: string | null): T | null => { try { return v ? JSON.parse(v) as T : null; } catch { return null; } };
 const plain = (c: unknown) => String(c ?? '').trim().toUpperCase();
+/** What this person may know about a competition from outside. */
+function helloOf(m: Meta, w: Who) {
+  const x = m.who[w.uid] ?? '', out = x[0] === '-' ? x.slice(1) : null, asked = x[0] === '?' ? x.slice(1) : null; if (m.st === 'ended' && !x && !w.admin) return null;
+  return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.gen ? { gen: m.gen } : {}), ...(m.hours ? { hours: m.hours, until: m.until ?? null } : m.then ? { then: m.then } : {}), me: x && !out && !asked ? { role: x } : null, asked, out, ...(w.admin ? { asks: m.asks } : {}) };
+}
 
 /** What stays after the end of a competition: its record, and a line in the list of all of them. */
 function archive(d: Disk, h: ArenaHost, now: number) {
@@ -68,10 +79,15 @@ class Place {
     const old = readJson<{ at: number }>(this.d.cacheGet(this.k + ':p')), at = ((old?.at ?? -1) + 1) % 3, tag = now.toString(36) + '|', n = Math.ceil(v.length / PIECE), o: Record<string, string> = {};
     for (let i = 0; i < n; i++) o[`${this.k}:${at}:${i}`] = tag + v.slice(i * PIECE, (i + 1) * PIECE); this.d.cachePutAll(o); this.d.cachePut(this.k + ':p', JSON.stringify({ at, n, tag }));
   }
-  private host(s: Saved): ArenaHost { const h = new ArenaHost(s.s); h.seq = s.seq; h.spill = (uid, old) => this.spill(s.s.conf.id, uid, old); return h; }
+  private host(s: Saved): ArenaHost { const h = new ArenaHost(s.s); h.seq = s.seq; return this.own(h); }
+  private own(h: ArenaHost) { const id = h.s.conf.id; h.spill = (uid, old) => this.spill(id, uid, old); if (this.d.kept) h.ridsKept = 400; return h; }
   /** The market as it was last left; from the safe copy and the list of requests when the quick copy is gone. */
   load(): ArenaHost | null {
-    const quick = readJson<Saved>(this.quick()); if (quick) return this.host(quick);
+    const K = this.d.kept; if (K) { const h = K.get(this.at) ?? this.back(); if (h) K.set(this.at, h); return h; }
+    const quick = readJson<Saved>(this.quick()); return quick ? this.host(quick) : this.back();
+  }
+  /** From the safe copy and the list of requests since then. */
+  private back(): ArenaHost | null {
     const safe = readJson<Saved>(this.d.rowGet(this.state)); if (!safe) return null;
     const h = this.host(safe);
     for (const e of readJson<Log>(this.d.logGet(this.at)) ?? []) if (e.q > h.seq) { if (e.to != null) h.waited(e.t, e.to); else if (e.w && e.m) h.req(e.w, e.m, e.t); h.seq = e.q; }
@@ -83,7 +99,7 @@ class Place {
    *  that nobody waits for it (0.47.0; before, every order that came in that moment did). Until it is written the list of requests goes back to the one
    *  before it. safe: at once and within the turn, for a beginning, an end, or a list that is full. */
   save(h: ArenaHost, now: number, safe: boolean, S?: Safe): (() => void) | null {
-    const id = h.s.conf.id, q = h.seq, json = JSON.stringify({ seq: q, s: h.dump() } satisfies Saved); this.quickPut(json, now); this.meta(h, now);
+    const id = h.s.conf.id, q = h.seq, K = this.d.kept; if (K) { K.set(this.at, h); this.meta(h, now); if (!safe && !S) return null; } const json = JSON.stringify({ seq: q, s: h.dump() } satisfies Saved); if (K) safe = true; else { this.quickPut(json, now); this.meta(h, now); }
     if (safe) { this.d.rowPut(this.state, json); this.d.logPut(this.at, null); this.safePut(id, now, q); return null; }
     if (!S) return null; this.safePut(id, now, S.id === id ? S.q : -1);
     return () => {
@@ -94,8 +110,10 @@ class Place {
   private meta(h: ArenaHost, now: number): Meta {
     const s = h.s, who: Record<string, string> = {}; for (const A of Object.values(s.accts)) who[A.uid] = A.out ? '-' + A.out : A.role; for (const a of Object.values(s.asks)) who[a.uid] = '?' + a.role;
     const m: Meta = { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter(A => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0), ...(s.conf.market ? { market: s.conf.market } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(h.real ? { hours: 'real' as const, until: s.clock.until } : s.clock.own ? { then: 'real' as const } : {}), who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter(A => !A.out && A.want).length, code: s.conf.code };
-    this.d.cachePut(this.k + ':meta', JSON.stringify(m)); return m;
+    this.d.cachePut(this.k + ':meta', JSON.stringify(m)); this.plate = now; return m;
   }
+  /** When that was last written. */
+  private plate = 0;
   /** What stands on its door. got: what the quick copy has there, when it was asked for already. */
   getMeta(got?: string | null): Meta | null { const c = got === undefined ? this.d.cacheGet(this.door) : got; if (c === 'none') return null; const m = readJson<Meta>(c); if (m) return m; const h = this.load(); if (h) return this.meta(h, 0); this.d.cachePut(this.door, 'none'); return null; }
   get door() { return this.k + ':meta'; }
@@ -105,12 +123,11 @@ class Place {
 
   // ---------------------------------------------------------------- one request
   serve(w: Who, q: Query, meta: Meta, now: number): Record<string, unknown> {
-    let h: ArenaHost | null = null, r: Reply | undefined; const inIt = w.admin || !!meta.who[w.uid];
-    if (inIt) this.present(w, now);
+    let h: ArenaHost | null = null, r: Reply | undefined; const inIt = w.admin || !!meta.who[w.uid], before = inIt ? this.present(w, now) : 0;
     if (q.m || (inIt && q.cur !== undefined && meta.st === 'live' && now - meta.t >= TICK_MS)) {
       const got = this.d.turn(q.m ? 15_000 : 50, () => {
-        const x = this.load(); if (!x) return null; const S = this.safe(), since = () => (readJson<Log>(this.d.logGet(this.at)) ?? []).filter(e => S.id !== x.s.conf.id || e.q > S.q), log: Log = q.m ? since() : []; let safe = false, full = 0;
-        const idle = this.idleFrom(now), from = idle == null ? null : idle + x.alone; if (from != null && from < now && x.s.st === 'live' && !x.real) { x.waited(from, now); const l2 = q.m ? log : since(); l2.push({ q: ++x.seq, t: from, to: now }); if (!q.m) this.d.logPut(this.at, JSON.stringify(l2)); }
+        const x = this.load(); if (!x) return null; const S = this.safe(), log: Log = q.m ? this.since(x, S) : []; let safe = false, full = 0;
+        const w0 = this.waits(x, before, now); if (w0) { const l2 = q.m ? log : this.since(x, S); l2.push(w0); if (!q.m) this.d.logPut(this.at, JSON.stringify(l2)); }
         let a: Reply | undefined;
         if (q.m) {
           const was = x.s.st; a = x.req(w, q.m, now); log.push({ q: ++x.seq, w, m: q.m, t: now }); const t = JSON.stringify(log);
@@ -123,34 +140,42 @@ class Place {
     }
     return { ok: true, ...(r ? { r } : {}), ...this.look(w, q, now, h) };
   }
+  /** The requests that the safe copy does not have yet. */
+  private since(x: ArenaHost, S: Safe) { return (readJson<Log>(this.d.logGet(this.at)) ?? []).filter(e => S.id !== x.s.conf.id || e.q > S.q); }
+  /** Somebody comes back after a quarter of an hour without anybody (before: when somebody was last here): the market waited. That is a line in the list of requests. */
+  private waits(x: ArenaHost, before: number, now: number): Log[number] | null { const from = before > 0 && now - before > IDLE_MS ? before + IDLE_MS + x.alone : now; if (from >= now || x.s.st !== 'live' || x.real) return null; x.waited(from, now); return { q: ++x.seq, t: from, to: now }; }
+  /** The live server, five times a second: brings the market up to now. here: its people who are connected. False: no market, or it waits because nobody has been here for a quarter of an hour. */
+  beat(now: number, here: Who[]): boolean {
+    const x = this.load(); if (!x || x.s.st === 'ended') return false; let before = 0; for (const w of here) { const b = this.present(w, now); before ||= b; }
+    const S = this.safe(), w0 = this.waits(x, before, now); if (w0) this.d.logPut(this.at, JSON.stringify([...this.since(x, S), w0]));
+    if (!here.length && !x.real && now - this.lastSeen() > IDLE_MS + x.alone) return false;
+    x.tick(now); const over = (x.s.st as string) === 'ended'; if (over) archive(this.d, x, now); if (over || now - S.t > SAFE_MS) this.save(x, now, true); else if (now - this.plate > 1_000) this.meta(x, now); return true;
+  }
   /** What this person may see now. Somebody who only looks whether there is a competition does not load the market. */
   look(w: Who, q: Query, now: number, h: ArenaHost | null): Record<string, unknown> {
-    if (q.cur === undefined) { const m = h ? this.meta(h, now) : this.getMeta(); return { hello: m ? this.hello(m, w) : null }; }
+    if (q.cur === undefined) { const m = h ? this.meta(h, now) : this.getMeta(); return { hello: m ? helloOf(m, w) : null }; }
     h ??= this.load(); if (!h) return { hello: null };
     h.seen = readJson<Record<string, number>>(this.d.cacheGet(this.k + ':seen')) ?? {};
     const cur = q.cur ?? { G: -1, ver: -1, fn: 0, bn: -1, cid: 0 }, view = h.view(w, cur, now) as { acct?: { state: { closed: Closed[] } } } | null;
     if (view?.acct && !(cur.cid! > 0) && cur.ver !== -2) { const old = readJson<Closed[]>(this.d.rowGet(`arena/${h.s.conf.id}/trades/${w.uid}`)); if (old?.length) { const have = new Set(view.acct.state.closed.map(c => c.id)); view.acct.state.closed.push(...old.filter(c => !have.has(c.id))); } }
     return { hello: h.hello(w), view };
   }
-  hello(m: Meta, w: Who) {
-    const x = m.who[w.uid] ?? '', out = x[0] === '-' ? x.slice(1) : null, asked = x[0] === '?' ? x.slice(1) : null; if (m.st === 'ended' && !x && !w.admin) return null;
-    return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.gen ? { gen: m.gen } : {}), ...(m.hours ? { hours: m.hours, until: m.until ?? null } : m.then ? { then: m.then } : {}), me: x && !out && !asked ? { role: x } : null, asked, out, ...(w.admin ? { asks: m.asks } : {}) };
-  }
-  private present(w: Who, now: number) { const s = readJson<Record<string, number>>(this.d.cacheGet(this.k + ':seen')) ?? {}; if (now - (s[w.uid] ?? 0) > 8_000) { this.before = Math.max(0, ...Object.values(s)); s[w.uid] = now; this.d.cachePut(this.k + ':seen', JSON.stringify(s)); } }
-  /** When somebody was last here before this request. */
-  private before = 0;
-  private idleFrom(now: number) { return this.before > 0 && now - this.before > IDLE_MS ? this.before + IDLE_MS : null; }
+  private seen() { return readJson<Record<string, number>>(this.d.cacheGet(this.k + ':seen')) ?? {}; }
+  private lastSeen() { return Math.max(0, ...Object.values(this.seen())); }
+  /** This person is here. Gives when somebody was last here before; 0: this person, a few seconds ago. */
+  private present(w: Who, now: number): number { const s = this.seen(); if (now - (s[w.uid] ?? 0) <= 8_000) return 0; const before = Math.max(0, ...Object.values(s)); s[w.uid] = now; this.d.cachePut(this.k + ':seen', JSON.stringify(s)); return before; }
   /** A new competition moves in. */
-  begin(w: Who, conf: Conf, h: ArenaHost, now: number) { h.spill = (uid, x) => this.spill(conf.id, uid, x); this.d.logPut(this.at, null); this.d.cachePut(this.k + ':seen', JSON.stringify({ [w.uid]: now })); this.save(h, now, true); }
+  begin(w: Who, h: ArenaHost, now: number) { this.own(h); this.d.logPut(this.at, null); this.d.cachePut(this.k + ':seen', JSON.stringify({ [w.uid]: now })); this.save(h, now, true); }
 }
 
 export class Keeper {
   private places: Place[];
   constructor(private d: Disk) { this.places = PLACES.map(p => new Place(d, p)); }
-  /** What stands on the door of every place. */
-  private doors(): (Meta | null)[] { const got = this.d.cacheAll(this.places.map(p => p.door)); return this.places.map(p => p.getMeta(got[p.door] ?? null)); }
+  /** What stands on the door of every place; and of the live server's. */
+  private doors(): (Meta | null)[] { const O = this.d.others, got = this.d.cacheAll([...this.places.map(p => p.door), ...(O ? [OTHERS] : [])]); this.live = O ? readJson<Meta[]>(got[OTHERS] ?? null) ?? O.call(this.d) : []; return this.places.map(p => p.getMeta(got[p.door] ?? null)); }
+  private live: Meta[] = [];
   /** The codes that let somebody in at this moment, for the registration page. */
-  codes(): string[] { return this.doors().flatMap(m => (m && m.codeOn && m.st !== 'ended' && m.code ? [m.code] : [])); }
+  codes(): string[] { const own = this.doors(); return [...own, ...this.live].flatMap(m => (m && m.codeOn && m.st !== 'ended' && m.code ? [m.code] : [])); }
   /** The place that a request is about: the competition it names, the one that its code opens, else the one that this person is in, or the one that runs. */
   private pick(w: Who, q: Query, M: (Meta | null)[]): number {
     if (q.c) return M.findIndex(m => m?.id === q.c); const code = q.m?.a === 'join' ? plain(q.m.code) : ''; if (code) { const i = M.findIndex(m => m && m.st !== 'ended' && m.codeOn && m.code === code); if (i >= 0) return i; }
@@ -159,8 +184,20 @@ export class Keeper {
   }
   /** Every competition that this person can open or join, and those that ended in the last 24 hours. */
   private list(w: Who, now: number, M: (Meta | null)[], at = -1, served?: unknown) {
-    return M.flatMap((m, i) => { if (i === at && served) return [served]; const h = m && !(m.st === 'ended' && now - (m.ended ?? 0) > DAY_MS) ? this.places[i].hello(m, w) : null; return h ? [h] : []; });
+    return M.flatMap((m, i) => { if (i === at && served) return [served]; const h = m && !(m.st === 'ended' && now - (m.ended ?? 0) > DAY_MS) ? helloOf(m, w) : null; return h ? [h] : []; }).concat(this.live.flatMap(m => { const h = m.st === 'ended' && now - (m.ended ?? 0) > DAY_MS ? null : helloOf(m, w); return h ? [{ ...h, live: true }] : []; }));
   }
+
+  // ---------------------------------------------------------------- the live server (0.49.0)
+  /** Brings every market up to now. here: who of the connected people belongs to a competition. */
+  beat(now: number, here: (m: Meta) => Who[]): void { this.doors().forEach((m, i) => { if (m && m.st !== 'ended') this.places[i].beat(now, here(m)); }); }
+  /** What this person sees in one competition now, without bringing it up to now; null: it has no place any more. */
+  see(w: Who, id: string, cur: Cursor, now: number): { hello?: unknown; view?: Record<string, unknown> | null; day: number } | null { const p = this.places.find(x => x.load()?.s.conf.id === id); return p ? { ...p.look(w, { cur }, now, null), day: p.load()!.W.DAY } : null; }
+  /** The list that every answer brings. */
+  cups(w: Who, now: number): unknown[] { return this.list(w, now, this.doors()); }
+  /** What stands on the doors, for Google: its list, and the codes that open the registration. */
+  plates(): Meta[] { return this.doors().flatMap(m => (m ? [m] : [])); }
+  /** A safe copy of every market that runs, now. */
+  keep(now: number): void { for (const p of this.places) { const h = p.load(); if (h && h.s.st !== 'ended') p.save(h, now, true); } }
 
   // ---------------------------------------------------------------- one request
   serve(w: Who, q: Query): Record<string, unknown> {
@@ -194,7 +231,7 @@ export class Keeper {
       const h = ArenaHost.create({ conf, before: arenaBefore(hseed, start, price, 130, conf), now }); h.s.clock.speed = speed;
       const role = m.myRole; if (role && role !== 'none') { const a = h.req(w, { a: 'assign', uid: w.uid, name: w.name, lid: w.lid, role }, now); if (!a.ok) return a; }
       const go = m.go || real ? h.req(w, { a: 'start' }, now) : null; if (go && real) h.tick(now);      // the real market does not wait: such a competition runs from the moment it is made
-      free.begin(w, conf, h, now); at = free;
+      free.begin(w, h, now); at = free;
       return { ok: true, msg: real && go?.ok ? `${name} is ready. ${go.msg}` : m.go ? `${name} is running.` : `${name} is ready. Share the code ${code}, then press Start.` };
     });
     return r ?? no('Another request is still running. Try again in a moment.'); })(); return [r, at];
@@ -202,14 +239,14 @@ export class Keeper {
 
   // ---------------------------------------------------------------- what stays after the end
   private past(w: Who): PastItem[] {
-    const list = readJson<(Omit<PastItem, 'me'> & { uids: string[] })[]>(this.d.rowGet(INDEX)) ?? [];
+    type Item = Omit<PastItem, 'me'> & { uids: string[] }; const list = [...(readJson<Item[]>(this.d.rowGet(INDEX)) ?? []), ...(readJson<Item[]>(this.d.other?.(INDEX) ?? null) ?? [])].sort((a, b) => b.ended - a.ended);
     return list.filter(x => w.admin || x.uids.includes(w.uid)).slice(0, 50).map(({ uids, ...x }) => ({ ...x, me: null, mine: uids.includes(w.uid) }));
   }
   /** The record of a finished competition: the ranking, and this person's own trades (the Master sees everybody's). */
   private record(w: Who, id: string) {
-    if (!/^a[a-z0-9]{4,16}$/i.test(id)) return null; const e = readJson<{ results: Row[]; accounts: { uid: string; closed: Closed[] }[] } & Record<string, unknown>>(this.d.rowGet(`arena/${id}/end`)); if (!e) return null;
+    if (!/^a[a-z0-9]{4,16}$/i.test(id)) return null; const own = this.d.rowGet(`arena/${id}/end`), row = (p: string) => (own != null ? this.d.rowGet(p) : this.d.other?.(p) ?? null), e = readJson<{ results: Row[]; accounts: { uid: string; closed: Closed[] }[] } & Record<string, unknown>>(own ?? row(`arena/${id}/end`)); if (!e) return null;
     if (!w.admin && !e.results.some(r => r.uid === w.uid)) return null;
-    const accounts = e.accounts.filter(a => w.admin || a.uid === w.uid).map(a => { const old = readJson<Closed[]>(this.d.rowGet(`arena/${id}/trades/${a.uid}`)) ?? [], have = new Set(a.closed.map(c => c.id)); return { ...a, closed: [...a.closed, ...old.filter(c => !have.has(c.id))] }; });
+    const accounts = e.accounts.filter(a => w.admin || a.uid === w.uid).map(a => { const old = readJson<Closed[]>(row(`arena/${id}/trades/${a.uid}`)) ?? [], have = new Set(a.closed.map(c => c.id)); return { ...a, closed: [...a.closed, ...old.filter(c => !have.has(c.id))] }; });
     return { ...e, accounts };
   }
 }

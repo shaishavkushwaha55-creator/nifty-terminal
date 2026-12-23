@@ -1,0 +1,17 @@
+// How Cloudflare puts the live server of the competitions online (docs/CLOUDFLARE_PLAN.md). There is no secret in here: both addresses are public,
+// and the key that the live server shares with the gatekeeper on Google is made when the Master pairs the two.
+{
+  "name": "maarg-live",
+  "main": "cloud/worker.js",
+  "compatibility_date": "2026-08-01",
+  "no_bundle": true,
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }],
+  "vars": {
+    "GATE": "https://script.google.com/macros/s/AKfycbzJ2-3swmQPcTwt1rWrQARGuk9wsLyBIhY41-OLnVYpa1_6vHQ9x9KFUALIxcV61epa/exec",
+    "SITES": "https://shaishavkushwaha55-creator.github.io"
+  },
+  "observability": { "enabled": true }
+}

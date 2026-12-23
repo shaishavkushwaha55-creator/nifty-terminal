@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 12 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 13 (23 Dec 2026).
+ *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it
+ *        signs a ticket for whoever is signed in here, and keeps the results, trades and a safe copy in the tab "_live".
  *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
  *        (it opens and closes with the real market); and it can go on while nobody is connected. Signing in no longer holds up orders.
  *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
@@ -40,7 +42,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 12;
+var GATE_VERSION = 13;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -98,6 +100,8 @@ function handle_(req) {
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
+    case 'liveKey': return withLock_(function () { return liveKey_(req); });       // the live server itself asks these two (version 13)
+    case 'livePut': return livePut_(req);
   }
   var s = session_(req.token);
   if (!s) return { ok: false, code: 'signed_out' };
@@ -119,6 +123,7 @@ function handle_(req) {
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
     case 'email': return withLock_(function () { return setEmail_(s, req.email); });
     case 'ar': return arena_(s, req);
+    case 'live': return { ok: true, live: liveTicket_(s) };
     case 'mpInfo': return mpInfo_(s);
     case 'mpBars': return mpBars_(s);
     case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
@@ -130,6 +135,7 @@ function handle_(req) {
     if (s.uid !== ADMIN_UID) return { ok: false, code: 'forbidden' };
     switch (req.op) {
       case 'adminUsers': return { ok: true, users: adminUsers_() };
+      case 'adminLive': return withLock_(function () { return adminLive_(s, req); });
       case 'adminActivity': return { ok: true, items: readActivity_(req.uid ? String(req.uid) : '', Number(req.limit) || 200) };
       case 'adminSignOut': return withLock_(function () { return adminSignOut_(s, String(req.uid || '')); });
       case 'adminDisable': return withLock_(function () { return adminDisable_(s, String(req.uid || ''), !!req.disabled); });
@@ -803,6 +809,7 @@ function arena_(s, req) {
   var W = TIMES_ = { start: now_() - T0_, wait: 0, held: 0, busy: 0, read: 0, write: 0, props: 0, sheet: 0 };
   var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
   if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
+  if (req.lt) { var t = liveTicket_(s); if (t) r.live = t; }      // the same answer opens the door of the live server
   W.all = now_() - T0_;
   if (Math.random() < 0.05) note_(req.m ? 'request' : req.cur === undefined ? 'list' : 'look', W);
   return r;
@@ -823,10 +830,16 @@ function who_(s) {
 }
 /** The codes of the competitions that run now (none: no competition, or its code is switched off): each also opens the registration, so a friend needs one code only. */
 function arCodes_() { try { return new MAARG_MP.Keeper(arDisk_()).codes().map(normCode_); } catch (x) { return []; } }
-function arTab_() {
-  var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
-  if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
+function arTab_(name) {
+  var ss = ss_(), n = name || AR_TAB, sh = ss.getSheetByName(n);
+  if (!sh) { sh = ss.insertSheet(n, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
   return sh;
+}
+function arRow_(sh, path) { var r = pathsOf_(sh).indexOf(path); return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]); }
+function arRowPut_(sh, path, json) {
+  var paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+  var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
+  writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
 }
 function arDisk_() {
   var c = CacheService.getScriptCache();
@@ -838,15 +851,11 @@ function arDisk_() {
     cachePut: function (k, v) { c.put(k, v, 21600); },
     cacheAll: function (keys) { return timed_('read', function () { return c.getAll(keys); }); },
     cachePutAll: function (o) { timed_('write', function () { c.putAll(o, 21600); }); },
-    rowGet: function (path) { return timed_('sheet', function () {
-      var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
-      return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
-    }); },
-    rowPut: function (path, json) { timed_('sheet', function () {
-      var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
-      var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
-      writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
-    }); },
+    rowGet: function (path) { return timed_('sheet', function () { return arRow_(arTab_(), path); }); },
+    rowPut: function (path, json) { timed_('sheet', function () { arRowPut_(arTab_(), path, json); }); },
+    /** The same row as the live server wrote it (a tab of its own, so the two never write in the same place). */
+    other: function (path) { return timed_('sheet', function () { var sh = ss_().getSheetByName(LIVE_TAB); return sh ? arRow_(sh, path) : null; }); },
+    others: function () { var v = props_().getProperty('liveplates') || '[]'; c.put('arlive', v, 21600); return JSON.parse(v); },
     logGet: function (at) { return timed_('props', function () { return props_().getProperty('arlog' + at); }); },
     logPut: function (at, v) { timed_('props', function () { if (v == null) props_().deleteProperty('arlog' + at); else props_().setProperty('arlog' + at, v); }); },
     turn: function (wait, f) {
@@ -855,6 +864,55 @@ function arDisk_() {
       return timed_('held', function () { try { return f(); } finally { l.releaseLock(); } });
     }
   };
+}
+
+// ---------------------------------------------------------------- the live server (version 13)
+// A competition can run on a server that stays awake (src/live, on Cloudflare). Google does not run its market, but stays the door and the archive:
+//  - who is signed in here gets a ticket: name, ID and role, signed, for one entry within two minutes. No password goes there, and no email.
+//  - the key for the signature is made when the Master pairs the two. It goes to the live server once, and never to a browser.
+//  - the live server sends the results, trades and a safe copy here (tab "_live"), and what stands on its doors: for the list, and for the codes
+//    that open the registration.
+var LIVE_TAB = '_live';
+function liveTicket_(s) {
+  var L = getJson_('live'), who = L && L.key ? who_(s) : null;
+  if (!who) return null;
+  var text = Utilities.base64EncodeWebSafe(JSON.stringify({ u: s.uid, n: who.name, i: who.id, a: s.uid === ADMIN_UID ? 1 : 0, x: now_() + 120000, r: Utilities.getUuid() }), Utilities.Charset.UTF_8).replace(/=+$/, '');
+  return { url: L.url, on: !!L.on, ticket: text + '.' + hmac_(L.key, text) };
+}
+function hmac_(key, text) { return Utilities.computeHmacSha256Signature(text, key).map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join(''); }
+/** The Master: {} what is set; { url } a code to pair with, for two minutes; { on } where new competitions run; { off } parts the two. */
+function adminLive_(s, req) {
+  var L = getJson_('live');
+  if (req.url != null) {
+    var url = String(req.url).trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(url)) return { ok: false, code: 'bad_url' };
+    var code = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    CacheService.getScriptCache().put('livepair', JSON.stringify({ code: code, url: url }), 120);
+    return { ok: true, code: code, url: url };
+  }
+  if (req.off) { props_().deleteProperty('live'); props_().deleteProperty('liveplates'); CacheService.getScriptCache().removeAll(['arlive', 'livepair']); activity_(s, 'Live server: disconnected', L ? L.url : ''); return { ok: true, live: null }; }
+  if (L && req.on != null) { L.on = !!req.on; setJson_('live', L); activity_(s, 'Live server: new competitions run ' + (L.on ? 'there' : 'on Google'), ''); }
+  return { ok: true, live: L ? { url: L.url, on: !!L.on, at: L.at } : null };
+}
+/** The live server asks for the key, with the code that the Master's screen has just given it. */
+function liveKey_(req) {
+  var p = cacheJson_('livepair');
+  if (!p || !same_(String(req.code || ''), p.code)) return { ok: false, code: 'bad_code' };
+  CacheService.getScriptCache().remove('livepair');
+  var key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''), was = getJson_('live');
+  setJson_('live', { url: p.url, key: key, on: !!(was && was.on && was.url === p.url), at: now_() });
+  activity_({ uid: ADMIN_UID }, 'Live server: connected', p.url);
+  return { ok: true, key: key };
+}
+/** Rows, door plates and log lines from the live server. */
+function livePut_(req) {
+  var L = getJson_('live');
+  if (!L || !same_(String(req.key || ''), L.key)) return { ok: false, code: 'forbidden' };
+  var rows = Array.isArray(req.rows) ? req.rows.slice(0, 200) : [], sh = rows.length ? arTab_(LIVE_TAB) : null;
+  rows.forEach(function (r) { var p = String(r && r.p), j = String(r && r.j); if (/^arena\/(live(\/[23])?|index|a[a-z0-9]{4,16}\/(end|trades\/[A-Za-z0-9]{1,20}))$/.test(p) && (j.charAt(0) === '{' || j.charAt(0) === '[')) arRowPut_(sh, p, j); });
+  if (Array.isArray(req.plates)) { var v = JSON.stringify(req.plates.slice(0, 3)); if (v.length < 9000) { props_().setProperty('liveplates', v); CacheService.getScriptCache().put('arlive', v, 21600); } }
+  (Array.isArray(req.log) ? req.log.slice(0, 100) : []).forEach(function (x) { if (Array.isArray(x)) activity_({ uid: String(x[0]), id: String(x[1]), name: String(x[2]) }, String(x[3]).slice(0, 60), String(x[4]).slice(0, 200)); });
+  return { ok: true, rows: rows.length };
 }
 
 // ---------------------------------------------------------------- activity log (tab "_activity")

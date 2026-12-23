@@ -2,6 +2,7 @@
 // and keeps what the screens show (ranking, news, account, role, and for the Master the players and requests).
 // The market is the server's: this screen only plays the steps that have already happened there.
 import { GatewayError, type Gateway } from '../storage/Gateway';
+import { LiveLink, type Follower, type LiveSpot } from '../live/LiveLink';
 import { NSE_RATES, type ChargeRates } from '../calc/charges';
 import type { OrderResult } from '../data/DataSource';
 import { SimSource } from '../data/SimSource';
@@ -22,7 +23,7 @@ import type { Controls } from './engine';
 
 /** 'own': Forward time, the market stays open. 'real': Real time, it opens and closes with the real market. 'then': Forward time to the close of this market day, then Real time (0.48.0). */
 export type TimeKind = 'own' | 'then' | 'real';
-export interface Hello { id: string; name: string; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; /** 0.44.0: the market it is played in (absent: a server from before, NIFTY); hours 'real': it opens and closes with the real market, `until`: when it opens again */ market?: MarketId; /** NIFTY since 0.46.0 (host.ts: Conf) */ gen?: 2; hours?: 'real'; until?: number | null; /** Real time begins after the market day that is running (0.48.0) */ then?: 'real'; me: { role: Role; cap?: number; want?: Role | null; wind?: boolean } | null; asked: Role | null; out: string | null; /** the Master: requests waiting */ asks?: number }
+export interface Hello { id: string; name: string; /** it runs on the live server (0.49.0) */ live?: true; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; /** 0.44.0: the market it is played in (absent: a server from before, NIFTY); hours 'real': it opens and closes with the real market, `until`: when it opens again */ market?: MarketId; /** NIFTY since 0.46.0 (host.ts: Conf) */ gen?: 2; hours?: 'real'; until?: number | null; /** Real time begins after the market day that is running (0.48.0) */ then?: 'real'; me: { role: Role; cap?: number; want?: Role | null; wind?: boolean } | null; asked: Role | null; out: string | null; /** the Master: requests waiting */ asks?: number }
 export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number; /** 0.44.0, absent: NIFTY, opened by the Master */ market?: MarketId; fx?: FxPrefs; hours?: 'real'; /** 0.46.0: option prices and roles since then */ gen?: 2 }
 export interface Balance { cash: number; free: number; need: number; equity: number; /** futures lots a large role may still take at market (null: no limit) */ take: number | null; /** a control role that has not traded: why its controls are locked */ lock: string | null }
 export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; /** the role was taken back, positions are still open (0.37.0) */ wind?: boolean; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
@@ -44,9 +45,26 @@ export const WORDS: Record<string, string> = {
 /** Prices in the server's sentences get their comma: 24,085.97. */
 const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
 /** Answers name times in the market's own zone; here they become this player's (0.45.0). The news keeps the market's times until it is shown (newsText): he may change his zone. */
-export const askArena = (gate: Gateway, q: Record<string, unknown> = {}, limit?: number) => gate.call<Answer & Record<string, unknown>>('ar', q, limit).then(r => {
-  r.cups ??= r.hello ? [r.hello] : []; const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
-});
+const spoken = <T extends Answer>(r: T): T => { const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r; };
+type Full = Answer & Record<string, unknown>;
+/** The competitions of both servers: those on Google, and those on the live server (from itself while this screen is connected, else as it told Google last). */
+export function both(gate: Gateway, google: Hello[] | null = null): Hello[] { const L = gate.live; if (google) { gate.cups = google; if (L) L.stamp++; } const G = gate.cups; return [...G.filter(h => !h.live), ...(L && L.state === 'on' ? L.cups.map(h => ({ ...h, live: true as const })) : G.filter(h => h.live))]; }
+/** The lists of both servers for the start of the terminal (0.49.0): Google says where the live server is, whose list comes over its own connection. It waits ms for that at most. */
+export async function askBoth(gate: Gateway, limit: number, ms: number): Promise<Hello[]> { await askArena(gate, {}, limit); if (gate.live) await Promise.race([gate.live.open().catch(() => undefined), new Promise(r => setTimeout(r, ms))]); return both(gate); }
+async function askGoogle(gate: Gateway, q: Record<string, unknown>, limit?: number): Promise<Full> {
+  const spot = !gate.live && q.m == null && q.cur === undefined && !q.past && !q.open, r = await gate.call<Full & { live?: LiveSpot }>('ar', spot ? { ...q, lt: 1 } : q, limit); if (r.live && !gate.live) { gate.live = new LiveLink(gate, r.live); gate.onLive?.(gate.live); } r.cups = both(gate, r.cups ?? (r.hello ? [r.hello] : [])); return r;
+}
+async function askLive(L: LiveLink, gate: Gateway, q: Record<string, unknown>, limit?: number): Promise<Full> { const r = await L.ask(q, limit); r.cups = both(gate, null); if (r.hello) r.hello = { ...r.hello, live: true }; return r; }
+/** One question about competitions, to the server that knows (0.49.0): the live server for its own, for a new one that shall run there and for its codes; Google for everything else. */
+export async function askArena(gate: Gateway, q: Record<string, unknown> = {}, limit?: number): Promise<Full> {
+  const c = q.c, m = q.m as Record<string, unknown> | undefined, code = m?.a === 'join' && !!m.code && c == null; if (code && !gate.live && !gate.cups.length) await askGoogle(gate, {}, limit).catch(() => null);      // the first words of a new player: whether there is a live server
+  const L = gate.live;
+  if (L && !q.past && !q.open) {
+    if (m?.a === 'create' ? m.on === 'live' : c != null && (L.has(c) || gate.cups.some(h => h.live && h.id === c))) return spoken(await askLive(L, gate, q, limit));
+    if (code) { const r = await askLive(L, gate, q, 8_000).catch(() => null); if (r && !r.none) return spoken(r); }      // whose code it is, only the servers know
+  }
+  return spoken(await askGoogle(gate, q, limit));
+}
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 /** How long a screen waits before it asks again, and how long a request may take before it is sent again (0.47.1). A look takes 1 to 6 seconds; a request may wait 15 for its turn. */
@@ -55,7 +73,7 @@ const LOOK_MS = 12_000, SEND_MS = 24_000;
  *  does it once. */
 export async function sendArena(gate: Gateway, m: Record<string, unknown>, more: Record<string, unknown> = {}): Promise<Answer> {
   const q = { ...more, m: { ...m, rid: rid() } };
-  for (let go = 0; ; go++) { try { return await askArena(gate, q, SEND_MS); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer' && c !== 'slow')) throw c === 'slow' ? new GatewayError(c, 'Google did not answer. Your request may have been done: look at the list of positions and orders before you send it again.') : e; await wait(c === 'slow' ? 200 : go ? 4000 : 1200); } }
+  for (let go = 0; ; go++) { try { return await askArena(gate, q, SEND_MS); } catch (e) { const c = (e as GatewayError).code; if (go >= 2 || (c !== 'offline' && c !== 'http' && c !== 'bad_answer' && c !== 'slow')) throw c === 'slow' ? new GatewayError(c, `${/live server/.test((e as Error).message) ? 'The live server' : 'Google'} did not answer. Your request may have been done: look at the list of positions and orders before you send it again.`) : e; await wait(c === 'slow' ? 200 : go ? 4000 : 1200); } }
 }
 
 /** Requests about the player's own trading: a refusal is heard (0.38.0). */
@@ -78,6 +96,8 @@ export class ArenaFeed {
   private cur: { G: number; ver: number; fn: number; bn: number; cid: number; F: number; mk: 2; bk?: string; ch?: number } = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1, mk: 2 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
   private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private busy = false; private per = 0; private due = 0;
 
+  /** The line to the live server, for a competition that runs there (0.49.0). */
+  private link: LiveLink | null = null; private follower: Follower | null = null;
   constructor(private gate: Gateway, readonly eng: TapeEngine, readonly src: SimSource, readonly mp: ArenaPublic, readonly device: string, /** this person's own id in the ranking */ readonly uid: string, first: Answer) {
     this.view = first.view!; src.priceStep = 1; this.W = worldOf(mp); this.D = this.W.DAY * SPC; if (!this.W.inr) src.largest = largestOrder(mp.market, mp.fx?.lot);
     src.remote = { place: o => this.order({ a: 'order', o: { ...o, inst: instToServer(o.inst, src.mk.LIVE0) } }), cancel: id => this.order({ a: 'cancel', id }), exit: (key, lots) => this.order({ a: 'exit', key: this.serverKey(key), ...(lots ? { lots } : {}) }) };
@@ -87,9 +107,9 @@ export class ArenaFeed {
     const L = src.mk.LIVE0, own = (k: string) => (k === 'FUT' ? k : this.serverKey(k));
     src.shared = {      // 0.42.0: what only the server knows: traded value, the books, lots by contract
       tv: null, book: k => (k === 'FUT' ? this.dep() : this.view.book?.k === own(k) ? this.view.book : null), chain: e => (this.view.chain?.exp === e - L ? this.view.chain.v : null),
-      look: x => { const c = this.cur, was = c.bk + ' ' + c.ch; if (x.bk !== undefined) { if (x.bk) c.bk = own(x.bk); else delete c.bk; } if (x.ch !== undefined) { if (x.ch != null) c.ch = x.ch - L; else delete c.ch; } if ((this.view.can ?? 0) >= 9 && was !== c.bk + ' ' + c.ch && (c.bk || c.ch != null) && !this.stopped) void this.poll(); }
+      look: x => { const c = this.cur, was = c.bk + ' ' + c.ch; if (x.bk !== undefined) { if (x.bk) c.bk = own(x.bk); else delete c.bk; } if (x.ch !== undefined) { if (x.ch != null) c.ch = x.ch - L; else delete c.ch; } if ((this.view.can ?? 0) >= 9 && was !== c.bk + ' ' + c.ch && (c.bk || c.ch != null) && !this.stopped) { if (this.link) this.link.look({ bk: c.bk ?? null, ch: c.ch ?? null }); else void this.poll(); } }
     };
-    this.take(first, true); this.latest();
+    this.link = first.hello?.live ? gate.live : null; this.take(first, true); this.latest();
   }
   /** Loads the whole market of the competition this person is in. */
   static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string): Promise<ArenaFeed | null> {
@@ -97,6 +117,8 @@ export class ArenaFeed {
     return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : undefined), mp, device, uid, r);
   }
   get name() { return this.view.name; }
+  /** It runs on the live server: milliseconds to there and back (null: not measured yet); undefined: it runs on Google. */
+  get ms(): number | null | undefined { return this.link ? this.link.rtt : undefined; }
   /** The roles with their limits in this market, in lots; and its name. */
   get roles() { return rolesOf(this.mp.market, this.mp.fx?.lot, this.mp.gen); }
   get symbol() { return this.W.name; }
@@ -107,7 +129,7 @@ export class ArenaFeed {
 
   // ---------------------------------------------------------------- requests
   async send(m: Record<string, unknown>): Promise<Reply> {
-    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { cur: this.cur, c: this.mp.id }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); if (r.r && !r.r.ok && MINE.has(String(m.a))) this.src.onRefused?.(); return r.r ?? { ok: false, msg: 'No answer.' }; }
+    try { const r = await sendArena(this.gate, { ...m, dev: this.device }, { ...(this.link ? {} : { cur: this.cur }), c: this.mp.id }); this.take(r); this.playAll(); this.status = 'on'; this.onUpdate(); if (r.r && !r.r.ok && MINE.has(String(m.a))) this.src.onRefused?.(); return r.r ?? { ok: false, msg: 'No answer.' }; }
     catch (e) { if ((e as GatewayError).code === 'signed_out') { this.stop(); this.onSignedOut(); } return { ok: false, msg: (e as Error).message }; }
   }
   private async order(m: Record<string, unknown>): Promise<OrderResult> { const r = await this.send(m); return { ok: r.ok, message: r.msg ?? null }; }
@@ -146,8 +168,11 @@ export class ArenaFeed {
   private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; this.latest(); }
   /** Everything that has arrived was played: now the price of the step in progress. */
   private latest() { const p = this.view.part; if (this.eng.waiting) return; if (p && this.view.G === this.src.steps) this.eng.setPart(p); this.src.refresh(); const i = this.eng.applyFlow(); if (i != null) { this.src.mk.touched(this.src.mk.idxOfG(this.src.mk.LIVE0 * this.W.DAY + i)); this.src.refresh(); } }
+  /** The live server: what is new, as it happens. */
+  private stamp = -1;
+  private pushed(view: View, hello: Hello | null | undefined) { if (this.link && this.link.stamp !== this.stamp) { this.stamp = this.link.stamp; this.cups = both(this.gate); } this.take(spoken({ hello: hello ? { ...hello, live: true } : this.hello, view, cups: this.cups })); if (this.view.st === 'ended') this.status = 'stopped'; else this.status = 'on'; this.playAll(); this.onUpdate(); }
   async poll() {
-    if (this.busy) return; this.busy = true;
+    if (this.link) return; if (this.busy) return; this.busy = true;
     try {
       const r = await askArena(this.gate, { cur: this.cur, c: this.mp.id }, LOOK_MS); this.take(r); this.status = this.view.st === 'ended' ? 'stopped' : 'on';
       const n = this.eng.waiting; if (n <= 1 || document.visibilityState === 'hidden') this.playAll(); else { this.per = Math.min(3000 / this.view.speed, 2300 / n); this.due = performance.now(); }       // several steps came at once: they are played one after the other until the next answer
@@ -158,7 +183,12 @@ export class ArenaFeed {
   private pace() { if (!this.per || !this.eng.waiting) return; const now = performance.now(); let n = 0; while (this.due <= now && n < this.eng.waiting) { this.due += this.per; n++; } if (n) { this.src.advance(n); if (!this.eng.waiting) { this.per = 0; this.latest(); } } }
 
   start(visibleMs = 2500, hiddenMs = 15_000) {
-    if (!this.stopped) return; this.stopped = false; this.pacer = setInterval(() => this.pace(), 60);
+    if (!this.stopped) return; this.stopped = false;
+    if (this.link) {
+      let off: ReturnType<typeof setTimeout> | null = null; const f: Follower = { id: this.mp.id, cur: () => this.cur, take: (v, h) => this.pushed(v, h), gone: () => { this.status = 'stopped'; this.onUpdate(); }, line: on => { if (off) clearTimeout(off); off = null; if (!on) off = setTimeout(() => { if (this.stopped) return; this.status = 'error'; this.onUpdate(); }, 1_500); } };      // a break of a second is not worth a word
+      this.follower = f; this.link.follow(f); return;
+    }
+    this.pacer = setInterval(() => this.pace(), 60);
     const loop = async () => { if (this.stopped) return; await this.poll(); if (this.stopped) return; const st = this.view.st; this.timer = setTimeout(loop, document.visibilityState === 'hidden' ? hiddenMs : st === 'ended' ? 30_000 : this.filling || this.eager > 0 ? 400 : visibleMs); };      // while it is closed too: when the Master opens the market, it opens on every screen within seconds
     document.addEventListener('visibilitychange', this.wake); this.timer = setTimeout(loop, 600);
   }
@@ -168,7 +198,7 @@ export class ArenaFeed {
   private get filling() { return this.view.st === 'live' && !!this.acct?.state.orders.some(o => o.type === 'MKT' || o.hot); }
   /** Back on this screen: look at once. */
   private wake = () => { if (document.visibilityState === 'visible' && !this.stopped) void this.poll(); };
-  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
+  stop() { this.stopped = true; if (this.follower) this.link?.leave(this.follower); this.follower = null; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
 
   /** A line of the news with its times as this player reads them (0.45.0). */
   newsText(f: Feed) { return zoneText(f.text, this.W.def.zone, this.W.date(Math.floor((f.step ?? this.view.G) / this.W.steps))); }

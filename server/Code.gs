@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 12 (23 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 13 (23 Dec 2026).
+ *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it
+ *        signs a ticket for whoever is signed in here, and keeps the results, trades and a safe copy in the tab "_live".
  *   v12: the time of a competition can be changed while it runs: Forward time (the market stays open, the next day follows at once) or Real time
  *        (it opens and closes with the real market); and it can go on while nobody is connected. Signing in no longer holds up orders.
  *   v11: up to three competitions at the same time, each with its own market, players, code and ranking. Orders wait less: a save of somebody's
@@ -40,7 +42,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 12;
+var GATE_VERSION = 13;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -98,6 +100,8 @@ function handle_(req) {
     case 'setup': return withLock_(function () { return setupLogin_(req); });
     case 'login': return withLock_(function () { return login_(req); });
     case 'signup': return withLock_(function () { return signup_(req); });
+    case 'liveKey': return withLock_(function () { return liveKey_(req); });       // the live server itself asks these two (version 13)
+    case 'livePut': return livePut_(req);
   }
   var s = session_(req.token);
   if (!s) return { ok: false, code: 'signed_out' };
@@ -119,6 +123,7 @@ function handle_(req) {
     case 'profile': return withLock_(function () { return setName_(s, req.name); });
     case 'email': return withLock_(function () { return setEmail_(s, req.email); });
     case 'ar': return arena_(s, req);
+    case 'live': return { ok: true, live: liveTicket_(s) };
     case 'mpInfo': return mpInfo_(s);
     case 'mpBars': return mpBars_(s);
     case 'mpTick': return mpTick_(s, Number(req.k), Number(req.step), req.ver == null ? -1 : Number(req.ver));
@@ -130,6 +135,7 @@ function handle_(req) {
     if (s.uid !== ADMIN_UID) return { ok: false, code: 'forbidden' };
     switch (req.op) {
       case 'adminUsers': return { ok: true, users: adminUsers_() };
+      case 'adminLive': return withLock_(function () { return adminLive_(s, req); });
       case 'adminActivity': return { ok: true, items: readActivity_(req.uid ? String(req.uid) : '', Number(req.limit) || 200) };
       case 'adminSignOut': return withLock_(function () { return adminSignOut_(s, String(req.uid || '')); });
       case 'adminDisable': return withLock_(function () { return adminDisable_(s, String(req.uid || ''), !!req.disabled); });
@@ -803,6 +809,7 @@ function arena_(s, req) {
   var W = TIMES_ = { start: now_() - T0_, wait: 0, held: 0, busy: 0, read: 0, write: 0, props: 0, sheet: 0 };
   var r = new MAARG_MP.Keeper(arDisk_()).serve({ uid: s.uid, name: who.name, lid: who.id, admin: s.uid === ADMIN_UID }, { m: req.m || null, cur: req.cur === undefined ? undefined : req.cur, past: !!req.past, open: req.open ? String(req.open) : undefined, c: req.c ? String(req.c) : undefined });
   if (req.m && r.r && r.r.ok && AR_LOG[req.m.a]) activity_(s, 'Competition: ' + AR_LOG[req.m.a], String(req.m.a === 'create' ? req.m.name : (r.hello ? r.hello.name + ': ' : '') + (r.r.msg || '')).slice(0, 120));      // the answer names the player, the role and the capital
+  if (req.lt) { var t = liveTicket_(s); if (t) r.live = t; }      // the same answer opens the door of the live server
   W.all = now_() - T0_;
   if (Math.random() < 0.05) note_(req.m ? 'request' : req.cur === undefined ? 'list' : 'look', W);
   return r;
@@ -823,10 +830,16 @@ function who_(s) {
 }
 /** The codes of the competitions that run now (none: no competition, or its code is switched off): each also opens the registration, so a friend needs one code only. */
 function arCodes_() { try { return new MAARG_MP.Keeper(arDisk_()).codes().map(normCode_); } catch (x) { return []; } }
-function arTab_() {
-  var ss = ss_(), sh = ss.getSheetByName(AR_TAB);
-  if (!sh) { sh = ss.insertSheet(AR_TAB, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
+function arTab_(name) {
+  var ss = ss_(), n = name || AR_TAB, sh = ss.getSheetByName(n);
+  if (!sh) { sh = ss.insertSheet(n, ss.getNumSheets()); writeRow_(sh, 1, ['path', 'savedAt', 'json'], 3); }
   return sh;
+}
+function arRow_(sh, path) { var r = pathsOf_(sh).indexOf(path); return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]); }
+function arRowPut_(sh, path, json) {
+  var paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
+  var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
+  writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
 }
 function arDisk_() {
   var c = CacheService.getScriptCache();
@@ -838,15 +851,11 @@ function arDisk_() {
     cachePut: function (k, v) { c.put(k, v, 21600); },
     cacheAll: function (keys) { return timed_('read', function () { return c.getAll(keys); }); },
     cachePutAll: function (o) { timed_('write', function () { c.putAll(o, 21600); }); },
-    rowGet: function (path) { return timed_('sheet', function () {
-      var sh = arTab_(), r = pathsOf_(sh).indexOf(path);
-      return r < 1 ? null : jsonOfRow_(sh.getRange(r + 1, 1, 1, Math.max(3, sh.getLastColumn())).getValues()[0]);
-    }); },
-    rowPut: function (path, json) { timed_('sheet', function () {
-      var sh = arTab_(), paths = pathsOf_(sh), r = paths.indexOf(path), parts = pieces_(json), width = Math.max(3, 2 + parts.length, sh.getLastColumn());
-      var vals = [path, String(now_())].concat(parts); while (vals.length < width) vals.push('');
-      writeRow_(sh, r < 1 ? paths.length + 1 : r + 1, vals, width);
-    }); },
+    rowGet: function (path) { return timed_('sheet', function () { return arRow_(arTab_(), path); }); },
+    rowPut: function (path, json) { timed_('sheet', function () { arRowPut_(arTab_(), path, json); }); },
+    /** The same row as the live server wrote it (a tab of its own, so the two never write in the same place). */
+    other: function (path) { return timed_('sheet', function () { var sh = ss_().getSheetByName(LIVE_TAB); return sh ? arRow_(sh, path) : null; }); },
+    others: function () { var v = props_().getProperty('liveplates') || '[]'; c.put('arlive', v, 21600); return JSON.parse(v); },
     logGet: function (at) { return timed_('props', function () { return props_().getProperty('arlog' + at); }); },
     logPut: function (at, v) { timed_('props', function () { if (v == null) props_().deleteProperty('arlog' + at); else props_().setProperty('arlog' + at, v); }); },
     turn: function (wait, f) {
@@ -855,6 +864,55 @@ function arDisk_() {
       return timed_('held', function () { try { return f(); } finally { l.releaseLock(); } });
     }
   };
+}
+
+// ---------------------------------------------------------------- the live server (version 13)
+// A competition can run on a server that stays awake (src/live, on Cloudflare). Google does not run its market, but stays the door and the archive:
+//  - who is signed in here gets a ticket: name, ID and role, signed, for one entry within two minutes. No password goes there, and no email.
+//  - the key for the signature is made when the Master pairs the two. It goes to the live server once, and never to a browser.
+//  - the live server sends the results, trades and a safe copy here (tab "_live"), and what stands on its doors: for the list, and for the codes
+//    that open the registration.
+var LIVE_TAB = '_live';
+function liveTicket_(s) {
+  var L = getJson_('live'), who = L && L.key ? who_(s) : null;
+  if (!who) return null;
+  var text = Utilities.base64EncodeWebSafe(JSON.stringify({ u: s.uid, n: who.name, i: who.id, a: s.uid === ADMIN_UID ? 1 : 0, x: now_() + 120000, r: Utilities.getUuid() }), Utilities.Charset.UTF_8).replace(/=+$/, '');
+  return { url: L.url, on: !!L.on, ticket: text + '.' + hmac_(L.key, text) };
+}
+function hmac_(key, text) { return Utilities.computeHmacSha256Signature(text, key).map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join(''); }
+/** The Master: {} what is set; { url } a code to pair with, for two minutes; { on } where new competitions run; { off } parts the two. */
+function adminLive_(s, req) {
+  var L = getJson_('live');
+  if (req.url != null) {
+    var url = String(req.url).trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(url)) return { ok: false, code: 'bad_url' };
+    var code = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    CacheService.getScriptCache().put('livepair', JSON.stringify({ code: code, url: url }), 120);
+    return { ok: true, code: code, url: url };
+  }
+  if (req.off) { props_().deleteProperty('live'); props_().deleteProperty('liveplates'); CacheService.getScriptCache().removeAll(['arlive', 'livepair']); activity_(s, 'Live server: disconnected', L ? L.url : ''); return { ok: true, live: null }; }
+  if (L && req.on != null) { L.on = !!req.on; setJson_('live', L); activity_(s, 'Live server: new competitions run ' + (L.on ? 'there' : 'on Google'), ''); }
+  return { ok: true, live: L ? { url: L.url, on: !!L.on, at: L.at } : null };
+}
+/** The live server asks for the key, with the code that the Master's screen has just given it. */
+function liveKey_(req) {
+  var p = cacheJson_('livepair');
+  if (!p || !same_(String(req.code || ''), p.code)) return { ok: false, code: 'bad_code' };
+  CacheService.getScriptCache().remove('livepair');
+  var key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''), was = getJson_('live');
+  setJson_('live', { url: p.url, key: key, on: !!(was && was.on && was.url === p.url), at: now_() });
+  activity_({ uid: ADMIN_UID }, 'Live server: connected', p.url);
+  return { ok: true, key: key };
+}
+/** Rows, door plates and log lines from the live server. */
+function livePut_(req) {
+  var L = getJson_('live');
+  if (!L || !same_(String(req.key || ''), L.key)) return { ok: false, code: 'forbidden' };
+  var rows = Array.isArray(req.rows) ? req.rows.slice(0, 200) : [], sh = rows.length ? arTab_(LIVE_TAB) : null;
+  rows.forEach(function (r) { var p = String(r && r.p), j = String(r && r.j); if (/^arena\/(live(\/[23])?|index|a[a-z0-9]{4,16}\/(end|trades\/[A-Za-z0-9]{1,20}))$/.test(p) && (j.charAt(0) === '{' || j.charAt(0) === '[')) arRowPut_(sh, p, j); });
+  if (Array.isArray(req.plates)) { var v = JSON.stringify(req.plates.slice(0, 3)); if (v.length < 9000) { props_().setProperty('liveplates', v); CacheService.getScriptCache().put('arlive', v, 21600); } }
+  (Array.isArray(req.log) ? req.log.slice(0, 100) : []).forEach(function (x) { if (Array.isArray(x)) activity_({ uid: String(x[0]), id: String(x[1]), name: String(x[2]) }, String(x[3]).slice(0, 60), String(x[4]).slice(0, 200)); });
+  return { ok: true, rows: rows.length };
 }
 
 // ---------------------------------------------------------------- activity log (tab "_activity")
@@ -1097,7 +1155,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 1c598c7c9eebe89f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 5302933ef5eb3355 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -8016,6 +8074,7 @@ var MAARG_MP = (function (exports) {
                 }
             };
             this.mark = 1e400;
+            this.ridsKept = 60;
             this.s = JSON.parse(JSON.stringify(saved));
             this.W = worldOf(this.s.conf);
             this.roles = this.rules();
@@ -9626,7 +9685,7 @@ var MAARG_MP = (function (exports) {
             const out = this.does(w, a, m, now, A, inIt);
             if (rid) {
                 s.rids.push([rid, out]);
-                if (s.rids.length > 60)
+                if (s.rids.length > this.ridsKept)
                     s.rids.shift();
             }
             return out;
@@ -11312,13 +11371,13 @@ var MAARG_MP = (function (exports) {
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
             if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= 2))
                 return null;
-            const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
+            const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
                 G, speed: s.clock.speed, can: 12, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
                     this.E.d.vol
-                ] } : {}), { until: s.clock.until, ivx: this.P.ivx }), this.W.prices ? { iv: this.P.news() } : {}), { touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === "FUT" ? 20 : 5), tv: this.turnover(), players: this.live().length });
+                ] } : {}), { until: s.clock.until, ivx: this.P.ivx }), this.W.prices ? { iv: this.P.news() } : {}), { touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === "FUT" ? 20 : 5) }), cur.quick ? {} : { tv: this.turnover() }), { players: this.live().length });
             if (cur.bk && cur.bk !== "FUT") {
                 const [e, K, t] = String(cur.bk).split("|"), i = this.contract({
                     type: t,
@@ -11328,7 +11387,7 @@ var MAARG_MP = (function (exports) {
                 if (typeof i !== "string" && i.type !== "FUT")
                     out.book = Object.assign({ k: keyOf(i) }, this.O.depth(i, 20));
             }
-            if (cur.ch != null)
+            if (cur.ch != null && !cur.quick)
                 out.chain = {
                     exp: Number(cur.ch),
                     v: this.O.chain(Number(cur.ch))
@@ -11371,7 +11430,7 @@ var MAARG_MP = (function (exports) {
             }
             else if (cur.G > G)
                 out.again = true;
-            if (cur.F != null && T && s.days.length <= T.k) {
+            if (cur.F != null && !cur.quick && T && s.days.length <= T.k) {
                 const n = T.bars.length, from = Math.max(0, n - 240, Math.min(n, cur.F - T.k * this.W.DAY)), F = (_c = T.flow) !== null && _c !== void 0 ? _c : [], H = (_d = T.heat) !== null && _d !== void 0 ? _d : [], lo = this.E.d.last - 40;
                 out.flow = {
                     k: T.k,
@@ -11396,7 +11455,7 @@ var MAARG_MP = (function (exports) {
                     });
                 });
             const bn = this.bn;
-            if (bn !== cur.bn) {
+            if (bn !== cur.bn && !cur.quick) {
                 out.bn = bn;
                 out.board = this.board(w, cur.F != null);
                 out.flows = this.flows(w.admin || s.st === "ended");
@@ -11415,7 +11474,7 @@ var MAARG_MP = (function (exports) {
                 if (A.ver !== cur.ver && cur.ver !== -2)
                     out.acct = this.acctView(A, (_e = cur.cid) !== null && _e !== void 0 ? _e : 0, cur.ver);
             }
-            if (w.admin)
+            if (w.admin && !cur.quick)
                 out.master = Object.assign(Object.assign({ code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 5 }, this.W.inr ? {
                     rates: this.rates,
                     vol: this.vol
@@ -11523,6 +11582,7 @@ var MAARG_MP = (function (exports) {
     const LOG_FULL = 6e3;
     const TICK_MS = 2400;
     const INDEX = "arena/index";
+    const OTHERS = "arlive";
     const DAY_MS = 864e5;
     const PLACES = Array.from({ length: 3 }, (_, i) => i ? String(i + 1) : "");
     const readJson = (v) => {
@@ -11534,6 +11594,17 @@ var MAARG_MP = (function (exports) {
         }
     };
     const plain = (c) => String(c !== null && c !== void 0 ? c : "").trim().toUpperCase();
+    function helloOf(m, w) {
+        var _a, _b, _c;
+        const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", out = x[0] === "-" ? x.slice(1) : null, asked = x[0] === "?" ? x.slice(1) : null;
+        if (m.st === "ended" && !x && !w.admin)
+            return null;
+        return Object.assign(Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.gen ? { gen: m.gen } : {}), m.hours ? {
+            hours: m.hours,
+            until: (_c = m.until) !== null && _c !== void 0 ? _c : null
+        } : m.then ? { then: m.then } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
+            out }), w.admin ? { asks: m.asks } : {});
+    }
     function archive(d, h, now) {
         var _a, _b;
         const s = h.s, id = s.conf.id, rows = (_a = s.results) !== null && _a !== void 0 ? _a : [], win = rows.filter((r) => r.rank === 1 && r.n > 0).map((r) => ({
@@ -11572,7 +11643,7 @@ var MAARG_MP = (function (exports) {
     }
     var Place = class {
         constructor(d, at) {
-            this.before = 0;
+            this.plate = 0;
             this.d = d;
             this.at = at;
             this.k = "ar" + at;
@@ -11613,14 +11684,29 @@ var MAARG_MP = (function (exports) {
         host(s) {
             const h = new ArenaHost(s.s);
             h.seq = s.seq;
-            h.spill = (uid, old) => this.spill(s.s.conf.id, uid, old);
+            return this.own(h);
+        }
+        own(h) {
+            const id = h.s.conf.id;
+            h.spill = (uid, old) => this.spill(id, uid, old);
+            if (this.d.kept)
+                h.ridsKept = 400;
             return h;
         }
         load() {
             var _a;
+            const K = this.d.kept;
+            if (K) {
+                const h = (_a = K.get(this.at)) !== null && _a !== void 0 ? _a : this.back();
+                if (h)
+                    K.set(this.at, h);
+                return h;
+            }
             const quick = readJson(this.quick());
-            if (quick)
-                return this.host(quick);
+            return quick ? this.host(quick) : this.back();
+        }
+        back() {
+            var _a;
             const safe = readJson(this.d.rowGet(this.state));
             if (!safe)
                 return null;
@@ -11655,12 +11741,23 @@ var MAARG_MP = (function (exports) {
             }));
         }
         save(h, now, safe, S) {
-            const id = h.s.conf.id, q = h.seq, json = JSON.stringify({
+            const id = h.s.conf.id, q = h.seq, K = this.d.kept;
+            if (K) {
+                K.set(this.at, h);
+                this.meta(h, now);
+                if (!safe && !S)
+                    return null;
+            }
+            const json = JSON.stringify({
                 seq: q,
                 s: h.dump()
             });
-            this.quickPut(json, now);
-            this.meta(h, now);
+            if (K)
+                safe = true;
+            else {
+                this.quickPut(json, now);
+                this.meta(h, now);
+            }
             if (safe) {
                 this.d.rowPut(this.state, json);
                 this.d.logPut(this.at, null);
@@ -11697,6 +11794,7 @@ var MAARG_MP = (function (exports) {
                 until: s.clock.until
             } : s.clock.own ? { then: "real" } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
             this.d.cachePut(this.k + ":meta", JSON.stringify(m));
+            this.plate = now;
             return m;
         }
         getMeta(got) {
@@ -11723,25 +11821,18 @@ var MAARG_MP = (function (exports) {
         serve(w, q, meta, now) {
             var _a;
             let h = null, r;
-            const inIt = w.admin || !!meta.who[w.uid];
-            if (inIt)
-                this.present(w, now);
+            const inIt = w.admin || !!meta.who[w.uid], before = inIt ? this.present(w, now) : 0;
             if (q.m || inIt && q.cur !== void 0 && meta.st === "live" && now - meta.t >= TICK_MS) {
                 const got = this.d.turn(q.m ? 15e3 : 50, () => {
                     const x = this.load();
                     if (!x)
                         return null;
-                    const S = this.safe(), since = () => { var _a; return ((_a = readJson(this.d.logGet(this.at))) !== null && _a !== void 0 ? _a : []).filter((e) => S.id !== x.s.conf.id || e.q > S.q); }, log = q.m ? since() : [];
+                    const S = this.safe(), log = q.m ? this.since(x, S) : [];
                     let safe = false, full = 0;
-                    const idle = this.idleFrom(now), from = idle == null ? null : idle + x.alone;
-                    if (from != null && from < now && x.s.st === "live" && !x.real) {
-                        x.waited(from, now);
-                        const l2 = q.m ? log : since();
-                        l2.push({
-                            q: ++x.seq,
-                            t: from,
-                            to: now
-                        });
+                    const w0 = this.waits(x, before, now);
+                    if (w0) {
+                        const l2 = q.m ? log : this.since(x, S);
+                        l2.push(w0);
                         if (!q.m)
                             this.d.logPut(this.at, JSON.stringify(l2));
                     }
@@ -11798,11 +11889,50 @@ var MAARG_MP = (function (exports) {
             }
             return Object.assign(Object.assign({ ok: true }, r ? { r } : {}), this.look(w, q, now, h));
         }
+        since(x, S) {
+            var _a;
+            return ((_a = readJson(this.d.logGet(this.at))) !== null && _a !== void 0 ? _a : []).filter((e) => S.id !== x.s.conf.id || e.q > S.q);
+        }
+        waits(x, before, now) {
+            const from = before > 0 && now - before > 9e5 ? before + IDLE_MS + x.alone : now;
+            if (from >= now || x.s.st !== "live" || x.real)
+                return null;
+            x.waited(from, now);
+            return {
+                q: ++x.seq,
+                t: from,
+                to: now
+            };
+        }
+        beat(now, here) {
+            const x = this.load();
+            if (!x || x.s.st === "ended")
+                return false;
+            let before = 0;
+            for (const w of here) {
+                const b = this.present(w, now);
+                before || (before = b);
+            }
+            const S = this.safe(), w0 = this.waits(x, before, now);
+            if (w0)
+                this.d.logPut(this.at, JSON.stringify([...this.since(x, S), w0]));
+            if (!here.length && !x.real && now - this.lastSeen() > 9e5 + x.alone)
+                return false;
+            x.tick(now);
+            const over = x.s.st === "ended";
+            if (over)
+                archive(this.d, x, now);
+            if (over || now - S.t > SAFE_MS)
+                this.save(x, now, true);
+            else if (now - this.plate > 1e3)
+                this.meta(x, now);
+            return true;
+        }
         look(w, q, now, h) {
             var _a, _b;
             if (q.cur === void 0) {
                 const m = h ? this.meta(h, now) : this.getMeta();
-                return { hello: m ? this.hello(m, w) : null };
+                return { hello: m ? helloOf(m, w) : null };
             }
             h !== null && h !== void 0 ? h : (h = this.load());
             if (!h)
@@ -11827,31 +11957,25 @@ var MAARG_MP = (function (exports) {
                 view
             };
         }
-        hello(m, w) {
-            var _a, _b, _c;
-            const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", out = x[0] === "-" ? x.slice(1) : null, asked = x[0] === "?" ? x.slice(1) : null;
-            if (m.st === "ended" && !x && !w.admin)
-                return null;
-            return Object.assign(Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.gen ? { gen: m.gen } : {}), m.hours ? {
-                hours: m.hours,
-                until: (_c = m.until) !== null && _c !== void 0 ? _c : null
-            } : m.then ? { then: m.then } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
-                out }), w.admin ? { asks: m.asks } : {});
+        seen() {
+            var _a;
+            return (_a = readJson(this.d.cacheGet(this.k + ":seen"))) !== null && _a !== void 0 ? _a : {};
+        }
+        lastSeen() {
+            return Math.max(0, ...Object.values(this.seen()));
         }
         present(w, now) {
-            var _a, _b;
-            const s = (_a = readJson(this.d.cacheGet(this.k + ":seen"))) !== null && _a !== void 0 ? _a : {};
-            if (now - ((_b = s[w.uid]) !== null && _b !== void 0 ? _b : 0) > 8e3) {
-                this.before = Math.max(0, ...Object.values(s));
-                s[w.uid] = now;
-                this.d.cachePut(this.k + ":seen", JSON.stringify(s));
-            }
+            var _a;
+            const s = this.seen();
+            if (now - ((_a = s[w.uid]) !== null && _a !== void 0 ? _a : 0) <= 8e3)
+                return 0;
+            const before = Math.max(0, ...Object.values(s));
+            s[w.uid] = now;
+            this.d.cachePut(this.k + ":seen", JSON.stringify(s));
+            return before;
         }
-        idleFrom(now) {
-            return this.before > 0 && now - this.before > 9e5 ? this.before + IDLE_MS : null;
-        }
-        begin(w, conf, h, now) {
-            h.spill = (uid, x) => this.spill(conf.id, uid, x);
+        begin(w, h, now) {
+            this.own(h);
             this.d.logPut(this.at, null);
             this.d.cachePut(this.k + ":seen", JSON.stringify({ [w.uid]: now }));
             this.save(h, now, true);
@@ -11859,15 +11983,18 @@ var MAARG_MP = (function (exports) {
     };
     var Keeper = class {
         constructor(d) {
+            this.live = [];
             this.d = d;
             this.places = PLACES.map((p) => new Place(d, p));
         }
         doors() {
-            const got = this.d.cacheAll(this.places.map((p) => p.door));
+            var _a, _b;
+            const O = this.d.others, got = this.d.cacheAll([...this.places.map((p) => p.door), ...O ? [OTHERS] : []]);
+            this.live = O ? (_b = readJson((_a = got[OTHERS]) !== null && _a !== void 0 ? _a : null)) !== null && _b !== void 0 ? _b : O.call(this.d) : [];
             return this.places.map((p) => { var _a; return p.getMeta((_a = got[p.door]) !== null && _a !== void 0 ? _a : null); });
         }
         codes() {
-            return this.doors().flatMap((m) => m && m.codeOn && m.st !== "ended" && m.code ? [m.code] : []);
+            return [...this.doors(), ...this.live].flatMap((m) => m && m.codeOn && m.st !== "ended" && m.code ? [m.code] : []);
         }
         pick(w, q, M) {
             var _a;
@@ -11898,9 +12025,36 @@ var MAARG_MP = (function (exports) {
                 var _a;
                 if (i === at && served)
                     return [served];
-                const h = m && !(m.st === "ended" && now - ((_a = m.ended) !== null && _a !== void 0 ? _a : 0) > DAY_MS) ? this.places[i].hello(m, w) : null;
+                const h = m && !(m.st === "ended" && now - ((_a = m.ended) !== null && _a !== void 0 ? _a : 0) > DAY_MS) ? helloOf(m, w) : null;
                 return h ? [h] : [];
+            }).concat(this.live.flatMap((m) => {
+                var _a;
+                const h = m.st === "ended" && now - ((_a = m.ended) !== null && _a !== void 0 ? _a : 0) > DAY_MS ? null : helloOf(m, w);
+                return h ? [Object.assign(Object.assign({}, h), { live: true })] : [];
+            }));
+        }
+        beat(now, here) {
+            this.doors().forEach((m, i) => {
+                if (m && m.st !== "ended")
+                    this.places[i].beat(now, here(m));
             });
+        }
+        see(w, id, cur, now) {
+            const p = this.places.find((x) => { var _a; return ((_a = x.load()) === null || _a === void 0 ? void 0 : _a.s.conf.id) === id; });
+            return p ? Object.assign(Object.assign({}, p.look(w, { cur }, now, null)), { day: p.load().W.DAY }) : null;
+        }
+        cups(w, now) {
+            return this.list(w, now, this.doors());
+        }
+        plates() {
+            return this.doors().flatMap((m) => m ? [m] : []);
+        }
+        keep(now) {
+            for (const p of this.places) {
+                const h = p.load();
+                if (h && h.s.st !== "ended")
+                    p.save(h, now, true);
+            }
         }
         serve(w, q) {
             var _a;
@@ -12023,7 +12177,7 @@ var MAARG_MP = (function (exports) {
                         const go = m.go || real ? h.req(w, { a: "start" }, now) : null;
                         if (go && real)
                             h.tick(now);
-                        free.begin(w, conf, h, now);
+                        free.begin(w, h, now);
                         at = free;
                         return {
                             ok: true,
@@ -12033,8 +12187,8 @@ var MAARG_MP = (function (exports) {
                 })(), at];
         }
         past(w) {
-            var _a;
-            return ((_a = readJson(this.d.rowGet(INDEX))) !== null && _a !== void 0 ? _a : []).filter((x) => w.admin || x.uids.includes(w.uid)).slice(0, 50).map((_a) => {
+            var _a, _b, _c, _d, _e;
+            return [...(_a = readJson(this.d.rowGet(INDEX))) !== null && _a !== void 0 ? _a : [], ...(_e = readJson((_d = (_c = (_b = this.d).other) === null || _c === void 0 ? void 0 : _c.call(_b, INDEX)) !== null && _d !== void 0 ? _d : null)) !== null && _e !== void 0 ? _e : []].sort((a, b) => b.ended - a.ended).filter((x) => w.admin || x.uids.includes(w.uid)).slice(0, 50).map((_a) => {
                 var { uids } = _a, x = __rest(_a, ["uids"]);
                 return (Object.assign(Object.assign({}, x), { me: null, mine: uids.includes(w.uid) }));
             });
@@ -12042,14 +12196,14 @@ var MAARG_MP = (function (exports) {
         record(w, id) {
             if (!/^a[a-z0-9]{4,16}$/i.test(id))
                 return null;
-            const e = readJson(this.d.rowGet(`arena/${id}/end`));
+            const own = this.d.rowGet(`arena/${id}/end`), row = (p) => { var _a, _b, _c; return own != null ? this.d.rowGet(p) : (_c = (_b = (_a = this.d).other) === null || _b === void 0 ? void 0 : _b.call(_a, p)) !== null && _c !== void 0 ? _c : null; }, e = readJson(own !== null && own !== void 0 ? own : row(`arena/${id}/end`));
             if (!e)
                 return null;
             if (!w.admin && !e.results.some((r) => r.uid === w.uid))
                 return null;
             const accounts = e.accounts.filter((a) => w.admin || a.uid === w.uid).map((a) => {
                 var _a;
-                const old = (_a = readJson(this.d.rowGet(`arena/${id}/trades/${a.uid}`))) !== null && _a !== void 0 ? _a : [], have = new Set(a.closed.map((c) => c.id));
+                const old = (_a = readJson(row(`arena/${id}/trades/${a.uid}`))) !== null && _a !== void 0 ? _a : [], have = new Set(a.closed.map((c) => c.id));
                 return Object.assign(Object.assign({}, a), { closed: [...a.closed, ...old.filter((c) => !have.has(c.id))] });
             });
             return Object.assign(Object.assign({}, e), { accounts });

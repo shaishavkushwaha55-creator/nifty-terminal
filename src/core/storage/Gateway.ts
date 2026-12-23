@@ -5,6 +5,8 @@
 import type { Envelope } from './Store';
 import type { RemoteStore } from './SyncStore';
 import { GATEWAY_URL } from './gatewayConfig';
+import type { LiveLink } from '../live/LiveLink';
+import type { Hello } from '../arena/ArenaFeed';
 
 export class GatewayError extends Error {
   constructor(readonly code: string, message: string, readonly extra: Record<string, unknown> = {}) { super(message); }
@@ -27,6 +29,7 @@ export function gateMessage(j: Record<string, unknown>): string {
     case 'disabled': return 'This account is disabled. Ask the organizer.';
     case 'full': return 'This terminal has no room for more players. Ask the organizer.';
     case 'forbidden': return 'Only the organizer can do that.';
+    case 'bad_url': return 'Enter the whole address of the live server, for example https://maarg-live.name.workers.dev';
     case 'not_owner_target': return "The organizer's own account cannot be changed from here.";
     case 'not_found': return 'That user or code no longer exists.';
     case 'too_many_invites': return 'There are 50 invite codes already. Remove some first.';
@@ -58,6 +61,8 @@ export function gateMessage(j: Record<string, unknown>): string {
 export class Gateway {
   constructor(readonly url: string, public token: string | null = null,
               private fetchFn: FetchLike = (u, i) => fetch(u, i)) {}
+  /** The line to the live server, when the gatekeeper knows one, and the competitions as Google told them last (0.49.0, ArenaFeed.ts: askArena). */
+  live: LiveLink | null = null; cups: Hello[] = []; onLive: ((l: LiveLink) => void) | null = null;
 
   /** limit: give up after so many ms (0.47.1). Now and then Google keeps a request for five or six minutes; whoever asked waited just as long, with a screen that stood still. */
   async call<T = Record<string, unknown>>(op: string, body: Record<string, unknown> = {}, limit = 60_000): Promise<T> {

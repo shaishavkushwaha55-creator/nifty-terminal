@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.48.1 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.49.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -118,6 +118,10 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Size of the market: "As in SIM" (0.48.0) | Naya ✓ | Purani NIFTY competition (jaise December Cup) ko ek click mein SIM jitna volume: roz ₹51,500 crore. |
 | MULTI kya kholta hai (0.47.1) | Improve ✓ | Hamesha chalti hui competition. Purana Multiplayer market sirf Markets window ke sabse neeche hai; usme upar "OLDER MARKET" likha aata hai. |
 | NIFTY ▾ in MULTI: "NAS100 · Start one" (0.47.1) | Naya ✓ | Jis market mein abhi competition nahi hai, woh bhi list mein. Master ke liye ek click se form khulta hai, NAS100 pehle se chuna hua. |
+| Master Control → Live server (0.49.0) | Naya ✓ | Cloudflare wala server jodne ka ek hi panna: address, Connect, jawab ka time millisecond mein, naye competition kahan chalein. Darbaan 13 lagne tak nahi dikhta. |
+| New competition: "Live server" ya "Google" (0.49.0) | Naya ✓ | Live server: order turant bharta hai, price ek second mein paanch baar. Sirf tab dikhta hai jab live server juda ho. |
+| Neeche "Live server · 38 ms" (0.49.0) | Naya ✓ | Is competition ka server kitni der mein jawab deta hai. Google wali competition mein nahi dikhta. |
+| Live server band ho to (0.49.0) | Naya ✓ | Saaf message, "Try again", aur Google wali competition kholne ka button. Doosri competition apne aap kabhi nahi khulti. |
 | Jab Google jawab nahi deta (0.47.1) | Improve ✓ | Pehle screen 5–6 minute atak jaati thi. Ab 12 second baad dobara dekhti hai, order 24 second baad usi number se dobara jaata hai (do baar kabhi nahi bharta). |
 | NIFTY ▾ top bar mein, MULTI (0.47.0) | Naya ✓ | Sab competitions ki list: naam, market, players, aapka role, LIVE ya band. Ek click se doosri khulti hai; pehli mein aapke orders, TP aur SL chalte rehte hain. Phone par price dabao. |
 | Master Control → Competition: har competition ka button (0.47.0) | Naya ✓ | Ek saath teen tak, NIFTY aur NAS100 saath mein. "+ New competition" se nayi, chalti hui ko band kiye bina. Server version 11 ke baad. |
