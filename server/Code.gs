@@ -1055,7 +1055,7 @@ function withLock_(fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build b507eb340d0d3926 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 0a6e442ada108538 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -11512,7 +11512,7 @@ var MAARG_MP = (function (exports) {
             this.d.rowPut(`arena/${id}/end`, JSON.stringify(Object.assign(Object.assign({ id, name: s.conf.name }, s.conf.market ? {
                 market: s.conf.market,
                 fx: s.conf.fx
-            } : {}), { start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((d) => ({
+            } : {}), { hseed: s.conf.hseed, start: s.conf.start, price0: s.conf.price0, last: h.E.d.last, created: s.conf.created, ended: now, days: s.days.map((d) => ({
                     date: d.date,
                     open: d.open,
                     close: d.close

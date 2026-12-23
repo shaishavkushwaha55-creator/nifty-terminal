@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadGatekeeper } from './gasMock';
 import { readFileSync } from 'node:fs';
+import { opensWords } from '../src/app/format';
 import { ArenaFeed, WORDS } from '../src/core/arena/ArenaFeed';
 import { ArenaHost } from '../src/core/arena/host';
 import { marginOf } from '../src/core/arena/margin';
@@ -39,7 +40,7 @@ describe('a player\'s screen and the server', () => {
     for (const c of m1) { expect(c[1]).toBeGreaterThanOrEqual(Math.max(c[0], c[3])); expect(c[2]).toBeLessThanOrEqual(Math.min(c[0], c[3])); expect(c[4]).toBeGreaterThan(0); }
   });
   it('over a night: the chart goes on with the next day; the clock says closed in between', async () => {
-    const w = await world(10), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; let closed = false, again = 0; f.onRebuild = () => { again++; }; for (let i = 0; i < 1100 && f.src.steps < 7700; i++) { w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); if (f.view.until != null) { closed = true; expect(f.open).toBe(false); expect(f.label().text).toMatch(/^CLOSED · next day in \d:\d\d$/); } } expect(closed).toBe(true); expect(again).toBeLessThanOrEqual(1); if (!again) { expect(f.src.steps).toBeGreaterThan(7500); expect(minutes(f)).toHaveLength(Math.ceil(f.src.steps / 20)); }
+    const w = await world(10), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; let closed = false, again = 0; f.onRebuild = () => { again++; }; for (let i = 0; i < 1100 && f.src.steps < 7700; i++) { w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); if (f.view.until != null) { closed = true; expect(f.open).toBe(false); expect(f.label().text).toMatch(/^CLOSED · [A-Z][a-z]{2} \d\d [A-Z][a-z]{2}, 09:15 · in \d:\d\d$/); expect(opensWords(f.label().text)).toMatch(/^opens [A-Z].*09:15 · in \d:\d\d$/); expect(f.closedText).toMatch(/^The NIFTY market is closed\. The next day opens .*, 09:15 \(Kolkata time\), in a moment\.$/); } } expect(closed).toBe(true); expect(again).toBeLessThanOrEqual(1); if (!again) { expect(f.src.steps).toBeGreaterThan(7500); expect(minutes(f)).toHaveLength(Math.ceil(f.src.steps / 20)); }
   });
   it('an order whose answer got lost is sent again and done once; without a connection the screen says so', async () => {
     const w = await world(), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; w.g.clock.t += 6000; await f.poll(); w.S.down = 1; const r = await f.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(r.ok).toBe(true); expect(w.host().s.accts[f.uid].n).toBe(1); w.S.down = 5; await f.poll(); expect(f.status).toBe('error'); expect(f.open).toBe(false); expect(f.label().text).toBe('RECONNECTING…'); w.S.down = 0; await f.poll(); expect(f.status).toBe('on');

@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { EVENT_SETS, SCREEN_SETS, SOUNDS, SOUND_DEFAULTS, levelOf, loudest, packsOf, soundPrefsOf } from '../src/core/sounds';
-import { TradeEar, fresh, marginLow } from '../src/app/useSounds';
+import { TradeEar, fresh, marginLow, marginOf } from '../src/app/useSounds';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const world = () => { const A: any = { trades: [], orders: [], lot: 65 }, adv: any[] = [], src: any = { mk: { A }, remote: { adv: { list: () => adv } } }; let now = 0; const ear = new TradeEar(), look = () => { const out: string[] = []; now += 200; ear.look(src, x => out.push(x), now); return out; }; look(); now += 3000; look(); return { A, adv, src, look, later: (ms: number) => { now += ms; } }; };
@@ -37,6 +37,7 @@ describe('what is heard of the own account', () => {
 });
 describe('which sound, how loud', () => {
   it('the margin warning comes once, and again only after the margin was fine', () => { const b = (p: number) => ({ need: 100, equity: p }); let low = false; const seen = [120, 80, 69, 71, 66, 84, 86, 72, 60].map(p => { const was = low; low = marginLow(low, b(p)); return low && !was; }); expect(seen).toEqual([false, false, true, false, false, false, false, false, true]); expect(marginLow(true, { need: 0, equity: 5 })).toBe(false); expect(marginLow(true, null)).toBe(false); });
+  it('the margin of a competition, and of a private market that has a margin account (0.44.1)', () => { const a = { need: 100, equity: 60 } as any; expect(marginOf({ bal: a } as any, null)).toBe(a); expect(marginOf({ bal: null } as any, { marginAccount: () => ({ balance: 1, equity: 1, used: 1, free: 1 }) })).toBe(null); expect(marginOf(null, { marginAccount: () => ({ balance: 5, equity: 3, used: 6, free: 0 }) })).toEqual({ need: 6, equity: 3 }); expect(marginOf(null, { marginAccount: () => null })).toBe(null); expect(marginOf(null, null)).toBe(null); });
   it('only the most important of one moment', () => { expect(loudest(['filled', 'tp', 'alert'])).toBe('tp'); expect(loudest(['tp', 'square', 'sl'])).toBe('square'); expect(loudest(['placed', 'filled'])).toBe('filled'); expect(loudest([])).toBe(null); });
   it('mute, switch and volume of each group', () => {
     const p = { ...SOUND_DEFAULTS, trade: { on: true, v: 0.5 }, alert: { on: false, v: 0.9 }, screen: { on: true, v: 0.1 } }; expect(levelOf(p, 'filled')).toBe(0.5); expect(levelOf(p, 'join')).toBe(0); expect(levelOf(p, 'click')).toBe(0.1); expect(levelOf({ ...p, mute: true }, 'filled')).toBe(0);

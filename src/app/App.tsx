@@ -16,6 +16,8 @@ import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
 import { ArenaFeed, askArena, sendArena, type Hello } from '../core/arena/ArenaFeed';
 import { ROLES } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
+import { cupStamp } from '../core/arena/past';
+import { usePast } from './usePast';
 import { inviteFrom } from './Invites';
 import { tradingBefore } from '../core/mp/tape';
 import { MpBoardStrip } from './MpBoard';
@@ -118,7 +120,7 @@ async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic, box:
 async function bootArena(remote: GatewayStore, gate: Gateway, uid: string, box: Outbox | null): Promise<Boot | null> {
   const feed = await ArenaFeed.open(gate, deviceId(), uid); if (!feed) return null;
   const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store), s = await loadDoc(store, SETTINGS, PATHS.settings);
-  const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: 'ar-' + feed.mp.id, steps: 0, actions: [] };
+  const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: cupStamp(feed.mp.id), steps: 0, actions: [] };
   return { store, settings: s.data, world, src: feed.src, notice: null, drive: null, multi: feed, late };
 }
 /** The competition's market can be opened by this person: a player (also one who left), the Master, and a day after its end. */
@@ -377,6 +379,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // the journal (0.28.0): one book for this market's account, one for every Bar Replay of it
   const paperJ = useJournal(store, journalPrefix(wk)), replayJ = useJournal(store, replayJournalPrefix(wk));
   const [book, setBook] = useState<BookId>('paper'), [jSel, setJSel] = useState<number | null>(null);
+  // and one for every finished competition (0.45.0); the one that is loaded as the market now is the first book
+  const cupNow = multi?.kind === 'arena' ? multi.mp.id : null, past = usePast(account?.gate ?? null, store, account?.profile.uid ?? '', ws === 'journal', cupNow);
+  const openPast = (id: string | null) => { setJSel(null); if (id && id === cupNow) { past.pick(null); setBook('paper'); } else { past.pick(id); setBook(id ? 'past' : 'paper'); } setWs('journal'); };
   const openJournal = (b: BookId, id: number | null) => { setBook(b); setJSel(id); setWs('journal'); };
   const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
   usePatchSync(view, vds, !!rp.src, rp.key + ':' + vds.version, riskPrefs, settings.chart.tf, settings.autoPatch !== false);
@@ -452,7 +457,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         const id = path.slice(prefix.length);
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
         else applyRemoteDrawing(id, env ? env.data as Drawing : null);
-      } else if (paperJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || replayJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || rp.applyRemote(path, env ? env.data as ReplayDoc : null)) { /* a review or a replay from another device (0.28.0) */
+      } else if (paperJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || replayJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || past.applyRemote(path, env ? env.data as JournalEntryV1 : null) || rp.applyRemote(path, env ? env.data as ReplayDoc : null)) { /* a review or a replay from another device (0.28.0) */
       } else if (path === presetsPath && env) applyRemotePresets((env.data as { presets: Preset[] }).presets || []);
       else if (multi) continue;                                  // the private market's lock, world and live position do not concern this screen
       else if (path === LOCK_PATH && env) {
@@ -566,7 +571,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // Sounds (0.38.0): his own orders and trades (also those of a practice replay), competitions, buttons
   const soundPrefs = useMemo(() => soundPrefsOf(settings.sounds, settings.alerts), [settings.sounds, settings.alerts]);
   useEffect(() => { setSounds(soundPrefs); }, [soundPrefs]);
-  useTradeSounds(src, `${tickKey}:${paperKey}`); useTradeSounds(rp.src, `${rp.key}:${paperKey}`); useCupSounds(hello, arena); useMarginWarning(arena, tickKey, text => setToast({ text })); useScreenSounds();
+  useTradeSounds(src, `${tickKey}:${paperKey}`); useTradeSounds(rp.src, `${rp.key}:${paperKey}`); useCupSounds(hello, arena); useMarginWarning(arena, src, `${tickKey}:${paperKey}`, text => setToast({ text })); useMarginWarning(null, rp.src, `${rp.key}:${paperKey}`, text => setToast({ text })); useScreenSounds();
   // another market (or a rebuilt one) starts fresh; it watches from the minute it opened, not from when the drawings arrived
   const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now, src.def.name), [src]), lineEng = useMemo(() => new LineAlerts(), [src]); // eslint-disable-line react-hooks/exhaustive-deps
   const alertNow = useRef<number | null>(null), alertSeq = useRef(0);
@@ -821,7 +826,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={() => openSettings()}>Open Settings</button></div>}
-      {ws === 'journal' && <JournalView book={book} onBook={setBook} sel={jSel} onSel={setJSel} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi} name={def.name} fx={!!src.fx} zone={def.zone}
+      {ws === 'journal' && <JournalView book={book} onBook={setBook} past={past.choice} onPast={openPast} sel={jSel} onSel={setJSel} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi} name={def.name} fx={!!src.fx} zone={def.zone}
         books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
         onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
@@ -877,7 +882,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} onClose={() => setShowControl(false)} onHello={h => onHello?.(h)} onOpenArena={openArena}
         fx={{ saved: settings.fx ?? {}, save: (m, v) => update({ ...latest.current, fx: { ...latest.current.fx, [m]: v } }), now: !multi && src.fx && holding ? { id: def.id, use: setMoney } : null }} />}
       {showModes && <ModeDialog mode={mode} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: openMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onComp={() => { setShowModes(false); setShowComp(true); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
-      {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} onClose={() => setShowComp(false)} />}
+      {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} hello={hello} inMarket={!!arena} master={isOrganizer} onHello={h => onHello?.(h)} onOpen={openArena} onMaster={() => { setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
       {showSettings && <SettingsDialog def={def} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}

@@ -1,9 +1,13 @@
 // Time zones (0.39.0): offsets from the time zone database at the moment itself, also for clock changes in past and future years
 import { describe, expect, it } from 'vitest';
-import { clockText, dateText, offsetAt, offsetText, shownZone, showZone, utcOf, wallOf, zoneLabel } from '../src/core/time';
+import { clockText, dateText, offsetAt, offsetText, shownZone, showZone, utcOf, wallOf, zoneLabel, zoneText } from '../src/core/time';
 
 const NY = 'America/New_York', IN = 'Asia/Kolkata';
 describe('time zones', () => {
+  it('a sentence that names a time of the market is read in the player\'s zone (0.45.0)', () => {
+    const N = 'America/New_York', K = 'Asia/Kolkata'; showZone(K); expect(zoneText('Market Lab: big news, expected at 09:32. The direction is not known.', N, '2026-12-23')).toBe('Market Lab: big news, expected at 20:02. The direction is not known.'); expect(zoneText('from 09:32.', N, '2026-07-01')).toBe('from 19:02.'); expect(zoneText('It opens on 23 Dec at 09:30 (New York time).', N, '2026-12-23')).toBe('It opens on 23 Dec at 09:30 (New York time).'); expect(zoneText('Day 1 begins at 09:15.', K, '2026-12-23')).toBe('Day 1 begins at 09:15.'); expect(zoneText('filled at 09:32:15, at 24,085.97', N, '2026-12-23')).toBe('filled at 09:32:15, at 24,085.97');
+    showZone(N); expect(zoneText('Day 1 begins at 09:15.', K, '2026-12-23')).toBe('Day 1 begins at 22:45.'); expect(zoneText('expected at 09:32', N, '2026-12-23')).toBe('expected at 09:32'); showZone(K);
+  });
   it('New York is UTC-5 in winter and UTC-4 in summer, Kolkata always UTC+5:30', () => {
     expect(zoneLabel(NY, Date.UTC(2026, 11, 22))).toBe('(UTC-5) New York'); expect(zoneLabel(NY, Date.UTC(2026, 6, 1))).toBe('(UTC-4) New York'); for (const m of [0, 6, 11]) expect(zoneLabel(IN, Date.UTC(2026, m, 5))).toBe('(UTC+5:30) Kolkata'); expect(offsetText(0)).toBe('UTC+0');
   });

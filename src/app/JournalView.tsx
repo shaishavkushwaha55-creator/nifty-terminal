@@ -1,5 +1,5 @@
 // Journal workspace (R4): every closed paper trade, the user's review of it, and the numbers across trades.
-// 0.28.0: two books, the paper (or Multiplayer) account and Bar Replay, with the same review, numbers and breakdown.
+// 0.28.0: two books, the paper (or Multiplayer) account and Bar Replay, with the same review, numbers and breakdown. 0.45.0: and every finished competition.
 import { FeeTable } from './Charges';
 import { useMemo, useState } from 'react';
 import type { ClosedTrade } from '../core/data/SimSource';
@@ -11,11 +11,14 @@ import type { Journal } from './useJournal';
 import { f2, inr, sgn, usd } from './format';
 import { HOME_ZONE, shownStamp } from '../core/time';
 
-export type BookId = 'paper' | 'replay';
+export type BookId = 'paper' | 'replay' | 'past';
 /** One book: its trades (newest first), the reviews, and the stops planned at each fill (NIFTY points). */
 export interface Book { trades: ClosedTrade[]; journal: Journal; stops: Record<number, number>; /** the number shown for a trade */ no: (t: ClosedTrade) => number }
+/** The finished competitions this player was in, and the one that is open: its market, its dates, its book (null: not here yet, msg says why). */
+export interface PastChoice { list: { id: string; label: string }[]; id: string | null; msg: string; name: string; when: string; market: string; fx: boolean; zone: string; book: Book | null }
+const NO_BOOK: Book = { trades: [], journal: { entries: {}, loaded: false, msg: '', edit() { /* */ }, applyRemote: () => false }, stops: {}, no: t => t.id };
 interface Props {
-  books: Record<BookId, Book>; book: BookId; onBook: (b: BookId) => void;
+  books: Record<'paper' | 'replay', Book>; book: BookId; onBook: (b: BookId) => void; past?: PastChoice; onPast?: (id: string | null) => void;
   sel: number | null; onSel: (id: number | null) => void;
   chargesInPnl: boolean; onCharges: (on: boolean) => void; download: (name: string, text: string, mime: string) => void;
   /** Multiplayer (0.25.0): the badge says MULTI; each competition has its own journal. */
@@ -29,8 +32,9 @@ const pnlClass = (v: number | null) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 
 const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 
-export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInPnl, onCharges, download, multi, name = 'NIFTY', fx = false, zone = HOME_ZONE, onOpenReplay }: Props) {
-  const { trades, journal, stops, no } = books[book], replay = book === 'replay', { loaded } = journal;
+export function JournalView({ books, book, onBook, past, onPast, sel: selId, onSel, chargesInPnl, onCharges, download, multi, name: liveName = 'NIFTY', fx: liveFx = false, zone: liveZone = HOME_ZONE, onOpenReplay }: Props) {
+  const P = book === 'past' && past?.id ? past : null, name = P ? P.market : liveName, fx = P ? P.fx : liveFx, zone = P ? P.zone : liveZone, replay = book === 'replay';
+  const { trades, journal, stops, no } = P ? P.book ?? NO_BOOK : books[replay ? 'replay' : 'paper'], { loaded } = journal;
   const entries = useMemo(() => withStops(journal.entries, stops), [journal.entries, stops]);      // for the numbers; a review keeps only what was typed
   const [filter, setFilter] = useState<'all' | 'todo'>('all');
   const [brk, setBrk] = useState<'setup' | 'rules' | 'mistakes'>('setup');
@@ -38,18 +42,20 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
   const stats = useMemo(() => journalStats(trades, entries, chargesInPnl), [trades, trades.length, entries, chargesInPnl]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = filter === 'todo' ? trades.filter(t => !entries[t.id]?.reviewedAt) : trades;
   const t = trades.find(x => x.id === sel) ?? null;
-  const csv = () => download(`maarg-${fx ? name.toLowerCase() + '-' : ''}${replay ? 'replay' : multi ? 'multiplayer' : 'paper'}-journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl, no, name), 'text/csv'), fees = fx ? 'commission' : 'charges';
+  const csv = () => download(`maarg-${P ? (P.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'competition') + '-' : ''}${fx ? name.toLowerCase() + '-' : ''}${P ? '' : replay ? 'replay-' : multi ? 'multiplayer-' : 'paper-'}journal-${new Date().toISOString().slice(0, 10)}.csv`, journalCsv(trades, entries, chargesInPnl, no, name), 'text/csv'), fees = fx ? 'commission' : 'charges';
   const head = (
     <div className="head j-head"><h2>Journal</h2>
       <div className="seg" role="group" aria-label="Which trades">
-        <button className={!replay ? 'on' : ''} aria-pressed={!replay} onClick={() => onBook('paper')}>{multi ? 'Multiplayer' : 'Paper'} ({books.paper.trades.length})</button>
+        <button className={!replay && !P ? 'on' : ''} aria-pressed={!replay && !P} onClick={() => onBook('paper')}>{multi ? 'Multiplayer' : 'Paper'} ({books.paper.trades.length})</button>
         <button className={replay ? 'on' : ''} aria-pressed={replay} onClick={() => onBook('replay')}>Replay ({books.replay.trades.length})</button>
       </div>
-      <span className={'pill sim' + (replay ? ' rp' : multi ? ' multi' : '')}>{replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'}</span></div>);
+      {past && past.list.length > 0 && <select className={'j-past' + (P ? ' on' : '')} aria-label="Finished competitions" value={P ? past.id! : ''} onChange={e => onPast?.(e.target.value || null)}>
+        <option value="">Finished competitions ({past.list.length})</option>{past.list.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select>}
+      <span className={'pill sim' + (P ? ' multi' : replay ? ' rp' : multi ? ' multi' : '')}>{P ? 'OVER' : replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'}</span></div>);
 
   if (!trades.length) return (
     <div className="journal empty"><section className="card" aria-label="Journal numbers">{head}
-      <p className="note">{replay
+      <p className="note">{P ? (P.book ? `You closed no trades in ${P.name}.` : P.msg || 'Loading its trades…') : replay
         ? 'No closed replay trades yet. Start a Bar Replay (Replay button above the chart, or right-click a candle), trade it like the live market, and every closed trade appears here: win rate, R, and the breakdown by CL1, CL2 and CL3.'
         : 'No closed paper trades yet. Place a trade in the side panel (Trade), close it, and it appears here with its result. You can then review it step by step.'}</p></section></div>
   );
@@ -71,7 +77,7 @@ export function JournalView({ books, book, onBook, sel: selId, onSel, chargesInP
               sub={stats.rTrades ? `${stats.rTrades} trade${stats.rTrades === 1 ? '' : 's'} with a planned SL · avg ${sgn(stats.avgR!)}R` : replay ? `Trade a patch, or add a ${name} stop, to see R` : 'Add a planned SL to see R'} />
           </div>
           <Breakdown view={brk} onView={setBrk} rows={brk === 'setup' ? bySetup(trades, entries, chargesInPnl) : brk === 'rules' ? byRules(trades, entries, chargesInPnl) : byMistake(trades, entries, chargesInPnl)} />
-          <p className="note">{replay ? 'Bar Replay of the simulated market: every replay together.' : multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
+          <p className="note">{P ? `${P.name}, ${P.when}: a finished competition in a simulated market. You can still write and change your reviews.` : replay ? 'Bar Replay of the simulated market: every replay together.' : multi ? 'Multiplayer: a simulated market shared by the players.' : 'Simulated market.'} These numbers are practice results: they show how you execute each setup, they do not prove an edge in the real market. Small samples can mislead.</p>
         </section>
 
         <section className="card j-list" aria-label="Closed trades">

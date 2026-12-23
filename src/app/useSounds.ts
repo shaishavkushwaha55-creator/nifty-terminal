@@ -44,11 +44,13 @@ export function useTradeSounds(src: SimSource | null, tickKey: string) {
 
 /** Is the margin low? It becomes low below 70% of what the positions need, and stays so until it is above 85% again. */
 export function marginLow(was: boolean, b: { need: number; equity: number } | null | undefined): boolean { if (!b || !(b.need > 0)) return false; const part = b.equity / b.need; return part < MARGIN_LOW || (was && part < MARGIN_FINE); }
-/** Margin of a competition: a word and a sound when it becomes low, once until it is fine again. */
-export function useMarginWarning(arena: ArenaFeed | null, tickKey: number, say: (text: string) => void) {
+/** The margin of an account that has one: a competition's, or a private market's or replay's in a market with a fixed margin (NAS100, 0.44.1). */
+export function marginOf(arena: ArenaFeed | null, src: Pick<SimSource, 'marginAccount'> | null | undefined): { need: number; equity: number } | null { if (arena) return arena.bal ?? null; const a = src?.marginAccount(); return a ? { need: a.used, equity: a.equity } : null; }
+/** Margin: a word and a sound when it becomes low, once until it is fine again. */
+export function useMarginWarning(arena: ArenaFeed | null, src: SimSource | null | undefined, key: string | number, say: (text: string) => void) {
   const low = useRef(false); useEffect(() => {
-    const b = arena?.bal, now = marginLow(low.current, b); if (now && !low.current) { sound('margin'); say(`Margin low: your equity covers ${Math.max(0, Math.round(b!.equity / b!.need * 100))}% of the margin. Below 50% the exchange closes your positions.`); } low.current = now;
-  }, [arena, tickKey]);      // eslint-disable-line react-hooks/exhaustive-deps
+    const b = marginOf(arena, src), now = marginLow(low.current, b); if (now && !low.current) { sound('margin'); say(`Margin low: your equity covers ${Math.max(0, Math.round(b!.equity / b!.need * 100))}% of the margin. Below 50% the exchange closes your positions.`); } low.current = now;
+  }, [arena, src, key]);      // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /** What happens around a competition: requests, roles, opening, countdown, end. */

@@ -46,6 +46,12 @@ export function momentOf(stamp: string, zone: string, near: number): number | nu
   if (x[3]) return at(2000 + Number(x[3])); const u = at(y0); return u > near + 86_400_000 ? at(y0 - 1) : u;
 }
 /** The same in the zone the player reads. In the market's own zone it is left as it was written. */
+/** A sentence that names a time of the day in a market's own zone ("news is expected at 09:32"), as this player reads it (0.45.0). day: the date there, yyyy-mm-dd.
+ *  A time that says its zone itself ("at 09:30 (New York time)") stays. */
+export function zoneText(text: string, zone: string, day: string): string {
+  if (shown === zone) return text; const [y, mo, d] = day.split('-').map(Number);
+  return text.replace(/\b(at|from) ([01]\d|2[0-3]):([0-5]\d)(?![\d:]| \()/g, (_, w: string, h: string, mi: string) => `${w} ${clockText(utcOf(zone, y, mo, d, Number(h) * 60 + Number(mi)))}`);
+}
 export function shownStamp(stamp: string, zone: string, near?: number | null, at?: number | null): string {
   if (shown === zone) return stamp; near ??= Date.now() + 365 * 86_400_000; const u = at ?? momentOf(stamp, zone, near); return u == null ? stamp : `${dateText(u, / '\d\d /.test(stamp))} ${clockText(u)}`;
 }

@@ -10,7 +10,7 @@ import type { SimSource } from '../core/data/SimSource';
 import { shownStamp } from '../core/time';
 import { MARKETS, type MarketId } from '../core/markets';
 import { realNow } from './ArenaControl';
-import { dayYear, f2, inr, inrWords, lots1, sgn } from './format';
+import { dayYear, f2, inr, inrWords, lots1, opensWords, sgn } from './format';
 import { useDialog } from './inputs';
 
 const SPC = 20;
@@ -64,8 +64,8 @@ export function ArenaStrip({ feed, master, onOpen, onResults }: { feed: ArenaFee
 }
 
 // ================================================================ the window: join, my place, past competitions
-interface DlgProps { gate: Gateway; hello: Hello | null; inMarket: boolean; master: boolean; onHello: (h: Hello | null) => void; onOpen: () => void; onMaster: () => void; onClose: () => void; code?: string; /** open the results of this competition at once */ record?: string }
-export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onMaster, onClose, code: given = '', record }: DlgProps) {
+interface DlgProps { gate: Gateway; hello: Hello | null; inMarket: boolean; master: boolean; onHello: (h: Hello | null) => void; onOpen: () => void; onMaster: () => void; onClose: () => void; code?: string; /** open the results of this competition at once */ record?: string; /** 0.45.0: who is looking, and the way to his trades of a finished competition in the journal */ me?: string; onReview?: (id: string) => void }
+export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onMaster, onClose, code: given = '', record, me, onReview }: DlgProps) {
   const dlg = useDialog(onClose), [code, setCode] = useState(given), [role, setRole] = useState<Role>('retail'), [busy, setBusy] = useState(false), [msg, setMsg] = useState<Reply | null>(null), [past, setPast] = useState<PastItem[] | null>(null), [rec, setRec] = useState<Rec | null>(null);
   const openRec = (id: string) => askArena(gate, { open: id }).then(r => { const x = (r as unknown as { record: Rec | null }).record; if (x) setRec(x); else setMsg({ ok: false, msg: 'This record could not be opened.' }); }).catch(e => setMsg({ ok: false, msg: (e as Error).message }));
   useEffect(() => { if (record) void openRec(record); }, [record]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,7 +73,7 @@ export function CompDialog({ gate, hello, inMarket, master, onHello, onOpen, onM
   const act = async (m: Record<string, unknown>) => { if (busy) return; setBusy(true); setMsg(null); try { const r = await sendArena(gate, m); onHello(r.hello); setMsg(r.r ?? null); } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); } finally { setBusy(false); } };
   const h = hello && hello.st !== 'ended' ? hello : null, inIt = !!h?.me;
   useEffect(() => { if (hello?.me) setMsg(m => (m && /request/i.test(m.msg ?? '') ? null : m)); }, [hello?.me?.role]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (rec) return <Record rec={rec} onBack={() => setRec(null)} onClose={onClose} />;
+  if (rec) return <Record rec={rec} onBack={() => setRec(null)} onClose={onClose} onReview={onReview && rec.accounts.some(a => a.uid === me && a.closed.length > 0) ? () => onReview(rec.id) : undefined} />;
   if (record && !msg) return <div className="overlay"><div className="dialog comp" role="dialog" aria-modal="true" aria-label="Results" tabIndex={-1} ref={dlg}><div className="dialog-head"><h2>Results</h2><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div><div className="comp-body"><p className="note">Loading the results…</p></div></div></div>;
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -113,7 +113,7 @@ export function RolePick({ value, onChange, roles = ROLE_LIST, market }: { value
 }
 
 interface Rec { id: string; name: string; /** absent: NIFTY */ market?: MarketId; start: string; price0: number; /** the price at the end */ last?: number; created: number; ended: number; days: { date: string; open: number; close: number }[]; results: Row[]; flows: { k: string; name: string; v: number }[]; pot?: [number, number | null]; accounts: { uid: string; name: string; id: string; role: Role; cap: number; charges: number; closed: Closed[] }[] }
-function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClose: () => void }) {
+function Record({ rec, onBack, onClose, onReview }: { rec: Rec; onBack: () => void; onClose: () => void; onReview?: () => void }) {
   const dlg = useDialog(onClose), [who, setWho] = useState(rec.accounts[0]?.uid ?? ''), A = rec.accounts.find(a => a.uid === who), def = MARKETS[rec.market ?? 'nifty'], parts = def.money === '₹' ? 1 : Math.round(1 / def.lotStep);      // the server keeps sizes in the smallest order
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -122,7 +122,7 @@ function Record({ rec, onBack, onClose }: { rec: Rec; onBack: () => void; onClos
         <div className="comp-body">
           <p className="muted">{span(rec.created, rec.ended)} · {rec.days.length || 'less than 1'} market day{rec.days.length > 1 ? 's' : ''} · {def.name} from {inr(rec.price0).slice(1)}{rec.last ? ` to ${inr(rec.last).slice(1)}` : ''}</p>
           <Ranking rows={rec.results} /><h3>Where the money went</h3><Flows flows={rec.flows} pot={rec.pot} />
-          {rec.accounts.length > 0 && <><div className="row-gap tight"><h3>Trades</h3>{rec.accounts.length > 1 && <select aria-label="Player" value={who} onChange={e => setWho(e.target.value)}>{rec.accounts.map(a => <option key={a.uid} value={a.uid}>{a.name} ({a.id})</option>)}</select>}</div>
+          {rec.accounts.length > 0 && <><div className="row-gap tight"><h3>Trades</h3>{onReview && <button className="btn small" onClick={onReview} title="Your own trades with your notes: entry type, rules, mistakes, R">Review mine in the Journal</button>}{rec.accounts.length > 1 && <select aria-label="Player" value={who} onChange={e => setWho(e.target.value)}>{rec.accounts.map(a => <option key={a.uid} value={a.uid}>{a.name} ({a.id})</option>)}</select>}</div>
             {!A?.closed.length ? <p className="note">No closed trades.</p> : <div className="table-box"><table className="mc-table"><thead><tr><th scope="col">Closed</th><th scope="col">Contract</th><th scope="col">Lots</th><th scope="col">Entry → exit</th><th scope="col">After {def.options ? 'charges' : 'commission'}</th></tr></thead><tbody>{A.closed.slice(0, 200).map(c => <tr key={c.id}><td className="mono">{shownStamp(c.closedAt, def.zone, Date.parse(rec.days[rec.days.length - 1]?.date ?? '') || null)}</td><th scope="row">{c.name.replace('NIFTY ', '')}</th><td className="mono">{c.dir > 0 ? '' : '−'}{lots1(c.lots / parts)}</td><td className="mono">{f2(c.entry)} → {f2(c.exit)}</td><td className={'mono ' + cls(c.gross - c.charges)}>{inr(c.gross - c.charges)}</td></tr>)}</tbody></table></div>}</>}
         </div>
       </div>
@@ -153,7 +153,7 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
     <section className="card" aria-label="My place">
       <div className="head"><h2>{v.name}</h2><span className={'pill ' + (v.st === 'live' && v.until == null ? 'open' : 'closed')}>{v.st === 'live' && v.until != null ? 'Market closed' : stateWord({ st: v.st } as Hello)}</span></div>
       <dl className="kv">
-        <dt>Market</dt><dd>{feed.symbol} · {v.st === 'live' ? (v.until != null ? lab.text.replace(/^(MARKET )?CLOSED · /, '') : `day ${k + 1}, ${stepTime(feed.src, v.G)}${v.speed > 1 ? ` · ${v.speed}x speed` : ''}`) : lab.text}</dd>
+        <dt>Market</dt><dd>{feed.symbol} · {v.st === 'live' ? (v.until != null ? opensWords(lab.text) : `day ${k + 1}, ${stepTime(feed.src, v.G)}${v.speed > 1 ? ` · ${v.speed}x speed` : ''}`) : lab.text}</dd>
         {role && <><dt>My role</dt><dd>{ROLES[role].name}</dd></>}
         {a && b && role && <><dt>Capital</dt><dd className="mono">{inrWords(a.cap)}</dd><dt>Equity now</dt><dd className="mono">{inr(b.equity)}</dd>{b.need > 0 && <><dt>Margin in use</dt><dd className="mono">{inr(b.need)}</dd></>}<dt>Free to trade</dt><dd className="mono">{inr(b.free)}</dd></>}
         {me && <><dt>Result</dt><dd className={'mono ' + cls(me.ret)}>{ret(me.ret)}{me.n > 0 ? ` · rank ${me.rank}` : ''}</dd></>}
@@ -162,7 +162,7 @@ export function CupTab({ feed, onAsk }: { feed: ArenaFeed; onAsk: () => void }) 
     </section>
     <section className="card" aria-label="Ranking"><div className="head"><h2>Ranking</h2><span className="muted small">% on own capital</span></div><Ranking rows={feed.rows} me={feed.uid} /></section>
     <section className="card" aria-label="News"><div className="head"><h2>News</h2></div>
-      {!news.length ? <p className="note">Nothing yet.</p> : <ol className="lab-events">{news.slice(0, all ? 100 : 8).map(f => <li key={f.n}><span className="mono muted">{f.step ? stepTime(feed.src, f.step, k) : ''}</span> <b>{NEWS[f.k] ?? f.k}</b><div>{f.text}</div></li>)}</ol>}
+      {!news.length ? <p className="note">Nothing yet.</p> : <ol className="lab-events">{news.slice(0, all ? 100 : 8).map(f => <li key={f.n}><span className="mono muted">{f.step ? stepTime(feed.src, f.step, k) : ''}</span> <b>{NEWS[f.k] ?? f.k}</b><div>{feed.newsText(f)}</div></li>)}</ol>}
       {news.length > 8 && <button className="link-btn" onClick={() => setAll(x => !x)}>{all ? 'Show fewer' : `Show all ${news.length}`}</button>}</section>
     <section className="card" aria-label="Where the money went"><div className="head"><h2>Where the money went</h2></div><Flows flows={feed.flows} pot={v.pot} /><p className="note">Since the start. Nothing is created or lost: what one side wins, others have paid. Bots pay no charges.</p></section>
     <p className="note">One simulated market for everybody, run by the server. It is not real {feed.symbol} data, and results here do not prove an edge in the real market.</p>

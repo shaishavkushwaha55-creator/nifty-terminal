@@ -9,7 +9,7 @@ import { worldOf } from '../src/core/arena/world';
 import { MARKETS, dayAt, fxDefaults, isOpenDay, offsetOf, openMs, ruleOffset, sessionAt, sessionOf, zoneSource } from '../src/core/markets';
 import { dateOfDay } from '../src/core/mp/tape';
 import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
-import { offsetAt, utcOf } from '../src/core/time';
+import { offsetAt, showZone, utcOf } from '../src/core/time';
 import { FUT, at, boss, buy, cup, nas, sell, who } from './arenaCup';
 import { loadGatekeeper } from './gasMock';
 
@@ -147,6 +147,13 @@ describe('on the server and on the screens', () => {
   it('the server asks Google\'s time zone database, once for a date, and gets the same openings', async () => {
     const w = await world({ hours: 'real', go: false }), n0 = w.g.stats.zones; expect(n0).toBeGreaterThan(0); w.ar(w.admin, null, null); w.ar(w.admin, null, { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 1 }); expect(w.g.stats.zones - n0).toBeLessThan(12); const h = w.host(); expect(h.s.clock.until === null || h.s.clock.until === openMs(N, h.W.date((h as any).dayNo))).toBe(true);
   });
+  it('announcements name the time as this player reads it, also after he changes his zone', async () => {
+    const w = await world({ myRole: 'lab' }, NY('2026-12-23', 8)), f = (await ArenaFeed.open(w.gate(w.admin), 'dev1', w.uid(w.admin)))!; for (let i = 0; i < 6; i++) { w.g.clock.t += 2500; await f.poll(); } expect(await f.send({ a: 'tool', t: 'lab', ev: 'bigNews', dir: 1 })).toMatchObject({ ok: true }); await f.poll(); const x = f.feed.find(y => /expected at/.test(y.text))!; expect(x.text).toMatch(/expected at 09:3\d\./); expect(f.newsText(x)).toMatch(/expected at 20:0\d\./); showZone('America/New_York'); expect(f.newsText(x)).toBe(x.text); showZone('Asia/Kolkata');
+  });
+  it('between two days: closed, with the next opening on the market\'s own clock; a short day before Christmas and the weekend', async () => {
+    const w = await world({ speed: 10, myRole: 'retail' }, NY('2026-12-23', 10)), f = (await ArenaFeed.open(w.gate(w.admin), 'dev1', w.uid(w.admin)))!, seen = new Set<string>(); for (let i = 0; i < 2600 && seen.size < 2; i++) { w.g.clock.t += f.view.G % 7800 > 7500 || (f.view.G > 7800 && f.view.G % 7800 > 3900) ? 3000 : 20_000; await f.poll(); if (f.view.until != null) { seen.add(f.label().text.replace(/ · in .*/, '')); expect(f.label().text).toMatch(/ · in [01]:\d\d$/); } }
+    expect([...seen]).toEqual(['CLOSED · Thu 24 Dec, 20:00', 'CLOSED · Mon 28 Dec, 20:00']);
+  }, 60_000);
   it('a screen shows the server\'s candles and contracts, its account in lots and dollars; one from before this version gets no picture', async () => {
     const w = await world({ speed: 5 }), a = w.reg('RAHU1234', 'Rahul'), code = w.ar(w.admin, null, { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 1 }).view.master.code; expect(w.ar(a, { a: 'join', code }).r.ok).toBe(true); expect(w.ar(a, null, null).view).toBeNull();
     const f = (await ArenaFeed.open(w.gate(a), 'dev1', w.uid(a)))!; expect(f.src.def.id).toBe('nas100'); expect(f.src.fx).toMatchObject({ rate: RATE, margin: 0.05, min: 0.1, max: 72_000 }); expect(f.src.mk.M.length).toBeGreaterThan(400_000);

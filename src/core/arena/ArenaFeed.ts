@@ -8,8 +8,8 @@ import { SimSource } from '../data/SimSource';
 import type { TapeEngine } from '../mp/TapeEngine';
 import { accountToLocal, instToServer, type FeedStatus } from '../mp/MultiFeed';
 import { decodeSteps } from '../mp/tape';
-import { MARKETS, openNow, type FxPrefs, type MarketId } from '../markets';
-import { WD, cityOf, clockText, dateText, shownZone, wallOf } from '../time';
+import { MARKETS, dayAt, openMs, openNow, type FxPrefs, type MarketId } from '../markets';
+import { WD, cityOf, clockText, dateText, shownZone, wallOf, zoneText } from '../time';
 import { SPC } from './engine';
 import { openHeat } from './flow';
 import { historyEnd, tapeFor } from './history';
@@ -40,8 +40,9 @@ export const WORDS: Record<string, string> = {
 };
 /** Prices in the server's sentences get their comma: 24,085.97. */
 const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
+/** Answers name times in the market's own zone; here they become this player's (0.45.0). The news keeps the market's times until it is shown (newsText): he may change his zone. */
 export const askArena = (gate: Gateway, q: Record<string, unknown> = {}) => gate.call<Answer & Record<string, unknown>>('ar', q).then(r => {
-  if (r.r?.msg) r.r.msg = say(r.r.msg); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
+  const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r;
 });
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -127,7 +128,7 @@ export class ArenaFeed {
     if (v.fx && this.src.fx && v.fx.fee !== this.src.fx.fee) this.src.setMoney({ fee: v.fx.fee }, true); if (first) this.src.advance(this.eng.waiting);
     if (flow) { const b = flow.k * this.W.DAY + flow.from; flow.f.forEach((t, i) => this.eng.setFlow(b + i, t, flow.h[i])); this.cur.F = b + flow.f.length; this.eng.flowNow = { at: this.cur.F, foot: flow.now }; this.eng.book = this.eng.heat(openHeat(flow.book)); }
     const at = this.eng.next; this.cur.G = at.day * D + at.step;
-    if (feed?.length) { this.cur.fn = feed[feed.length - 1].n; this.feed = [...this.feed, ...feed].slice(-200); if (!first) for (const f of feed.slice(-3)) if (f.k === 'ctl' || f.k === 'comp' || f.k === 'margin') this.onNews(f.text, 'all'); }
+    if (feed?.length) { this.cur.fn = feed[feed.length - 1].n; this.feed = [...this.feed, ...feed].slice(-200); if (!first) for (const f of feed.slice(-3)) if (f.k === 'ctl' || f.k === 'comp' || f.k === 'margin') this.onNews(this.newsText(f), 'all'); }
     if (board) { this.cur.bn = v.bn!; this.rows = board; } if (flows) this.flows = flows; if (master) this.master = this.W.parts === 1 ? master : { ...master, players: master.players.map(p => ({ ...p, held: { ...p.held, fut: this.lots(p.held.fut) } })) };
     if (bal) { this.bal = bal.take == null ? bal : { ...bal, take: this.lots(bal.take) }; this.src.remoteFree = bal.free; }
     if (acct0) {
@@ -164,23 +165,26 @@ export class ArenaFeed {
   private wake = () => { if (document.visibilityState === 'visible' && !this.stopped) void this.poll(); };
   stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
 
+  /** A line of the news with its times as this player reads them (0.45.0). */
+  newsText(f: Feed) { return zoneText(f.text, this.W.def.zone, this.W.date(Math.floor((f.step ?? this.view.G) / this.W.steps))); }
   /** It opens and closes with the real market. */
   get real() { return this.mp.hours === 'real'; }
-  /** "Thu 24 Dec, 20:00 (Kolkata time)": when the real market opens again, in the time this player reads. */
-  opensText() { const u = this.view.until; if (u == null) return ''; const w = wallOf(shownZone(), u); return `${WD[w.wd]} ${dateText(u)}, ${clockText(u)} (${cityOf(shownZone())} time)`; }
+  /** "Thu 24 Dec, 20:00": when the next market day opens, in the time this player reads. With real hours that moment itself, else the time on the market's own clock (0.44.1). */
+  nextOpen() { const v = this.view; if (v.until == null) return ''; const u = this.real ? v.until : openMs(this.W.def, this.W.date(Math.floor(v.G / this.W.steps))), w = wallOf(shownZone(), u); return `${WD[w.wd]} ${dateText(u)}, ${clockText(u)}`; }
+  opensText() { const t = this.nextOpen(); return t && `${t} (${cityOf(shownZone())} time)`; }
   /** Milliseconds until the next market day opens (between two days). */
   toOpen() { return this.view.until == null ? null : Math.max(0, this.view.until - (Date.now() + this.skew)); }
   label(): { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } {
     const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Not open yet' }; if (v.st === 'paused') return { state: 'closed', text: 'CLOSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
-    if (v.until != null && this.real) return { state: 'closed', text: `MARKET CLOSED · opens ${this.opensText().replace(/ \(.*/, '')}` };
-    if (v.until != null) { const s = Math.ceil((this.toOpen() ?? 0) / 1000); return { state: 'closed', text: `CLOSED · next day in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; }
+    if (v.until != null && this.real) return { state: 'closed', text: `MARKET CLOSED · opens ${this.nextOpen()}` };
+    if (v.until != null) { const s = Math.ceil((this.toOpen() ?? 0) / 1000); return { state: 'closed', text: `CLOSED · ${this.nextOpen()} · in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; }
     return { state: 'live', text: 'LIVE', extra: v.speed > 1 ? v.speed + 'x' : '' };
   }
   /** Why no order can be sent now. */
   get closedText(): string {
     if (this.status === 'error') return 'Reconnecting… Orders wait until the server answers.'; const v = this.view;
     if (!this.hello?.me) return this.hello?.out === 'removed' ? 'The Master removed you from this competition. You can still watch it.' : 'You manage this competition but do not play in it. Give yourself a role in Master Control to trade.';
-    return v.st === 'lobby' ? 'The market is not open yet. The Master opens it for everybody in the same moment.' : v.st === 'paused' ? 'The Master closed the market. Positions and orders stay as they are; it opens again for everybody in the same moment.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? (this.real ? `The ${this.W.name} market is closed. It opens ${this.opensText()}.` : 'The market is closed. The next market day opens in a moment.') : 'The market opens in a moment.';
+    return v.st === 'lobby' ? 'The market is not open yet. The Master opens it for everybody in the same moment.' : v.st === 'paused' ? 'The Master closed the market. Positions and orders stay as they are; it opens again for everybody in the same moment.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? (this.real ? `The ${this.W.name} market is closed. It opens ${this.opensText()}.` : `The ${this.W.name} market is closed. The next day opens ${this.opensText()}, in a moment.`) : 'The market opens in a moment.';
   }
 }
 export type { Closed, Feed, Row, Tools };

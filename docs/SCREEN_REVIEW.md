@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.45.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -59,7 +59,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 |---|---|---|
 | Summary, breakdown (CL1/CL2/CL3, rules, mistakes), CSV | Keep | Win rate ke saath range bhi, taaki 5 trades se dhokha na ho. |
 | Har trade ka review (Bias, PDA, HTF Friction, Gann Box…) | Keep | Aapki terminology wahi hai. |
-| Khatam competition ke trades | Improve | Record mein trades hain, par unka review Journal mein ek din baad nahi khulta. Agla kaam. |
+| Khatam competition ke trades | Improve ✓ | 0.45.0: Journal mein "Finished competitions" ki list. Trades, numbers aur aapke review sab khulte hain, aur baad mein bhi likh sakte ho. Results window mein bhi button hai. |
 
 ## Settings
 
@@ -109,6 +109,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Master Control → Competition: Market, Hours (0.44.0) | Naya ✓ | Competition NIFTY ya NAS100 mein. "Any time": aap kholte ho, aap band karte ho. "With the real market": asli market ke time par khud khulta aur band hota hai. Server version 9 ke baad. |
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
+| NAS100 (SIM): margin warning (0.45.0) | Naya ✓ | Equity margin ke 70% se neeche aate hi awaaz aur ek line. 50% par sab band hota hai, isliye pehle bata deta hai. |
 | Daam ki patti par labels (0.43.0) | Improve ✓ | Paas-paas ke daam ab ek doosre ko nahi dhakte. |
 | Liquidity heatmap (0.36.0) | Naya ✓ | Indicators window mein. Sirf woh level chamakta hai jahan aam se zyada lots khade hain; baaki dheema neela. |
 | Footprint (order flow candle) (0.36.0) | Improve ✓ | Ab Multiplayer mein bhi. Numbers saaf padhe jaate hain; 3 guna ya zyada wala side bhara hua dikhta hai. |

@@ -766,7 +766,7 @@ button.chip.save { font: inherit; font-size: 11.5px; cursor: pointer; } button.c
 .file-btn.off { opacity: 0.5; pointer-events: none; }
 
 /* Replay journal and quick marks (0.28.0) */
-.j-head { flex-wrap: wrap; row-gap: 6px; } .j-head .pill { margin-left: auto; }
+.j-head { flex-wrap: wrap; row-gap: 6px; } .j-head .pill { margin-left: auto; } .j-past { height: 32px; max-width: min(300px, 100%); border-radius: 8px; border: 1px solid var(--line2); background: var(--raised); padding: 0 8px; font-size: 12.5px; } .j-past.on { border-color: var(--iris); }
 .tm { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tm .seg button { min-height: 28px; padding: 0 9px; font-size: 12px; }
 .tm .link-btn, .tm-tag { font-size: 12px; padding: 2px 4px; }
