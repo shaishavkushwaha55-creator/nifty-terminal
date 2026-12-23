@@ -21,7 +21,7 @@ export type Desk = 'om' | 'bp' | 'hg' | 'nz' | 'rt';
 export const DESKS: Desk[] = ['om', 'bp', 'hg', 'nz', 'rt'];
 export interface OptInst { type: 'CE' | 'PE'; K: number; exp: number }
 /** What the option market has to know of the market around it, at this moment. */
-export interface OptWorld { spot(): number; /** at-the-money volatility, and how options are priced here */ iv(): number; model(): OptModel; quote(i: OptInst): OptQuote; /** the expiries listed at minute m of the day (in its last one, today's is no longer among them) */ expiries(m: number): { d: number; monthly: boolean }[] }
+export interface OptWorld { spot(): number; /** at-the-money volatility, and how options are priced here */ iv(): number; model(): OptModel; quote(i: OptInst): OptQuote; /** the price a contract traded at last (0.51.0); absent: the middle of its bid and ask */ last?(i: OptInst): number; /** the expiries listed at minute m of the day (in its last one, today's is no longer among them) */ expiries(m: number): { d: number; monthly: boolean }[] }
 
 export interface OptData {
   v: 1; rs: number;
@@ -199,7 +199,7 @@ export class OptionMarket {
   lotsOf(i: OptInst) { return this.d.c[keyOf(i)]?.[0] ?? 0; }
   /** What the options have brought each desk, in ₹, with its positions at the price now. */
   worth(): Record<Desk, number> {
-    const v = [0, 0, 0, 0, 0], out = {} as Record<Desk, number>; for (const k in this.d.c) { const r = this.d.c[k]; if (r[1] || r[2] || r[3] || r[4] || r[5]) { const p = this.w.quote(open(k)).ltp; for (let g = 0; g < 5; g++) v[g] += r[1 + g] * p; } }
+    const v = [0, 0, 0, 0, 0], out = {} as Record<Desk, number>; for (const k in this.d.c) { const r = this.d.c[k]; if (r[1] || r[2] || r[3] || r[4] || r[5]) { const i = open(k), p = this.w.last ? this.w.last(i) : this.w.quote(i).ltp; for (let g = 0; g < 5; g++) v[g] += r[1 + g] * p; } }
     DESKS.forEach((g, n) => { out[g] = (v[n] + this.d.cash[g] / 20) * this.lot; }); return out;
   }
   /** Expiries of which anything is still held. */

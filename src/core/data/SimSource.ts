@@ -80,7 +80,7 @@ export class SimSource implements DataSource {
     this.mk = market ? market : multi
       ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices })
       : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
-    if (this.mk.A.fx) this.priceStep = this.mk.def.step; if (!multi) this.mk.within?.(() => this.since);
+    if (this.mk.A.fx) this.priceStep = this.mk.def.step; if (!multi && !market) this.mk.within?.(() => this.since);      // not a Bar Replay: it stands on the same market, whose clock goes on by itself
   }
   /** Which market this is: its name, hours, money and rules (0.43.0). */
   get def(): MarketDef { return this.mk.def ?? MARKETS.nifty; }
@@ -124,7 +124,7 @@ export class SimSource implements DataSource {
   }
 
   advance(steps = this.stepsPerTick) {
-    this.mk.liveSteps(steps);
+    this.mk.liveSteps(steps); this.since = Math.floor(this.part * 15); this.mk.hear?.(this.since);
     this.mk.expiries();   // also extends the trading calendar ahead of the sim (it was only built ~120 days ahead)
     this.mk.check();
     this.paperChanged();  // a limit, stop, bracket or expiry may have filled
@@ -160,7 +160,7 @@ export class SimSource implements DataSource {
     const since = now - this.last; this.acc += since * this.speed * this.stepsPerTick / 60_000;
     this.last = now;
     let n = Math.floor(this.acc);
-    if (n <= 0) return;
+    if (n <= 0) { this.beatOn(); return; }
     // a slow device runs the highest speeds a little slower instead of freezing its screen (0.42.0); a tab in the background, woken once in a while, still catches up
     const most = Math.max(20, Math.floor(this.tickMs * 0.6 / this.cost)); if (n > most && since < 4 * this.tickMs) { n = most; this.acc = n; }
     const toClose = this.toClose;
@@ -170,6 +170,8 @@ export class SimSource implements DataSource {
     if (++this.alone >= ALONE) { this.pause(); this.onRest?.(); return; }
     this.advance(Math.max(1, over));                      // no break: straight into the next session
   }
+  /** Between two steps of 3 seconds (0.51.0): the options go on trading at their bid and ask, waiting stops on a premium hear it, and the screens show it. */
+  private beatOn() { const b = Math.floor(this.part * 15); if (b === this.since) return; this.since = b; if (!this.mk.moves()) return; this.mk.hear(b); this.paperChanged(); this.emit(); }
   private closedMsg() { const mk = this.mk; return `The market is closed. Orders can be placed from ${mk.clock((mk.now().d + 1) * mk.DAY)}.`; }
   /** Skip the rest of the break and start the next session now. */
   openNextSession() { if (this.atClose) { this.closedUntil = null; this.acc = 0; this.last = this.clock(); this.advance(1); } }
@@ -187,8 +189,9 @@ export class SimSource implements DataSource {
   }
   /** How much of the next step has gone by, 0 to 1. While it is paused: where it stopped. */
   private get part() { return this.closedUntil !== null ? 0 : this.timer !== null ? Math.min(0.999, this.acc + (this.clock() - this.last) * this.speed * this.stepsPerTick / 60_000) : Math.min(0.999, this.acc); }
-  /** The same in beats of 0.2 seconds of the market, 0 to 14: between two steps only the sizes in the order books move (0.50.0). */
-  private get since() { return Math.floor(this.part * 15); }
+  /** The same in beats of 0.2 seconds of the market, 0 to 14, as it was counted last: between two steps the sizes in the order books move (0.50.0) and the options trade at their
+   *  bid and ask (0.51.0). Everything on a screen is of the same beat. */
+  private since = 0;
   /** Counts these beats: while this number stays the same, so do the order books. */
   get bookBeat() { return this.multi ? 0 : this.mk.eng.step * 15 + this.since; }
   /** Something changed between two steps (a competition's price): the screens look again. */

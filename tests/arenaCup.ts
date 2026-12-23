@@ -5,8 +5,8 @@ import { ROLE_LIST, rolesOf, type Role } from '../src/core/arena/rules';
 import { MARKETS, fxDefaults } from '../src/core/markets';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** The competitions of these tests are of the kind that is made now (0.46.0: gen 2). CUP_GEN=1 runs the same tests on the kind before, which competitions that began then keep. */
-export const GEN = process.env.CUP_GEN === '1' ? undefined : 2 as const, R = rolesOf('nifty', 1, GEN);
+/** The competitions of these tests are of the kind that is made now (0.51.0: gen 3). CUP_GEN=2 and CUP_GEN=1 run the same tests on the kinds before, which competitions that began then keep. */
+export const GEN = process.env.CUP_GEN === '1' ? undefined : process.env.CUP_GEN === '2' ? 2 as const : 3 as const, R = rolesOf('nifty', 1, GEN);
 export const caps = Object.fromEntries(ROLE_LIST.map(x => [x, R[x].capital])) as Record<Role, number>;
 export const before = Array.from({ length: 130 }, (_, i) => { const p = 24000 + Math.round(Math.sin(i / 9) * 25); return [p, p + 6, p - 6, i === 129 ? 24000 : p + 1, 90, -1]; });
 export const boss: Who = { uid: 'admin', name: 'Boss', lid: 'SHAI0412', admin: true }, who = (n: number): Who => ({ uid: 'u' + n, name: 'Player ' + n, lid: 'ABCD000' + n, admin: false });

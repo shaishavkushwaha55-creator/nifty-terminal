@@ -10,6 +10,7 @@ import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
 import { EVEN, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, modelOf, optionQuote, skewIv, volAt, type OptModel } from './pricing';
+import { atAsk, wayOf } from '../arena/prints';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -133,9 +134,14 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };
-    const n = now();
-    return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model(n.d));
+    const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model(n.d)); if (atSpot == null && !q.expired && mk.moves()) q.ltp = asked(inst, q.T!, tick()) ? q.ask : q.bid;
+    return q;
   }
+  /** Where an option traded last (0.51.0), as in the market that is replayed: at the bid or at the ask. Here its trades are counted by the ticks of a minute. */
+  const tick = () => M[i].g * TICKS + Math.max(0, k - 1), asked = (x: { type: 'CE' | 'PE'; K: number; exp: number }, t: number, n: number) => atAsk(x.type, x.K, x.exp - mk.LIVE0, spot(), t, wayOf(spot(), M[i].o), n);
+  /** The lowest and the highest price of an option since a waiting stop looked last: it looks at least at every fourth tick. */
+  let ear = 0; const range = (x: any): [number, number] => { const q = quote(x); if (x.type === 'FUT' || q.expired || !mk.moves()) return [q.ltp, q.ltp]; const to = tick(); let a = false, b = false; for (let n = Math.min(to, Math.max(ear + 1, to - 3)); n <= to && !(a && b); n++) if (asked(x, q.T!, n)) a = true; else b = true; return [b ? q.bid : q.ask, a ? q.ask : q.bid]; };
+  const heed = (hi: number, lo: number) => { check(A, view, hi, lo); ear = tick(); };
   function chain(expD: number, width: number) {
     const Sp = spot(), at = Math.round(Sp / 50) * 50, rows: { K: number; ce: Quote; pe: Quote }[] = [];
     for (let k = -width; k <= width; k++) { const K = at + k * 50; rows.push({ K, ce: quote({ type: 'CE', K, exp: expD }), pe: quote({ type: 'PE', K, exp: expD }) }); }
@@ -148,7 +154,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const dayStamp = () => { const d = now().date; return `${dlabel(now().d)} '${String(d.getFullYear()).slice(2)}`; };
   /** An order placed between candles is stamped with the clock (10:35 after the 10:34 minute); a fill inside a minute with that minute. */
   const stamp = () => dayStamp() + ' ' + hhmm(now().m + (px == null ? 1 : 0));
-  const view: PaperMarket = { spot, quote: (x: any) => quote(x), T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true };
+  const view: PaperMarket = { spot, quote: (x: any) => quote(x), range, T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true };
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) lockI = i; return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;
@@ -177,7 +183,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
    *  every fourth tick. Which moments are looked at depends on the way alone, never on how fast it is played. False: stopped by an exit. */
   function play(to: number): boolean {
     const w = way ?? (way = way1(M[i])), P = w.p, was = halt ? autoExits() : 0;
-    const at = (p: number) => { px = p; const v = A.ver; check(A, view, p, p); if (A.ver === v) return true; lockI = i; return !halt || autoExits() === was; };
+    const at = (p: number) => { px = p; const v = A.ver; heed(p, p); if (A.ver === v) return true; lockI = i; return !halt || autoExits() === was; };
     while (k < to) {
       if (!watch()) { k = to; break; }
       const p = P[k];
@@ -191,7 +197,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     return true;
   }
   /** The end of minute i: its close, and expiry at the end of a day. */
-  function close_() { finish(); const v = A.ver; if (watch() || (end(i) && holds())) check(A, view, M[i].c, M[i].c); if (A.ver !== v) lockI = i; }
+  function close_() { finish(); const v = A.ver; if (watch() || (end(i) && holds())) heed(M[i].c, M[i].c); if (A.ver !== v) lockI = i; }
   /** Shows the minutes up to index j (never past the market's last finished minute), playing every order and expiry on the way. */
   function forward(j: number): number {
     j = clamp(j); halt = false;
@@ -240,7 +246,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     sync: off, liveSteps: off, fwdMinute: off, backMinute: off as () => boolean, setCursor: off, goLive: off,
     bars, spot, now, vwapAt, prevClose, expiries, T, timeAt, minsLeft, iv, ivAtm, quote, chain, A,
     place: (x: any): string | null => lock(() => place(A, view, x)),
-    check: () => lock(() => check(A, view, spot(), spot())),
+    check: () => lock(() => heed(spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),
     closePos: (k: string, qty?: number) => lock(() => closePos(A, view, k, qty)),
     setExits: (k: string, e: ExitChange) => lock(() => setExits(A, view, k, e)), moveOrder: (id: number, e: ExitChange & { price?: number }) => lock(() => moveOrder(A, view, id, e)),

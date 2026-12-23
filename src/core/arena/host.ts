@@ -42,9 +42,9 @@ export interface Conf {
   market?: MarketId; fx?: FxPrefs; hours?: 'real';
   /** Forward time: it also goes on while nobody is connected, for up to ALONE market days (0.48.0). Absent: after a quarter of an hour without anybody it waits. */
   alone?: true;
-  /** NIFTY (0.46.0): 2 = option prices, nights and trending days like the real ones, and the larger limits of the roles. A competition from before has none of it and goes on
-   *  as it began. */
-  gen?: 2;
+  /** NIFTY: 2 (0.46.0) = option prices, nights and trending days like the real ones, and the larger limits of the roles. 3 (0.51.0) = also an option's last price is where it
+   *  traded last, at the bid or at the ask. A competition from before has none of it and goes on as it began. */
+  gen?: 2 | 3;
 }
 export type Status = 'lobby' | 'live' | 'paused' | 'ended';
 export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: number; type: 'MKT' | 'LMT' | 'SL' | 'ULX'; px?: number; trig?: number; lvl?: number; dir?: number; tgt?: number | null; sl?: number | null; ulTP?: number | null; ulSL?: number | null; t: string; src?: string; exit?: boolean; grp?: string; why?: string; /** its target and stop were set with its first fill (0.35.0) */ set?: 1;
@@ -140,8 +140,8 @@ export class ArenaHost {
 
   constructor(saved: State) {
     this.s = JSON.parse(JSON.stringify(saved)) as State; this.W = worldOf(this.s.conf); this.roles = this.rules(); this.E = new ArenaEngine(this.s.E, this.W); this.P = new Prices(this.W, this.s.mins);
-    this.P.ivx = this.s.ivx; this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
-    const P = this.P, w = { spot: () => P.last, iv: () => P.atm(), model: () => P.M, quote: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => P.option(i), expiries: (m: number) => P.expiries(m) }, c = this.s.conf, first = !this.s.opt;
+    this.P.ivx = this.s.ivx; this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last); this.P.tape = this.E.d;
+    const P = this.P, w = { spot: () => P.last, iv: () => P.atm(), model: () => P.M, quote: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => P.option(i), last: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => P.traded(i).ltp, expiries: (m: number) => P.expiries(m) }, c = this.s.conf, first = !this.s.opt;
     this.O = new OptionMarket(this.s.opt ?? { seed: (c.seed ^ 0x9E3779B9) >>> 0, want: this.vol.opt }, w, c.lot); this.s.opt = this.O.d; if (first) this.newMarket();
     for (const A of Object.values(this.s.accts)) { this.modern(A); if (this.W.inr) for (const p of Object.values(A.pos)) owed(p, this.rates); }
   }
@@ -261,9 +261,9 @@ export class ArenaHost {
   // ================================================================ accounts
   private get rates() { return this.s.conf.rates ?? NSE_RATES; }
   private live() { return Object.values(this.s.accts).filter(A => !A.out); }
-  private quoteOf(i: Inst, spot?: number) {
-    if (i.type === 'FUT') { const L = this.E.d.last; return { ltp: L, bid: this.E.bestBid() ?? L - 1, ask: this.E.bestAsk() ?? L + 1, delta: 1 }; }
-    const q = this.P.option(i, spot); return { ltp: q.ltp, bid: q.bid, ask: q.ask, delta: q.delta ?? 0 };
+  private quoteOf(i: Inst) {
+    if (i.type === 'FUT') { const L = this.E.d.last; return { mid: L, ltp: L, bid: this.E.bestBid() ?? L - 1, ask: this.E.bestAsk() ?? L + 1, delta: 1 }; }
+    const q = this.P.traded(i); return { mid: q.mid, ltp: q.ltp, bid: q.bid, ask: q.ask, delta: q.delta ?? 0 };
   }
   /** Cash, equity and what is still free. free: cash, or less while futures or sold options need margin. need: that margin.
    *  `add` asks the same with one more trade in the account. */
@@ -506,9 +506,11 @@ export class ArenaHost {
   // ---------------------------------------------------------------- after every beat
   /** An expiry is over with the last trade of its day (15:30). In its last minute the option is already worth only its intrinsic value. */
   private over(exp: number, atClose: boolean) { return this.P.T(exp) <= 0 && (atClose || this.P.k > exp); }
+  /** A stop on an option's premium is waiting: the option's last trade can be another one in every beat, also while NIFTY stands still (0.51.0). */
+  private get hears() { if (this.W.prints) for (const k in this.s.accts) { const A = this.s.accts[k]; if (!A.out) for (const o of A.orders) if (o.type === 'SL' && o.inst.type !== 'FUT' && !o.off) return true; } return false; }
   /** Stops, targets and waiting orders whose price was reached. Nothing was traded in this beat: only once a step. */
   private after(step: boolean, atClose: boolean) {
-    const s = this.s, E = this.E, hi = E.d.bh, lo = E.d.bl, moved = hi !== lo || s.look; E.d.bh = E.d.bl = E.d.last; if (!step && !moved) return; s.look = 0;
+    const s = this.s, E = this.E, hi = E.d.bh, lo = E.d.bl, moved = hi !== lo || s.look; E.d.bh = E.d.bl = E.d.last; if (!step && !moved && !this.hears) return; s.look = 0;
     for (const A of Object.values(s.accts)) {
       const keys = Object.keys(A.pos); if (A.wind && !keys.length) { this.unwound(A); continue; } if (!keys.length && !A.orders.length && !A.shut) continue;
       for (const k of keys) { const p = A.pos[k]; if (p && p.inst.type !== 'FUT' && this.over(p.inst.exp, atClose)) { const i = p.inst, v = Math.max(0, i.type === 'CE' ? E.d.last - i.K : i.K - E.d.last), q = p.q; this.book(A, i, -Math.sign(q) as Side, Math.abs(q), v, 'Expiry settlement (intrinsic value)'); } }
@@ -707,12 +709,13 @@ export class ArenaHost {
     const eq = A.cap + A.real - A.ch - A.base; A.gone += eq - A.cap; this.s.issued -= eq; A.out = how; A.shut = false; delete A.want; A.ver++; this.s.bv++;
   }
   /** Closes at the last price without a trade in the book (after the close, or at the end of the competition): the other side are
-   *  the option market makers (all futures settle at the same price), in a market without options the market makers. */
+   *  the option market makers (all futures settle at the same price), in a market without options the market makers. An option counts
+   *  with the middle of its bid and ask: at which of the two it traded last is chance, and no result shall depend on it (0.51.0). */
   private squareAtLast(A: Acct, why: string) {
     A.orders = []; this.stopTools(A, why); this.tidy(A); const L = this.E.d.last;
     for (const k of Object.keys(A.pos)) { const p = A.pos[k]; if (!p) continue; const side = -Math.sign(p.q) as Side, qty = Math.abs(p.q);
       if (p.inst.type === 'FUT') { const n = side * qty / this.s.conf.lot, me = this.E.d.P[own(A.uid)], om = this.E.d.P[this.W.def.options ? 'om' : 'mm']; me[0] += n; me[1] -= n * L; om[0] -= n; om[1] += n * L; this.book(A, p.inst, side, qty, L, why); }
-      else { const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === 'CE' ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp; this.O.hand('om', p.inst, -side as Side, qty / this.s.conf.lot, v); this.book(A, p.inst, side, qty, v, why); } }
+      else { const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === 'CE' ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).mid; this.O.hand('om', p.inst, -side as Side, qty / this.s.conf.lot, v); this.book(A, p.inst, side, qty, v, why); } }
   }
 
   // ---------------------------------------------------------------- the Master
@@ -1058,7 +1061,7 @@ export class ArenaHost {
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= 2))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol, this.E.d.bt] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null && !cur.quick) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * this.W.steps : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }

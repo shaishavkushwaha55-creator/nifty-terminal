@@ -25,15 +25,15 @@ const minutes = (f: ArenaFeed) => f.src.mk.M.filter((x: any) => x.g >= f.src.mk.
 
 describe('a player\'s screen and the server', () => {
   it('candles, price, option chain, futures bid and ask and the balance are the server\'s, after every answer', async () => {
-    const w = await world(5), f = (await ArenaFeed.open(w.gate(w.a), 'dev1', w.uid(w.a)))!; expect(f.src.mk.days.length).toBeGreaterThan(1300); let checked = 0;
+    const w = await world(5), f = (await ArenaFeed.open(w.gate(w.a), 'dev1', w.uid(w.a)))!; expect(f.src.mk.days.length).toBeGreaterThan(1300); let checked = 0, asks = 0;
     for (let i = 0; i < 120; i++) {
       w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); const h = w.host(); expect(f.src.steps).toBe(h.step); expect(f.src.tick().spot).toBe(h.E.d.last);
       const exp = h.P.expiries(); expect(f.src.expiryList().map(e => e.d - f.src.mk.LIVE0)).toEqual(exp.map(e => e.d)); const K0 = Math.round(h.E.d.last / 50) * 50;
-      for (const e of exp.slice(0, 2)) for (const K of [K0 - 300, K0, K0 + 150]) for (const type of ['CE', 'PE'] as const) { const s = h.P.option({ type, K, exp: e.d }), c = f.src.quote({ type, strike: K, expiry: e.d + f.src.mk.LIVE0 }); expect([c.ltp, c.bid, c.ask]).toEqual([s.ltp, s.bid, s.ask]); checked++; }
+      for (const e of exp.slice(0, 2)) for (const K of [K0 - 300, K0, K0 + 150]) for (const type of ['CE', 'PE'] as const) { const s = h.P.traded({ type, K, exp: e.d }), c = f.src.quote({ type, strike: K, expiry: e.d + f.src.mk.LIVE0 }); expect([c.ltp, c.bid, c.ask]).toEqual([s.ltp, s.bid, s.ask]); checked++; if (s.ltp === s.ask) asks++; else expect(s.ltp).toBe(s.bid); }
       const q = f.src.quote({ type: 'FUT' }); expect([q.bid, q.ask]).toEqual([h.E.bestBid(), h.E.bestAsk()]); expect(f.src.getBalance().available).toBe(Math.round(Math.round(h.money(h.s.accts[f.uid]).free * 100) / 100));      // as the server sends it: in paise
       if (i === 20) expect((await f.send({ a: 'order', o: { inst: { type: 'CE', K: K0, exp: exp[0].d }, side: 1, lots: 3, type: 'MKT' } })).ok).toBe(true); if (i === 60) expect((await f.src.exitRemote(f.src.positionsDetailed()[0].key)).ok).toBe(true);
     }
-    expect(checked).toBeGreaterThan(1000); expect(f.src.closedTrades()).toHaveLength(1);
+    expect(checked).toBeGreaterThan(1000); expect(asks / checked).toBeGreaterThan(0.4); expect(asks / checked).toBeLessThan(0.6); expect(f.src.closedTrades()).toHaveLength(1);
   });
   it('a screen opened late has the same candles as one that watched from the start', async () => {
     const w = await world(10), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; for (let i = 0; i < 400; i++) { w.g.clock.t += 2500; await f.poll(); } (f as any).playAll(); const late = (await ArenaFeed.open(w.gate(w.b), 'd2', w.uid(w.b)))!, m1 = minutes(f), m2 = minutes(late); expect(m1.length).toBeGreaterThan(150); expect(m2).toEqual(m1); expect(late.src.mk.prevClose()).toBe(f.src.mk.prevClose());

@@ -18,7 +18,7 @@ import { FUT, buy, ce, cup, who } from './arenaCup';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** Since 0.50.0 the sizes in all order books move all the time (breath.ts), also in competitions from before. calm: without that, to see that nothing else has changed. */
 const calm = vi.hoisted(() => ({ on: false }));
-vi.mock('../src/core/arena/breath', async orig => { const m = await orig<typeof import('../src/core/arena/breath')>(); return { breath: (...a: Parameters<typeof m.breath>) => (calm.on ? 1 : m.breath(...a)), turning: (b: number) => (calm.on ? [] : m.turning(b)) }; });
+vi.mock('../src/core/arena/breath', async orig => { const m = await orig<typeof import('../src/core/arena/breath')>(); return { ...m, breath: (...a: Parameters<typeof m.breath>) => (calm.on ? 1 : m.breath(...a)), turning: (b: number) => (calm.on ? [] : m.turning(b)) }; });
 /** The last price and the whole saved state of a competition of 0.45.0 after the steps of the test below (lab/finger.lab.ts on both sources). */
 const FINGER = [24202, 'af966f79e842f757'];
 const M = modelOf(CUP_VOL), YEAR = DAY * 252, sum = (a: number[]) => a.reduce((x, y) => x + y, 0), avg = (a: number[]) => sum(a) / a.length;
@@ -105,17 +105,17 @@ describe('a competition', () => {
 });
 
 describe('the private market', () => {
-  const start = (seed = 5, more = {}) => { const s = new SimSource(seed); s.setControls({ ...SMART_DEFAULTS, ...REAL_SIZE, ...more }); return s; }, price = (s: SimSource, n = 0) => { const at = s.getOptionChain().atm; return (['CE', 'PE'] as const).map(type => s.quote({ type, strike: at + n, expiry: s.expiryList()[1].d }).ltp); };
+  const start = (seed = 5, more = {}) => { const s = new SimSource(seed); s.setControls({ ...SMART_DEFAULTS, ...REAL_SIZE, ...more }); return s; }, price = (s: SimSource, n = 0) => { const at = s.getOptionChain().atm; return (['CE', 'PE'] as const).map(type => s.quote({ type, strike: at + n, expiry: s.expiryList()[1].d }).mid); };
   it('a market from before keeps its candles and changes its option prices at the step where the setting is; opened again on another device it is the same', () => {
     const a = start(5), b = start(5); a.advance(3000); b.advance(3000); const was = price(a); a.setControls({ ...REAL_PRICES }); const now = price(a); expect(sum(now) / sum(was)).toBeGreaterThan(1.02); a.advance(4000); b.advance(4000); expect(a.mk.M.slice(-400).map((c: any) => c.c)).toEqual(b.mk.M.slice(-400).map((c: any) => c.c));
     const c = new SimSource(5); c.replay(a.steps, JSON.parse(JSON.stringify(a.actions))); expect(c.controls().iv).toBe(2); expect(price(c)).toEqual(price(a)); expect(c.turnover()).toEqual(a.turnover());
   });
   it('Bar Replay shows for a past minute what the option cost then', () => {
-    const a = start(11, REAL_PRICES), then: { g: number; e: number; at: number; p: number[] }[] = []; a.advance(20 - a.steps % 20 + 1200); for (let i = 0; i < 6; i++) { const g = a.mk.S.cursor, e = a.expiryList()[1].d, at = a.getOptionChain().atm; then.push({ g, e, at, p: (['CE', 'PE'] as const).map(type => a.quote({ type, strike: at, expiry: e }).ltp) }); a.advance(1500); }
-    for (const x of then) { const r = new ReplaySource(a, 500_000); r.seek(a.mk.idxOfG(x.g)); expect(r.mk.S.cursor, 'the replay stands at that minute').toBe(x.g); (['CE', 'PE'] as const).forEach((type, k) => expect(Math.abs(r.quote({ type, strike: x.at, expiry: x.e }).ltp - x.p[k]) / x.p[k]).toBeLessThan(0.02)); }
+    const a = start(11, REAL_PRICES), then: { g: number; e: number; at: number; p: number[] }[] = []; a.advance(20 - a.steps % 20 + 1200); for (let i = 0; i < 6; i++) { const g = a.mk.S.cursor, e = a.expiryList()[1].d, at = a.getOptionChain().atm; then.push({ g, e, at, p: (['CE', 'PE'] as const).map(type => a.quote({ type, strike: at, expiry: e }).mid) }); a.advance(1500); }
+    for (const x of then) { const r = new ReplaySource(a, 500_000); r.seek(a.mk.idxOfG(x.g)); expect(r.mk.S.cursor, 'the replay stands at that minute').toBe(x.g); (['CE', 'PE'] as const).forEach((type, k) => expect(Math.abs(r.quote({ type, strike: x.at, expiry: x.e }).mid - x.p[k]) / x.p[k]).toBeLessThan(0.02)); }
   });
   it('a plan reckons with dearer options below and cheaper ones above; at the price now it is the chain', () => {
-    const a = start(7, REAL_PRICES), pm = a.patchMarket(), S = pm.spot, exp = a.expiryList()[1].d, K = a.getOptionChain().atm, put = { type: 'PE' as const, K, exp, side: 'buy' as const }, call = { ...put, type: 'CE' as const }; expect(pm.prem(put, S, pm.now)).toBe(a.quote({ type: 'PE', strike: K, expiry: exp }).ltp);
+    const a = start(7, REAL_PRICES), pm = a.patchMarket(), S = pm.spot, exp = a.expiryList()[1].d, K = a.getOptionChain().atm, put = { type: 'PE' as const, K, exp, side: 'buy' as const }, call = { ...put, type: 'CE' as const }; expect(pm.prem(put, S, pm.now)).toBe(a.quote({ type: 'PE', strike: K, expiry: exp }).mid);
     const n = a.mk.now(), T = modelOf(SIM_VOL).time(exp, n.d, n.m), flat = (c: typeof put | typeof call, x: number) => bsFull(x, K, T, skewIv(a.mk.ivAtm(), K, x, exp, n.d, n.m, modelOf(SIM_VOL)), c.type).p; expect(pm.prem(put, S - 200, pm.now)).toBeGreaterThan(flat(put, S - 200) + 1); expect(pm.prem(call, S + 200, pm.now)).toBeLessThan(flat(call, S + 200) - 1);
     const iv = pm.greeks(put, S, pm.now).iv; for (const x of [S - 200, S + 200]) expect(Math.abs(pm.greeks(put, x, pm.now).iv / iv - 1)).toBeLessThan(0.03);      // the volatility of one strike stays about the same when NIFTY moves
   });

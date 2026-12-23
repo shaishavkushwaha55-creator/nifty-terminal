@@ -4,6 +4,7 @@ import { isTradingDay } from '../mp/tape';
 import { EVEN, bsFull, expiryDays, ivAtMinute, ivAtmAt, modelOf, newVol, optionQuote, skewIv, volAt, volNow, volStep, type OptModel, type OptQuote, type Vol } from '../sim/pricing';
 import { SPC } from './engine';
 import { openMs } from '../markets';
+import { atAsk, wayOf } from './prints';
 import type { World } from './world';
 
 export type Inst = { type: 'FUT' } | { type: 'CE' | 'PE'; K: number; exp: number };
@@ -23,6 +24,8 @@ export const hhmm = (m: number, open = 555) => { const t = open + m; return pad(
 export class Prices {
   /** The day and the minute of the last finished step, the price now, and the option market maker's own shift of volatility. */
   k = 0; m = 0; last = 0; ivx = 0;
+  /** The market's own clock (step, beat in it) and its minute so far: what an option's last trade follows from (0.51.0). */
+  tape: { step: number; bt: number; cur: number[] } | null = null;
   private memo = { at: -1, last: NaN, ivx: NaN, n: -1, lv: 1, v: 0 };
   constructor(readonly W: World, readonly mins: Minutes) {}
   /** How the options of this market are priced now. */
@@ -60,6 +63,8 @@ export class Prices {
   /** Volatility if NIFTY stood there at this moment. */
   private ivIf(spot: number) { return this.W.prices ? volAt(this.atm(), this.last, spot) : this.atm(); }
   option(i: { type: 'CE' | 'PE'; K: number; exp: number }, spot = this.last): OptQuote { return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M); }
+  /** The same with the price it traded at last: at the bid or at the ask (0.51.0). In a competition from before that it is the middle of the two. */
+  traded(i: { type: 'CE' | 'PE'; K: number; exp: number }): OptQuote { const q = this.option(i), t = this.tape; if (t && this.W.prints && !q.expired) q.ltp = atAsk(i.type, i.K, i.exp, this.last, q.T!, wayOf(this.last, t.cur[0]), t.step * 15 + t.bt) ? q.ask : q.bid; return q; }
   /** An option's model price at another NIFTY level, now (for margins: at the volatility of now). */
   value(i: { type: 'CE' | 'PE'; K: number; exp: number }, spot: number) { return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m, this.M), i.type).p; }
   /** What a screen needs to work out the same volatility; null: the model before 0.46.0. */

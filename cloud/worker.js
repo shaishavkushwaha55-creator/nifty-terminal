@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build d20c5f6111d26699
+// build c736cbefa3d7d20a
 import { DurableObject } from "cloudflare:workers";
 // src/core/arena/breath.ts
 const mix = (x) => {
@@ -1955,6 +1955,7 @@ function worldOf(c) {
 	if (inr) return {
 		...NIFTY_WORLD,
 		prices: null,
+		prints: (c.gen ?? 0) >= 3,
 		...c.gen ? NIFTY_REAL : {},
 		name: def.name,
 		DAY: 375,
@@ -1985,6 +1986,7 @@ function worldOf(c) {
 		def,
 		inr,
 		prices: null,
+		prints: false,
 		name: def.name,
 		DAY: def.minutes,
 		steps: def.minutes * 20,
@@ -2513,7 +2515,7 @@ var OptionMarket = class {
 		for (const k in this.d.c) {
 			const r = this.d.c[k];
 			if (r[1] || r[2] || r[3] || r[4] || r[5]) {
-				const p = this.w.quote(open(k)).ltp;
+				const i = open(k), p = this.w.last ? this.w.last(i) : this.w.quote(i).ltp;
 				for (let g = 0; g < 5; g++) v[g] += r[1 + g] * p;
 			}
 		}
@@ -3940,6 +3942,25 @@ function decodeSteps(prev, text) {
 	}
 	return s;
 }
+// src/core/arena/prints.ts
+const part = (key, n, salt) => mix(key ^ Math.imul(n + 11, salt)) / 4294967296;
+function busyOf(type, K, S, T) {
+	const z = Math.log(K / S) / Math.max(.0035, .12 * Math.sqrt(T)) * (type === "CE" ? 1 : -1), share = z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / .4);
+	return Math.max(.05, 1 - Math.exp(-10 * share * Math.min(1, Math.pow(5 / Math.max(.01, T * 252), 1.2))));
+}
+const wayOf = (last, first) => {
+	const m = last - first;
+	return m / (Math.abs(m) + 6);
+};
+const RUN = 12;
+const BACK = 60;
+function atAsk(type, K, day, S, T, way, beat) {
+	const call = type === "CE", key = mix(Math.imul(K * 2 + (call ? 1 : 0), 0x9e3779b1) ^ Math.imul(day + 3, 0x5bd1e995)), busy = busyOf(type, K, S, T);
+	let t = beat;
+	for (let n = 0; n < BACK && part(key, t, 668265263) >= busy; n++) t--;
+	const buyers = part(key, Math.floor((t + key % RUN) / RUN), 374761393) < .5 + .35 * way * (call ? 1 : -1);
+	return part(key, t, 0x3c6ef372) < (buyers ? .83 : .17);
+}
 // src/core/arena/prices.ts
 const keyOf = (i) => i.type === "FUT" ? "FUT" : `${i.exp}|${i.K}|${i.type}`;
 const MON = [
@@ -3974,6 +3995,7 @@ var Prices = class {
 	m = 0;
 	last = 0;
 	ivx = 0;
+	tape = null;
 	memo = {
 		at: -1,
 		last: NaN,
@@ -4079,6 +4101,11 @@ var Prices = class {
 	}
 	option(i, spot = this.last) {
 		return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M);
+	}
+	traded(i) {
+		const q = this.option(i), t = this.tape;
+		if (t && this.W.prints && !q.expired) q.ltp = atAsk(i.type, i.K, i.exp, this.last, q.T, wayOf(this.last, t.cur[0]), t.step * 15 + t.bt) ? q.ask : q.bid;
+		return q;
 	}
 	value(i, spot) {
 		return bsFull(spot, i.K, this.T(i.exp), skewIv(this.atm(), i.K, spot, i.exp, this.k, this.m, this.M), i.type).p;
@@ -4619,7 +4646,8 @@ function check(A, m, hi, lo) {
 				exec(A, m, o, !now ? o.px : o.side > 0 ? Math.min(q.ask, o.px) : Math.max(q.bid, o.px));
 			}
 		} else if (o.type === "SL") {
-			if (fut ? o.side > 0 ? hi >= o.trig : lo <= o.trig : o.side > 0 ? q.ltp >= o.trig : q.ltp <= o.trig) {
+			const [low, high] = fut ? [lo, hi] : m.range?.(o.inst) ?? [q.ltp, q.ltp];
+			if (o.side > 0 ? high >= o.trig : low <= o.trig) {
 				A.orders = A.orders.filter((x) => x !== o);
 				const px = taken(m, o.inst, o.side, held(A, o), q);
 				exec(A, m, o, !fut ? px : o.side > 0 ? Math.max(px, o.trig) : Math.min(px, o.trig));
@@ -4762,11 +4790,13 @@ var ArenaHost = class ArenaHost {
 		this.P = new Prices(this.W, this.s.mins);
 		this.P.ivx = this.s.ivx;
 		this.P.at(this.E.d.step + (this.E.d.bt ? 1 : 0), this.E.d.last);
+		this.P.tape = this.E.d;
 		const P = this.P, w = {
 			spot: () => P.last,
 			iv: () => P.atm(),
 			model: () => P.M,
 			quote: (i) => P.option(i),
+			last: (i) => P.traded(i).ltp,
 			expiries: (m) => P.expiries(m)
 		}, c = this.s.conf, first = !this.s.opt;
 		this.O = new OptionMarket(this.s.opt ?? {
@@ -5125,18 +5155,20 @@ var ArenaHost = class ArenaHost {
 	live() {
 		return Object.values(this.s.accts).filter((A) => !A.out);
 	}
-	quoteOf(i, spot) {
+	quoteOf(i) {
 		if (i.type === "FUT") {
 			const L = this.E.d.last;
 			return {
+				mid: L,
 				ltp: L,
 				bid: this.E.bestBid() ?? L - 1,
 				ask: this.E.bestAsk() ?? L + 1,
 				delta: 1
 			};
 		}
-		const q = this.P.option(i, spot);
+		const q = this.P.traded(i);
 		return {
+			mid: q.mid,
 			ltp: q.ltp,
 			bid: q.bid,
 			ask: q.ask,
@@ -5856,10 +5888,19 @@ var ArenaHost = class ArenaHost {
 	over(exp, atClose) {
 		return this.P.T(exp) <= 0 && (atClose || this.P.k > exp);
 	}
+	get hears() {
+		if (this.W.prints) for (const k in this.s.accts) {
+			const A = this.s.accts[k];
+			if (!A.out) {
+				for (const o of A.orders) if (o.type === "SL" && o.inst.type !== "FUT" && !o.off) return true;
+			}
+		}
+		return false;
+	}
 	after(step, atClose) {
 		const s = this.s, E = this.E, hi = E.d.bh, lo = E.d.bl, moved = hi !== lo || s.look;
 		E.d.bh = E.d.bl = E.d.last;
-		if (!step && !moved) return;
+		if (!step && !moved && !this.hears) return;
 		s.look = 0;
 		for (const A of Object.values(s.accts)) {
 			const keys = Object.keys(A.pos);
@@ -6395,7 +6436,7 @@ var ArenaHost = class ArenaHost {
 				om[1] += n * L;
 				this.book(A, p.inst, side, qty, L, why);
 			} else {
-				const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).ltp;
+				const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).mid;
 				this.O.hand("om", p.inst, -side, qty / this.s.conf.lot, v);
 				this.book(A, p.inst, side, qty, v, why);
 			}
@@ -7707,7 +7748,8 @@ var ArenaHost = class ArenaHost {
 				this.E.d.last,
 				this.E.d.hi,
 				this.E.d.lo,
-				this.E.d.vol
+				this.E.d.vol,
+				this.E.d.bt
 			] } : {},
 			until: s.clock.until,
 			ivx: this.P.ivx,
@@ -8383,8 +8425,11 @@ function makeMarket(seed, opt) {
 	const curIdx = () => S.cursor < FIRST_INTRA_G ? -1 : idxOfG(S.cursor);
 	function liveSteps(n) {
 		for (let i = 0; i < n; i++) {
+			if (stops()) hear(14);
 			eng.fn.step();
 			optStep();
+			from = to = eng.step * 15;
+			heard = to;
 			if (A.orders.length || A.fx && busy()) {
 				sync();
 				S.cursor = frontierG();
@@ -8737,8 +8782,9 @@ function makeMarket(seed, opt) {
 				ltp: Sp
 			};
 		}
-		const n = now();
-		return optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model());
+		const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model());
+		if (atSpot == null && !q.expired && moves() && isLive()) q.ltp = asked(inst, q.T, beatNow()) ? q.ask : q.bid;
+		return q;
 	}
 	function chain(expD, width) {
 		const Sp = spot(), atm = Math.round(Sp / 50) * 50, rows = [];
@@ -8784,6 +8830,31 @@ function makeMarket(seed, opt) {
 		if (O) O.ahead = since();
 		return O;
 	};
+	let shown = null;
+	const prints = (beat) => {
+		shown = beat;
+	};
+	const moves = () => opt.engine ? !!shown : NIFTY && !!eng.ctl.opt, beatNow = () => shown ? shown() : eng.step * 15 + since();
+	const first = () => !eng.cur || eng.step % eng.SPC === 0 && !eng.early ? eng.last : eng.cur.o;
+	const asked = (i, T, beat) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
+	let from = 0, to = 0, heard = 0;
+	const over = () => eng.over ?? eng.step % (eng.SPC * DAY) === 0, stops = () => moves() && A.orders.some((o) => o.type === "SL" && o.inst.type !== "FUT");
+	function hear(b) {
+		const at = eng.step * 15 + b;
+		if (at <= heard) return;
+		from = heard + 1;
+		to = at;
+		heard = at;
+		if (stops() && isLive() && !over()) check$1();
+	}
+	function range(i) {
+		const q = quote(i);
+		if (i.type === "FUT" || !moves() || q.expired) return [q.ltp, q.ltp];
+		let a = false, b = false;
+		for (let n = from; n <= to && !(a && b); n++) if (asked(i, q.T, n)) a = true;
+		else b = true;
+		return [b ? q.bid : q.ask, a ? q.ask : q.bid];
+	}
 	let O = null, optFrom = 0, ivNow = {
 		step: -1,
 		last: NaN,
@@ -9024,6 +9095,7 @@ function makeMarket(seed, opt) {
 	const view = {
 		spot,
 		quote: (i) => quote(i),
+		range,
 		T,
 		stamp,
 		utc: () => utc(S.cursor),
@@ -9110,6 +9182,9 @@ function makeMarket(seed, opt) {
 		depth,
 		dealAt,
 		within,
+		prints,
+		moves,
+		hear,
 		optionsFrom,
 		optSet,
 		historyFor,
@@ -10075,7 +10150,7 @@ var Keeper = class {
 					days,
 					created: now,
 					by: w.uid,
-					...inr ? { gen: 2 } : {
+					...inr ? { gen: 3 } : {
 						market,
 						fx
 					},
@@ -10268,7 +10343,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 2,
+			version: 3,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10387,7 +10462,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 2
+				v: 3
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10415,7 +10490,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 2,
+			v: 3,
 			cups
 		});
 	}
