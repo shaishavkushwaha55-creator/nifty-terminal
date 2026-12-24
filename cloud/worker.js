@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build d950cc2c2dda28ed
+// build e14dc5e7fd5b1961
 import { DurableObject } from "cloudflare:workers";
 // src/core/arena/breath.ts
 const mix = (x) => {
@@ -3886,6 +3886,29 @@ const EVENT_NAMES = {
 	bigNews: "Big news",
 	flash: "Sudden move"
 };
+const CONTROLS = {
+	speed: {
+		name: "Speed",
+		what: "How fast the market runs, for all players"
+	},
+	open: {
+		name: "Open and close the market",
+		what: "For all players, in the same moment"
+	},
+	role: {
+		name: "Own role",
+		what: "Any role at any time, with its usual capital; the result starts again from zero"
+	},
+	let: {
+		name: "Requests",
+		what: "Lets players in and answers requests for a role, with the usual capital"
+	},
+	remove: {
+		name: "Remove players",
+		what: "Takes a player out; an admin can only be removed by the Master"
+	}
+};
+const CONTROL_LIST = Object.keys(CONTROLS);
 // src/core/sim/lab.ts
 const SMART_DEFAULTS = {
 	smart: true,
@@ -6280,7 +6303,10 @@ var ArenaHost = class ArenaHost {
 	ask(w, a, m, now, A, inIt) {
 		const s = this.s;
 		if (a === "join") return this.join(w, m);
-		if (MASTER.has(a)) return w.admin ? this.master(w, a, m, now) : no("Only the Master can do that.");
+		if (MASTER.has(a)) {
+			const x = w.admin ? m : this.asAdmin(inIt ? A : void 0, a, m);
+			return typeof x === "string" ? no(x) : this.master(w, a, x, now);
+		}
 		if (!inIt) return no("You are not in this competition yet.");
 		if (typeof m.dev === "string") A.dev = m.dev.slice(0, 40);
 		if (a === "leave") {
@@ -6309,7 +6335,7 @@ var ArenaHost = class ArenaHost {
 		if (s.st === "lobby") return no("The competition has not started yet.");
 		if (a === "exits") return this.setExits(A, String(m.key ?? ""), m);
 		if (a === "move") return this.move(A, int(m.id, 1, 1e9) ?? 0, m);
-		if (s.st === "paused") return no("The Master paused the competition. Orders are possible again when it goes on.");
+		if (s.st === "paused") return no("The market is closed. Orders are possible again when it opens.");
 		if (!this.open) return no("The market is closed. It opens again in a moment.");
 		if (A.shut) return no("Your positions are being closed. Try again in a moment.");
 		if (a === "order") return this.order(A, m.o ?? {});
@@ -6357,7 +6383,7 @@ var ArenaHost = class ArenaHost {
 			msg: "Your request is with the Master. You are in as soon as it is approved."
 		};
 	}
-	enter(w, role, cap) {
+	enter(w, role, cap, by = "") {
 		const s = this.s;
 		let A = s.accts[w.uid];
 		delete s.asks[w.uid];
@@ -6389,7 +6415,7 @@ var ArenaHost = class ArenaHost {
 				note: null
 			};
 			s.issued += cap;
-			this.say("player", `${A.name} joined.`, `${A.name} joined as ${an(role)}.`);
+			this.say("player", `${A.name} joined.`, `${A.name} joined as ${an(role)}${by}.`);
 			s.bv++;
 			return A;
 		}
@@ -6413,7 +6439,7 @@ var ArenaHost = class ArenaHost {
 		delete A.want;
 		A.shut = false;
 		A.ver++;
-		this.say("player", wasOut ? `${A.name} is back.` : "", wasOut ? `${A.name} is back as ${an(role)}.` : `${A.name} is now ${an(role)}.`);
+		this.say("player", wasOut ? `${A.name} is back.` : "", wasOut ? `${A.name} is back as ${an(role)}${by}.` : `${A.name} is now ${an(role)}${by}.`);
 		s.bv++;
 		return A;
 	}
@@ -6439,6 +6465,7 @@ var ArenaHost = class ArenaHost {
 		A.out = how;
 		A.shut = false;
 		delete A.want;
+		delete A.adm;
 		A.ver++;
 		this.s.bv++;
 	}
@@ -6520,8 +6547,46 @@ var ArenaHost = class ArenaHost {
 			msg: `Real time: it opens with the real ${name} market on ${on}.`
 		};
 	}
+	asAdmin(A, a, m) {
+		const can = A?.adm;
+		if (!A || !can?.length) return "Only the Master can do that.";
+		const uid = String(m.uid ?? ""), mine = uid === A.uid, B = this.s.accts[uid];
+		const need = (c) => can.includes(c) ? null : `The Master did not give you this control: ${CONTROLS[c].name.toLowerCase()}.`;
+		switch (a) {
+			case "speed": return need("speed") ?? { x: m.x };
+			case "start":
+			case "pause":
+			case "resume": return need("open") ?? (this.real && a !== "start" ? "This competition follows the real market: it opens and closes by itself." : {});
+			case "assign": {
+				if (!mine) return "You can change your own role only.";
+				const bad = need("role");
+				if (bad) return bad;
+				if (A.wind) return this.barred(A);
+				if (!isRole(m.role)) return "Choose a role.";
+				if (m.role === A.role) return `You already are ${an(A.role)}.`;
+				return Object.keys(A.pos).length && !this.open ? "Your positions can only be closed while the market is open. Change your role then." : {
+					uid,
+					role: m.role
+				};
+			}
+			case "approve":
+			case "reject": {
+				const bad = need("let");
+				if (bad) return bad;
+				if (mine) return can.includes("role") ? "Your own role: change it above." : "Your own request is for the Master to answer.";
+				const ask = this.s.asks[uid]?.role ?? (B && !B.out ? B.want : void 0);
+				if (!ask) return "That request no longer exists.";
+				return a === "reject" ? { uid } : m.role === ask || m.role === "retail" && this.s.asks[uid] ? {
+					uid,
+					role: m.role
+				} : "You can give the role that was asked for, or let the player in as a Retail trader.";
+			}
+			case "remove": return need("remove") ?? (mine ? "To go yourself, leave the competition." : B?.adm ? "Another admin can only be removed by the Master." : { uid });
+		}
+		return "Only the Master can do that.";
+	}
 	master(w, a, m, now) {
-		const s = this.s, c = s.clock, A = s.accts[String(m.uid ?? "")];
+		const s = this.s, c = s.clock, A = s.accts[String(m.uid ?? "")], me = w.admin ? null : s.accts[w.uid].name, by = me ? ` by ${me}` : "";
 		const capOf = (role) => {
 			const v = m.cap == null || m.cap === "" ? s.conf.caps[role] : num$1(m.cap);
 			return v != null && v >= 1e4 && v <= mostCapital(s.conf.market) ? v : null;
@@ -6544,7 +6609,7 @@ var ArenaHost = class ArenaHost {
 				s.st = "paused";
 				c.at = now - c.at;
 				if (c.until != null) c.until -= now;
-				this.say("comp", "The Master paused the competition.");
+				this.say("comp", me ? `${me} closed the market.` : "The Master paused the competition.");
 				return {
 					ok: true,
 					msg: "Paused."
@@ -6554,7 +6619,7 @@ var ArenaHost = class ArenaHost {
 				s.st = "live";
 				c.at = now - Math.max(0, Math.min(STEP_MS, c.at));
 				if (c.until != null) c.until += now;
-				this.say("comp", "The competition goes on.");
+				this.say("comp", me ? `${me} opened the market again.` : "The competition goes on.");
 				return {
 					ok: true,
 					msg: "Running again."
@@ -6567,7 +6632,7 @@ var ArenaHost = class ArenaHost {
 				if (s.st === "live" && c.until == null) c.at = now - (now - c.at) * c.speed / x;
 				else if (s.st === "paused" && c.until == null) c.at = c.at * c.speed / x;
 				c.speed = x;
-				this.say("comp", `Speed is ${x}x now: one market day takes ${daysTake(x, this.W.DAY)}.`);
+				this.say("comp", `${me ? `${me} set the speed to ${x}x` : `Speed is ${x}x now`}: one market day takes ${daysTake(x, this.W.DAY)}.`);
 				return {
 					ok: true,
 					msg: `Speed ${x}x.`
@@ -6602,7 +6667,7 @@ var ArenaHost = class ArenaHost {
 					lid: String(m.lid ?? "")
 				} : null);
 				if (!who) return no("That request no longer exists.");
-				if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length) {
+				if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length && !(me && w.uid === A.uid)) {
 					this.stopTools(A, "The Master took your role back.");
 					A.orders = A.orders.filter((o) => o.exit);
 					this.tidy(A);
@@ -6622,10 +6687,10 @@ var ArenaHost = class ArenaHost {
 					this.stopTools(A, "Role changed");
 					A.shut = false;
 				}
-				this.enter(who, role, cap);
+				this.enter(who, role, cap, me ? who.uid === w.uid ? ", by own choice as an admin" : `, let in${by}` : "");
 				return {
 					ok: true,
-					msg: `${who.name} is ${an(role)} with ${inr(cap)}.`
+					msg: `${who.uid === w.uid && me ? "You are" : who.name + " is"} ${an(role)} with ${inr(cap)}.`
 				};
 			}
 			case "reject": {
@@ -6639,7 +6704,7 @@ var ArenaHost = class ArenaHost {
 				}
 				if (A?.want) {
 					delete A.want;
-					this.tell(A, "The Master turned down your request for another role.");
+					this.tell(A, `${me ?? "The Master"} turned down your request for another role.`);
 					return {
 						ok: true,
 						msg: `${A.name} keeps the role ${ROLES[A.role].name}.`
@@ -6650,11 +6715,29 @@ var ArenaHost = class ArenaHost {
 			case "remove":
 				if (!A || A.out) return no("That player is not in the competition.");
 				this.leave(A, "removed");
-				this.say("player", `${A.name} was removed by the Master.`);
+				this.say("player", `${A.name} was removed by ${me ?? "the Master"}.`);
 				return {
 					ok: true,
 					msg: `${A.name} was removed.`
 				};
+			case "admin": {
+				if (!A || A.out) return no("That player is not in the competition.");
+				const can = CONTROL_LIST.filter((x) => Array.isArray(m.can) && m.can.includes(x)), had = A.adm ?? [];
+				if (can.join() === had.join()) return {
+					ok: true,
+					msg: "Saved."
+				};
+				const words = can.map((x) => CONTROLS[x].name.toLowerCase()).join(", ");
+				if (can.length) A.adm = can;
+				else delete A.adm;
+				s.bv++;
+				this.tell(A, can.length ? `The Master ${had.length ? "changed your controls" : "made you an admin"}: ${words}.` : "The Master took your admin controls back.", !can.length);
+				if (!!can.length !== !!had.length) this.say("comp", can.length ? `${A.name} is an admin of this competition now.` : `${A.name} is not an admin any more.`);
+				return {
+					ok: true,
+					msg: can.length ? `${A.name} is an admin: ${words}.` : `${A.name} is not an admin any more.`
+				};
+			}
 			case "conf": {
 				const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, "").trim();
 				if (n != null) {
@@ -7582,7 +7665,8 @@ var ArenaHost = class ArenaHost {
 				ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3,
 				n: A.n - A.n0,
 				rank: 0,
-				...A.out ? { out: A.out } : {}
+				...A.out ? { out: A.out } : {},
+				...A.adm && this.s.st !== "ended" ? { adm: true } : {}
 			};
 		});
 		const g = {};
@@ -7604,6 +7688,7 @@ var ArenaHost = class ArenaHost {
 			rank: i + 1,
 			place: i + 1,
 			...r.out ? { out: r.out } : {},
+			...r.adm ? { adm: r.adm } : {},
 			...nulls ? {
 				role: null,
 				group: null,
@@ -7698,11 +7783,12 @@ var ArenaHost = class ArenaHost {
 				role: A.wind ? "retail" : A.role,
 				cap: A.cap,
 				want: A.want ?? null,
-				...A.wind ? { wind: true } : {}
+				...A.wind ? { wind: true } : {},
+				...A.adm ? { adm: A.adm } : {}
 			} : null,
 			asked: s.asks[w.uid]?.role ?? null,
 			out: A?.out ?? null,
-			...w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {}
+			...w.admin || A?.adm?.includes("let") ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want && (w.admin || x !== A)).length } : {}
 		};
 	}
 	stepsFrom(T, from) {
@@ -7762,7 +7848,7 @@ var ArenaHost = class ArenaHost {
 			now,
 			G,
 			speed: s.clock.speed,
-			can: 12,
+			can: 16,
 			hours: this.time,
 			range: s.conf.range ?? 5,
 			rates: s.conf.rates ?? null,
@@ -7877,7 +7963,22 @@ var ArenaHost = class ArenaHost {
 			};
 			if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver);
 		}
+		if (A?.adm && !cur.quick) out.caps = s.conf.caps;
+		if (A?.adm?.includes("let") && !cur.quick) out.asks = [...Object.values(s.asks).map((x) => ({
+			uid: x.uid,
+			name: x.name,
+			lid: x.lid,
+			role: x.role,
+			...x.was != null ? { was: x.was } : {}
+		})), ...this.live().filter((x) => x.want && x !== A).map((x) => ({
+			uid: x.uid,
+			name: x.name,
+			lid: x.lid,
+			role: x.want,
+			inside: true
+		}))];
 		if (w.admin && !cur.quick) out.master = {
+			admins: true,
 			code: s.conf.code,
 			codeOn: s.conf.codeOn,
 			ask: s.conf.ask,
@@ -7900,6 +8001,7 @@ var ArenaHost = class ArenaHost {
 				role: x.role,
 				cap: x.cap,
 				...x.wind ? { wind: true } : {},
+				...x.adm ? { adm: x.adm } : {},
 				want: x.want ?? null,
 				out: x.out ?? null,
 				eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)),
@@ -7917,6 +8019,7 @@ var ArenaHost = class ArenaHost {
 			role: A.wind ? "retail" : A.role,
 			cap: A.cap,
 			...A.wind ? { wind: A.wind.cap } : {},
+			...A.adm ? { adm: A.adm } : {},
 			...this.barred(A) ? {} : { adv: (A.adv ?? []).map((x) => x.k === "ice" && x.st === "on" ? {
 				...x,
 				now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === "a" + x.id ? r.q : 0), 0)
@@ -7975,7 +8078,8 @@ const MASTER = new Set([
 	"reject",
 	"assign",
 	"remove",
-	"conf"
+	"conf",
+	"admin"
 ]);
 const sideWord = (s) => s > 0 ? "Buy" : "Sell";
 const an = (r, cap = false) => (cap ? "A" : "a") + (/^[AEIOU]/.test(ROLES[r].name) ? "n " : " ") + ROLES[r].name;
@@ -9623,10 +9727,13 @@ function helloOf(m, w) {
 			hours: m.hours,
 			until: m.until ?? null
 		} : m.then ? { then: m.then } : {},
-		me: x && !out && !asked ? { role: x } : null,
+		me: x && !out && !asked ? {
+			role: x,
+			...m.adm?.[w.uid] ? { adm: m.adm[w.uid] } : {}
+		} : null,
 		asked,
 		out,
-		...w.admin ? { asks: m.asks } : {}
+		...w.admin || m.adm?.[w.uid]?.includes("let") ? { asks: m.asks } : {}
 	};
 }
 function archive(d, h, now) {
@@ -9820,6 +9927,8 @@ var Place = class {
 		const s = h.s, who = {};
 		for (const A of Object.values(s.accts)) who[A.uid] = A.out ? "-" + A.out : A.role;
 		for (const a of Object.values(s.asks)) who[a.uid] = "?" + a.role;
+		const adm = {};
+		for (const A of Object.values(s.accts)) if (A.adm && !A.out && s.st !== "ended") adm[A.uid] = A.adm;
 		const m = {
 			id: s.conf.id,
 			name: s.conf.name,
@@ -9840,6 +9949,7 @@ var Place = class {
 				until: s.clock.until
 			} : s.clock.own ? { then: "real" } : {},
 			who,
+			...Object.keys(adm).length ? { adm } : {},
 			asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length,
 			code: s.conf.code
 		};
@@ -10280,7 +10390,8 @@ const LOG = {
 	reject: "request turned down",
 	assign: "role given",
 	remove: "player removed",
-	askRole: "asked for a role"
+	askRole: "asked for a role",
+	admin: "admin controls"
 };
 const plain = (c) => String(c ?? "").trim().toUpperCase();
 const num = (v, or) => typeof v === "number" && Number.isFinite(v) ? v : or;
@@ -10372,7 +10483,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 4,
+			version: 5,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10491,7 +10602,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 4
+				v: 5
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10519,7 +10630,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 4,
+			v: 5,
 			cups
 		});
 	}

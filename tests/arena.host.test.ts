@@ -88,7 +88,7 @@ describe('the competition and its Master', () => {
     const c = cup(22); c.join(1); at(c.ask(who(1), buy(ce(c), 2))); c.go(300); const was = JSON.stringify([c.A(1), c.h.E.dump()]); c.ask(who(2), { a: 'join', code: 'TEST-1' }); expect(JSON.stringify([c.A(1), c.h.E.dump()])).toBe(was); expect(c.A(2).cap).toBe(500000);
   });
   it('pause stops the clock, resume goes on without a jump, speed changes how fast it runs, orders wait for the clock', () => {
-    const c = cup(23); c.join(1); const g = c.h.step; c.now += 1500; c.ask(boss, { a: 'pause' }); c.now += 3_600_000; c.h.tick(c.now); expect(c.h.step).toBe(g); expect((c.ask(who(1), buy(FUT, 1)) as any).msg).toMatch(/paused/); c.ask(boss, { a: 'resume' }); c.now += 1400; c.h.tick(c.now); expect(c.h.step).toBe(g); c.now += 200; c.h.tick(c.now); expect(c.h.step).toBe(g + 1);
+    const c = cup(23); c.join(1); const g = c.h.step; c.now += 1500; c.ask(boss, { a: 'pause' }); c.now += 3_600_000; c.h.tick(c.now); expect(c.h.step).toBe(g); expect((c.ask(who(1), buy(FUT, 1)) as any).msg).toMatch(/The market is closed/); c.ask(boss, { a: 'resume' }); c.now += 1400; c.h.tick(c.now); expect(c.h.step).toBe(g); c.now += 200; c.h.tick(c.now); expect(c.h.step).toBe(g + 1);
     c.ask(boss, { a: 'speed', x: 10 }); c.now += 30_000; c.h.tick(c.now); expect(c.h.step).toBeGreaterThanOrEqual(g + 100); expect(c.h.step).toBeLessThanOrEqual(g + 102); expect(c.ask(boss, { a: 'speed', x: 3 }).ok).toBe(false);
   });
   it('a day ends at 15:30, a minute later the next one opens; the last day ends the competition', () => {

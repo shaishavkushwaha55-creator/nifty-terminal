@@ -11,7 +11,7 @@
 //    now five times a second (`beat`). The safe copy and the list of requests are there for a restart.
 import { ArenaHost, type Closed, type Conf, type Cursor, type Reply, type Row, type State, type Who } from './host';
 import { arenaBefore } from './history';
-import { BREAK_MS, IDLE_MS, MOST_CUPS, ROLE_LIST, SPEEDS, mostCapital, rolesOf, type Role } from './rules';
+import { BREAK_MS, IDLE_MS, MOST_CUPS, ROLE_LIST, SPEEDS, mostCapital, rolesOf, type Control, type Role } from './rules';
 import { FX_KEYS, MARKETS, dayAt, fxPrefsOf, openDayFrom, sessionAt, type MarketId } from '../markets';
 
 export interface Disk {
@@ -32,7 +32,7 @@ export interface Disk {
 /** What one screen asks: a request (m), what is new since `cur` (null: everything), past competitions. */
 export interface Query { m?: Record<string, unknown> | null; cur?: Cursor | null; look?: boolean; past?: boolean; open?: string; /** the competition it is about (0.47.0) */ c?: string }
 export interface PastItem { id: string; name: string; /** absent: NIFTY (before 0.44.0) */ market?: MarketId; created: number; ended: number; days: number; players: number; winners: { group: string; name: string; ret: number }[]; me: Row | null }
-export interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; asks: number; market?: MarketId; gen?: 2 | 3 | 4; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** it will, after the market day that is running (0.48.0) */ then?: 'real'; /** never in an answer: see code() */ code: string }
+export interface Meta { id: string; name: string; st: string; ended: number | null; t: number; step: number; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; who: Record<string, string>; /** what the Master handed to its admins (0.56.0); not in `who`, which older servers and screens read as a role */ adm?: Record<string, Control[]>; asks: number; market?: MarketId; gen?: 2 | 3 | 4; /** it follows the real market; until: when that opens again */ hours?: 'real'; until?: number | null; /** it will, after the market day that is running (0.48.0) */ then?: 'real'; /** never in an answer: see code() */ code: string }
 interface Saved { seq: number; s: State }
 /** What is known about the safe copy: of which competition, when it was begun, and the last request that is in it. */
 interface Safe { id: string; t: number; q: number }
@@ -46,7 +46,7 @@ const plain = (c: unknown) => String(c ?? '').trim().toUpperCase();
 /** What this person may know about a competition from outside. */
 function helloOf(m: Meta, w: Who) {
   const x = m.who[w.uid] ?? '', out = x[0] === '-' ? x.slice(1) : null, asked = x[0] === '?' ? x.slice(1) : null; if (m.st === 'ended' && !x && !w.admin) return null;
-  return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.gen ? { gen: m.gen } : {}), ...(m.hours ? { hours: m.hours, until: m.until ?? null } : m.then ? { then: m.then } : {}), me: x && !out && !asked ? { role: x } : null, asked, out, ...(w.admin ? { asks: m.asks } : {}) };
+  return { id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: m.market ?? 'nifty', ...(m.gen ? { gen: m.gen } : {}), ...(m.hours ? { hours: m.hours, until: m.until ?? null } : m.then ? { then: m.then } : {}), me: x && !out && !asked ? { role: x, ...(m.adm?.[w.uid] ? { adm: m.adm[w.uid] } : {}) } : null, asked, out, ...(w.admin || m.adm?.[w.uid]?.includes('let') ? { asks: m.asks } : {}) };
 }
 
 /** What stays after the end of a competition: its record, and a line in the list of all of them. */
@@ -108,8 +108,8 @@ class Place {
     };
   }
   private meta(h: ArenaHost, now: number): Meta {
-    const s = h.s, who: Record<string, string> = {}; for (const A of Object.values(s.accts)) who[A.uid] = A.out ? '-' + A.out : A.role; for (const a of Object.values(s.asks)) who[a.uid] = '?' + a.role;
-    const m: Meta = { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter(A => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0), ...(s.conf.market ? { market: s.conf.market } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(h.real ? { hours: 'real' as const, until: s.clock.until } : s.clock.own ? { then: 'real' as const } : {}), who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter(A => !A.out && A.want).length, code: s.conf.code };
+    const s = h.s, who: Record<string, string> = {}; for (const A of Object.values(s.accts)) who[A.uid] = A.out ? '-' + A.out : A.role; for (const a of Object.values(s.asks)) who[a.uid] = '?' + a.role; const adm: Record<string, Control[]> = {}; for (const A of Object.values(s.accts)) if (A.adm && !A.out && s.st !== 'ended') adm[A.uid] = A.adm;
+    const m: Meta = { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter(A => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0), ...(s.conf.market ? { market: s.conf.market } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(h.real ? { hours: 'real' as const, until: s.clock.until } : s.clock.own ? { then: 'real' as const } : {}), who, ...(Object.keys(adm).length ? { adm } : {}), asks: Object.keys(s.asks).length + Object.values(s.accts).filter(A => !A.out && A.want).length, code: s.conf.code };
     this.d.cachePut(this.k + ':meta', JSON.stringify(m)); this.plate = now; return m;
   }
   /** When that was last written. */

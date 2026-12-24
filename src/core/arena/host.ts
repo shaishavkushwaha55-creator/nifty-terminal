@@ -13,8 +13,8 @@ import { ADV_NAMES, MOST, advName, live as going, nextPart, planned, rungs, type
 import { FLOW_MINUTES, HEAT_REACH, packFoot, packHeat, type Heat } from './flow';
 import { Prices, keyOf, type Inst, type Minutes } from './prices';
 import {
-  ALONE, BREAK_MS, BOT_CAPITAL, BOT_NAMES, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_1, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS, largestOrder, mostCapital, rolesOf, scaled,
-  TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type EventKind, type Group, type Role, type RoleRule, type VolLevel
+  ALONE, BREAK_MS, BOT_CAPITAL, BOT_NAMES, CONTROLS, CONTROL_LIST, DESK_CAPITAL, CLOSE_OUT, EVENTS_A_DAY, EVENT_GAP_MIN, EVENT_NAMES, EXPOSURE, GROUPS, IDLE_MS, MAX_ORDER_LOTS, NOTICE_STEPS, OPTION_RANGE, RANGE, TURNOVER, TURNOVER_1, TURNOVER_MOST, RETAIL_OPTION_LOTS, ROLES, SCAN, SPEEDS, largestOrder, mostCapital, rolesOf, scaled,
+  TRADE_EVERY_MIN, VOL_EVERY_MIN, VOL_LEVELS, type Control, type EventKind, type Group, type Role, type RoleRule, type VolLevel
 } from './rules';
 import { decodeSteps, encodeSteps } from '../mp/tape';
 import { NSE_RATES, addFees, fillFees, noFees, readRates, sameRates, sumFees, type ChargeRates, type Fees } from '../calc/charges';
@@ -72,6 +72,8 @@ export interface Acct {
   /** The newest message for this player (a fill that failed, a margin call…). */
   note: { n: number; step: number; text: string; bad: boolean } | null;
   want?: Role; out?: 'left' | 'removed'; shut?: boolean;
+  /** An admin of this competition (0.56.0): what the Master handed to him. */
+  adm?: Control[];
   /** Advanced orders, the newest first: those at work and the last finished ones (0.37.0). */
   adv?: Adv[];
   /** The Master took the role back: open positions stay and can only be closed; then the Retail account starts with this capital. */
@@ -89,7 +91,7 @@ export interface DayRec { k: number; date: string; prev: number; open: number; c
 interface Today { k: number; date: string; prev: number; open: number; bars: number[][]; steps: string[]; /** order flow and the book of each minute (0.36.0) */ flow?: string[]; heat?: string[]; /** futures traded today: lots, and points × lots (0.42.0) */ fut?: [number, number] }
 /** One line of the ranking. rank: inside the own group. Roles and capital of others stay hidden until the end (null; 0.36.0), then `rank` is the
  *  place among all players. place: among all. */
-export interface Row { uid: string; name: string; role: Role | null; group: Group | null; ret: number; eq: number | null; cap: number | null; n: number; rank: number; place?: number; out?: string }
+export interface Row { uid: string; name: string; role: Role | null; group: Group | null; ret: number; eq: number | null; cap: number | null; n: number; rank: number; place?: number; out?: string; /** an admin, while it runs (0.56.0) */ adm?: true }
 export interface State {
   v: 1; conf: Conf; st: Status; clock: { at: number; speed: number; until: number | null; /** Real time was chosen in the middle of this market day: it goes on to its close on its own clock (0.48.0) */ own?: true }; E: EngineData; mins: Minutes; ivx: number;
   /** The option market (0.42.0). `om`: the one market maker from before, empty now. */
@@ -655,7 +657,7 @@ export class ArenaHost {
   }
   private ask(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
     const s = this.s; if (a === 'join') return this.join(w, m);
-    if (MASTER.has(a)) return w.admin ? this.master(w, a, m, now) : no('Only the Master can do that.');
+    if (MASTER.has(a)) { const x = w.admin ? m : this.asAdmin(inIt ? A : undefined, a, m); return typeof x === 'string' ? no(x) : this.master(w, a, x, now); }
     if (!inIt) return no('You are not in this competition yet.'); if (typeof m.dev === 'string') A.dev = m.dev.slice(0, 40);
     if (a === 'leave') { this.leave(A, 'left'); this.say('player', `${A.name} left.`); return { ok: true, msg: 'You left the competition. Your result stays in the ranking.' }; }
     if (a === 'askRole') { if (!isRole(m.role)) return no('Unknown role.'); if (m.role === A.role) return no(`You already are ${an(A.role)}.`); A.want = m.role as Role; A.ver++; return { ok: true, msg: `Asked for ${ROLES[m.role as Role].name}. The Master decides.` }; }
@@ -666,7 +668,7 @@ export class ArenaHost {
     if (s.st === 'lobby') return no('The competition has not started yet.');
     if (a === 'exits') return this.setExits(A, String(m.key ?? ''), m);
     if (a === 'move') return this.move(A, int(m.id, 1, 1e9) ?? 0, m);
-    if (s.st === 'paused') return no('The Master paused the competition. Orders are possible again when it goes on.');
+    if (s.st === 'paused') return no('The market is closed. Orders are possible again when it opens.');
     if (!this.open) return no('The market is closed. It opens again in a moment.');
     if (A.shut) return no('Your positions are being closed. Try again in a moment.');
     if (a === 'order') return this.order(A, m.o ?? {});
@@ -693,22 +695,22 @@ export class ArenaHost {
     return { ok: true, msg: 'Your request is with the Master. You are in as soon as it is approved.' };
   }
   /** Gives a player an account with capital, or an existing player a new role with its capital. */
-  private enter(w: { uid: string; name: string; lid: string }, role: Role, cap: number) {
+  private enter(w: { uid: string; name: string; lid: string }, role: Role, cap: number, /** for the Master, when an admin did it: " by …" */ by = '') {
     const s = this.s; let A = s.accts[w.uid]; delete s.asks[w.uid];
     if (!A) {
       A = s.accts[w.uid] = { uid: w.uid, name: w.name, lid: w.lid, role, cap, base: 0, gone: 0, pos: {}, orders: [], closed: [], trades: [], real: 0, ch: 0, nid: 1, cid: 1, pn: 0, ver: 1, joined: this.step, since: this.step, last: this.step, n: 0, n0: 0, tool: {}, note: null };
-      s.issued += cap; this.say('player', `${A.name} joined.`, `${A.name} joined as ${an(role)}.`); s.bv++; return A;
+      s.issued += cap; this.say('player', `${A.name} joined.`, `${A.name} joined as ${an(role)}${by}.`); s.bv++; return A;
     }
     // the present result is kept in the record, then the new capital starts from zero gain
     const wasOut = !!A.out, old = A.cap + A.real - A.ch - A.base; if (!wasOut) { A.gone += old - A.cap; s.issued += cap - old; } else s.issued += cap;
     A.base = A.real - A.ch; A.cap = cap; A.role = role; A.since = this.step; A.last = this.step; A.n0 = A.n; A.tool = {}; delete A.adv; delete A.wind; delete A.win; delete A.fast; delete A.out; delete A.want; A.shut = false; A.ver++;
-    this.say('player', wasOut ? `${A.name} is back.` : '', wasOut ? `${A.name} is back as ${an(role)}.` : `${A.name} is now ${an(role)}.`); s.bv++; return A;
+    this.say('player', wasOut ? `${A.name} is back.` : '', wasOut ? `${A.name} is back as ${an(role)}${by}.` : `${A.name} is now ${an(role)}${by}.`); s.bv++; return A;
   }
   /** Somebody who left comes back to the same account, with the money it had. */
   private back(A: Acct) { const eq = A.cap + A.real - A.ch - A.base; delete A.out; delete this.s.asks[A.uid]; this.s.issued += eq; A.gone -= eq - A.cap; A.last = this.step; A.ver++; this.say('player', `${A.name} is back.`); this.s.bv++; }
   private leave(A: Acct, how: 'left' | 'removed') {
     const why = how === 'left' ? 'Left the competition' : 'Removed'; if (this.open) this.closeAll(A, why); else this.squareAtLast(A, why); if (Object.keys(A.pos).length) this.squareAtLast(A, why);
-    const eq = A.cap + A.real - A.ch - A.base; A.gone += eq - A.cap; this.s.issued -= eq; A.out = how; A.shut = false; delete A.want; A.ver++; this.s.bv++;
+    const eq = A.cap + A.real - A.ch - A.base; A.gone += eq - A.cap; this.s.issued -= eq; A.out = how; A.shut = false; delete A.want; delete A.adm; A.ver++; this.s.bv++;
   }
   /** Closes at the last price without a trade in the book (after the close, or at the end of the competition): the other side are
    *  the option market makers (all futures settle at the same price), in a market without options the market makers. An option counts
@@ -741,28 +743,53 @@ export class ArenaHost {
     if (c.until == null) { c.own = true; this.say('comp', `The Master chose Real time: when this market day is over, the market opens and closes with the real ${name} market.`); return { ok: true, msg: `Real time: this market day goes on to its close, then it follows the real ${name} market.` }; }
     s.st = 'live'; c.at = now; const x = this.waitReal(now), on = this.opening(x); this.say('comp', `The Master chose Real time: the market opens and closes with the real ${name} market, next on ${on}.`); return { ok: true, msg: `Real time: it opens with the real ${name} market on ${on}.` };
   }
+  /** The part of the Master's work that he handed to this player (0.56.0): the request without anything that is not his to say, or why not. */
+  private asAdmin(A: Acct | undefined, a: string, m: any): string | Record<string, unknown> {
+    const can = A?.adm; if (!A || !can?.length) return 'Only the Master can do that.'; const uid = String(m.uid ?? ''), mine = uid === A.uid, B: Acct | undefined = this.s.accts[uid];
+    const need = (c: Control) => (can.includes(c) ? null : `The Master did not give you this control: ${CONTROLS[c].name.toLowerCase()}.`);
+    switch (a) {
+      case 'speed': return need('speed') ?? { x: m.x };
+      case 'start': case 'pause': case 'resume': return need('open') ?? (this.real && a !== 'start' ? 'This competition follows the real market: it opens and closes by itself.' : {});
+      case 'assign': {
+        if (!mine) return 'You can change your own role only.'; const bad = need('role'); if (bad) return bad; if (A.wind) return this.barred(A)!; if (!isRole(m.role)) return 'Choose a role.'; if (m.role === A.role) return `You already are ${an(A.role)}.`;
+        return Object.keys(A.pos).length && !this.open ? 'Your positions can only be closed while the market is open. Change your role then.' : { uid, role: m.role };
+      }
+      case 'approve': case 'reject': {
+        const bad = need('let'); if (bad) return bad; if (mine) return can.includes('role') ? 'Your own role: change it above.' : 'Your own request is for the Master to answer.'; const ask = this.s.asks[uid]?.role ?? (B && !B.out ? B.want : undefined); if (!ask) return 'That request no longer exists.';
+        return a === 'reject' ? { uid } : m.role === ask || (m.role === 'retail' && this.s.asks[uid]) ? { uid, role: m.role } : 'You can give the role that was asked for, or let the player in as a Retail trader.';
+      }
+      case 'remove': return need('remove') ?? (mine ? 'To go yourself, leave the competition.' : B?.adm ? 'Another admin can only be removed by the Master.' : { uid });
+    }
+    return 'Only the Master can do that.';
+  }
   private master(w: Who, a: string, m: any, now: number): Reply {
-    const s = this.s, c = s.clock, A: Acct | undefined = s.accts[String(m.uid ?? '')];
+    const s = this.s, c = s.clock, A: Acct | undefined = s.accts[String(m.uid ?? '')], me = w.admin ? null : s.accts[w.uid].name, by = me ? ` by ${me}` : '';      // me: an admin does it
     const capOf = (role: Role) => { const v = m.cap == null || m.cap === '' ? s.conf.caps[role] : num(m.cap); return v != null && v >= 10_000 && v <= mostCapital(s.conf.market) ? v : null; };
     switch (a) {
       case 'start': if (s.st !== 'lobby') return no('It has already started.'); s.st = 'live'; c.at = now; c.until = null; this.say('comp', `${s.conf.name} started. Good luck!`); if (this.real) return this.follow1st(now); return { ok: true, msg: this.W.inr ? 'Started.' : `The market is open for everybody. Day 1 begins at ${this.P.clock(0)}.` };
-      case 'pause': if (s.st !== 'live') return no('It is not running.'); if (this.real) return no(FOLLOWS); s.st = 'paused'; c.at = now - c.at; if (c.until != null) c.until -= now; this.say('comp', 'The Master paused the competition.'); return { ok: true, msg: 'Paused.' };      // while paused `at` keeps the part of a step already gone
-      case 'resume': if (s.st !== 'paused') return no('It is not paused.'); s.st = 'live'; c.at = now - Math.max(0, Math.min(STEP_MS, c.at)); if (c.until != null) c.until += now; this.say('comp', 'The competition goes on.'); return { ok: true, msg: 'Running again.' };
-      case 'speed': { if (this.real) return no('This competition follows the real market: it always runs at 1x.'); const x = Number(m.x); if (!(SPEEDS as readonly number[]).includes(x)) return no('Choose 1x, 2x, 5x or 10x.'); if (x === c.speed) return { ok: true }; if (s.st === 'live' && c.until == null) c.at = now - (now - c.at) * c.speed / x; else if (s.st === 'paused' && c.until == null) c.at = c.at * c.speed / x; c.speed = x; this.say('comp', `Speed is ${x}x now: one market day takes ${daysTake(x, this.W.DAY)}.`); return { ok: true, msg: `Speed ${x}x.` }; }
+      case 'pause': if (s.st !== 'live') return no('It is not running.'); if (this.real) return no(FOLLOWS); s.st = 'paused'; c.at = now - c.at; if (c.until != null) c.until -= now; this.say('comp', me ? `${me} closed the market.` : 'The Master paused the competition.'); return { ok: true, msg: 'Paused.' };      // while paused `at` keeps the part of a step already gone
+      case 'resume': if (s.st !== 'paused') return no('It is not paused.'); s.st = 'live'; c.at = now - Math.max(0, Math.min(STEP_MS, c.at)); if (c.until != null) c.until += now; this.say('comp', me ? `${me} opened the market again.` : 'The competition goes on.'); return { ok: true, msg: 'Running again.' };
+      case 'speed': { if (this.real) return no('This competition follows the real market: it always runs at 1x.'); const x = Number(m.x); if (!(SPEEDS as readonly number[]).includes(x)) return no('Choose 1x, 2x, 5x or 10x.'); if (x === c.speed) return { ok: true }; if (s.st === 'live' && c.until == null) c.at = now - (now - c.at) * c.speed / x; else if (s.st === 'paused' && c.until == null) c.at = c.at * c.speed / x; c.speed = x; this.say('comp', `${me ? `${me} set the speed to ${x}x` : `Speed is ${x}x now`}: one market day takes ${daysTake(x, this.W.DAY)}.`); return { ok: true, msg: `Speed ${x}x.` }; }
       case 'end': this.finish(now, 'The Master ended the competition.'); return { ok: true, msg: 'The competition is over. The results are saved.' };
       case 'approve': case 'assign': {
         const role: Role | null = isRole(m.role) ? m.role : null; if (!role) return no('Choose a role.'); const cap = capOf(role); if (cap == null) return no(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString('en-IN')} crore.`);
         if (A?.out && A.role === role && (m.cap == null || m.cap === '')) { this.back(A); return { ok: true, msg: `${A.name} is back with the same account.` }; }
         const ask = s.asks[String(m.uid)], who = ask ?? (A ? { uid: A.uid, name: A.name, lid: A.lid } : m.name && m.uid ? { uid: String(m.uid), name: String(m.name).slice(0, 24), lid: String(m.lid ?? '') } : null); if (!who) return no('That request no longer exists.');
-        if (A && !A.out && role === 'retail' && A.role !== 'retail' && Object.keys(A.pos).length) {      // positions stay open, the tools and the capital for new ones go
+        if (A && !A.out && role === 'retail' && A.role !== 'retail' && Object.keys(A.pos).length && !(me && w.uid === A.uid)) {      // positions stay open, the tools and the capital for new ones go
           this.stopTools(A, 'The Master took your role back.'); A.orders = A.orders.filter(o => o.exit); this.tidy(A); A.wind = { cap }; delete A.want; this.tell(A, this.barred(A)!); this.say('player', '', `The role of ${A.name} was taken back; open positions stay.`); s.bv++;
           return { ok: true, msg: `${A.name} has no role any more. Open positions stay; when they are closed, the Retail account starts with ${inr(cap)}.` };
         }
         if (A && !A.out) { if (this.open) this.closeAll(A, 'Role changed'); if (Object.keys(A.pos).length || A.orders.length) this.squareAtLast(A, 'Role changed'); this.stopTools(A, 'Role changed'); A.shut = false; }
-        this.enter(who, role, cap); return { ok: true, msg: `${who.name} is ${an(role)} with ${inr(cap)}.` };
+        this.enter(who, role, cap, me ? (who.uid === w.uid ? ', by own choice as an admin' : `, let in${by}`) : ''); return { ok: true, msg: `${who.uid === w.uid && me ? 'You are' : who.name + ' is'} ${an(role)} with ${inr(cap)}.` };
       }
-      case 'reject': { const ask = s.asks[String(m.uid)]; if (ask) { delete s.asks[ask.uid]; return { ok: true, msg: `${ask.name}'s request was turned down.` }; } if (A?.want) { delete A.want; this.tell(A, 'The Master turned down your request for another role.'); return { ok: true, msg: `${A.name} keeps the role ${ROLES[A.role].name}.` }; } return no('That request no longer exists.'); }
-      case 'remove': if (!A || A.out) return no('That player is not in the competition.'); this.leave(A, 'removed'); this.say('player', `${A.name} was removed by the Master.`); return { ok: true, msg: `${A.name} was removed.` };
+      case 'reject': { const ask = s.asks[String(m.uid)]; if (ask) { delete s.asks[ask.uid]; return { ok: true, msg: `${ask.name}'s request was turned down.` }; } if (A?.want) { delete A.want; this.tell(A, `${me ?? 'The Master'} turned down your request for another role.`); return { ok: true, msg: `${A.name} keeps the role ${ROLES[A.role].name}.` }; } return no('That request no longer exists.'); }
+      case 'remove': if (!A || A.out) return no('That player is not in the competition.'); this.leave(A, 'removed'); this.say('player', `${A.name} was removed by ${me ?? 'the Master'}.`); return { ok: true, msg: `${A.name} was removed.` };
+      case 'admin': {
+        if (!A || A.out) return no('That player is not in the competition.'); const can = CONTROL_LIST.filter(x => Array.isArray(m.can) && m.can.includes(x)), had = A.adm ?? []; if (can.join() === had.join()) return { ok: true, msg: 'Saved.' };
+        const words = can.map(x => CONTROLS[x].name.toLowerCase()).join(', '); if (can.length) A.adm = can; else delete A.adm; s.bv++;
+        this.tell(A, can.length ? `The Master ${had.length ? 'changed your controls' : 'made you an admin'}: ${words}.` : 'The Master took your admin controls back.', !can.length); if (!!can.length !== !!had.length) this.say('comp', can.length ? `${A.name} is an admin of this competition now.` : `${A.name} is not an admin any more.`);
+        return { ok: true, msg: can.length ? `${A.name} is an admin: ${words}.` : `${A.name} is not an admin any more.` };
+      }
       case 'conf': {
         const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, '').trim(); if (n != null) { if (n.length < 2 || n.length > 40) return no('The name needs 2 to 40 characters.'); s.conf.name = n; }
         if (typeof m.ask === 'boolean') s.conf.ask = m.ask; if (typeof m.codeOn === 'boolean') s.conf.codeOn = m.codeOn; if (typeof m.code === 'string' && /^[A-Z0-9-]{4,20}$/.test(m.code)) s.conf.code = m.code;
@@ -1017,14 +1044,14 @@ export class ArenaHost {
   equity(A: Acct) { return this.money(A).equity; }
   /** Ranking: percent on the capital of the present role, inside the player's group. Whoever has not traded stands last. */
   rows(): Row[] {
-    const all: Row[] = Object.values(this.s.accts).filter(A => !(A.out === 'removed' && !A.n)).map(A => { const eq = A.out ? A.cap + (A.real - A.ch - A.base) : this.equity(A); return { uid: A.uid, name: A.name, role: A.role, group: ROLES[A.role].group, eq: r2(eq), cap: A.cap, ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3, n: A.n - A.n0, rank: 0, ...(A.out ? { out: A.out } : {}) }; });
+    const all: Row[] = Object.values(this.s.accts).filter(A => !(A.out === 'removed' && !A.n)).map(A => { const eq = A.out ? A.cap + (A.real - A.ch - A.base) : this.equity(A); return { uid: A.uid, name: A.name, role: A.role, group: ROLES[A.role].group, eq: r2(eq), cap: A.cap, ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3, n: A.n - A.n0, rank: 0, ...(A.out ? { out: A.out } : {}), ...(A.adm && this.s.st !== 'ended' ? { adm: true as const } : {}) }; });
     const g: Record<string, number> = {}; all.sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name)); for (const r of all) r.rank = g[r.group!] = (g[r.group!] ?? 0) + 1; return all;
   }
   /** The ranking as this person may see it. Before the end nobody but the Master learns another player's role or capital: one list of all, by
    *  result. (nulls: the screen knows about hidden roles; one from before 0.36.0 gets the same in words it can read.) */
   private board(w: Who, nulls: boolean): Row[] {
     const all = this.s.results ?? this.rows(); if (w.admin || this.s.st === 'ended') return all;
-    return all.slice().sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name)).map((r, i) => (r.uid === w.uid ? { ...r, place: i + 1 } : { uid: r.uid, name: r.name, ret: r.ret, n: r.n, rank: i + 1, place: i + 1, ...(r.out ? { out: r.out } : {}), ...(nulls ? { role: null, group: null, eq: null, cap: null } : { role: 'retail' as Role, group: 'retail' as Group, eq: 0, cap: 0 }) }));
+    return all.slice().sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name)).map((r, i) => (r.uid === w.uid ? { ...r, place: i + 1 } : { uid: r.uid, name: r.name, ret: r.ret, n: r.n, rank: i + 1, place: i + 1, ...(r.out ? { out: r.out } : {}), ...(r.adm ? { adm: r.adm } : {}), ...(nulls ? { role: null, group: null, eq: null, cap: null } : { role: 'retail' as Role, group: 'retail' as Group, eq: 0, cap: 0 }) }));
   }
   /** The ranking's version: it moves on with the clock (every 5 steps) and at once with a trade or a new player. A screen that has
    *  this version already gets no new ranking. */
@@ -1048,7 +1075,7 @@ export class ArenaHost {
   hello(w: Who) {
     const s = this.s, A = s.accts[w.uid]; if (s.st === 'ended' && !A && !w.admin) return null;
     return { id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: s.conf.market ?? 'nifty', ...(s.conf.gen ? { gen: s.conf.gen } : {}), ...(this.real ? { hours: 'real' as const, until: s.clock.until } : s.clock.own ? { then: 'real' as const } : {}),
-      me: A && !A.out ? { role: A.wind ? 'retail' as Role : A.role, cap: A.cap, want: A.want ?? null, ...(A.wind ? { wind: true } : {}) } : null, asked: s.asks[w.uid]?.role ?? null, out: A?.out ?? null, ...(w.admin ? { asks: Object.keys(s.asks).length + this.live().filter(x => x.want).length } : {}) };
+      me: A && !A.out ? { role: A.wind ? 'retail' as Role : A.role, cap: A.cap, want: A.want ?? null, ...(A.wind ? { wind: true } : {}), ...(A.adm ? { adm: A.adm } : {}) } : null, asked: s.asks[w.uid]?.role ?? null, out: A?.out ?? null, ...(w.admin || A?.adm?.includes('let') ? { asks: Object.keys(s.asks).length + this.live().filter(x => x.want && (w.admin || x !== A)).length } : {}) };
   }
   private stepsFrom(T: Today, from: number): { steps: string; ok: boolean } {
     const mi = Math.floor(from / SPC), openOf = (i: number) => (i === 0 ? T.open : T.bars[i - 1][3]), out = { last: [] as number[], hi: [] as number[], lo: [] as number[], v: [] as number[] }; let before = from === 0 ? T.open : NaN;
@@ -1063,7 +1090,7 @@ export class ArenaHost {
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= (this.W.spread ? 3 : 2)))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
-    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol, this.E.d.bt] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
+    const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 16, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol, this.E.d.bt] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null && !cur.quick) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * this.W.steps : 0;
     if (cur.G === -2) { /* a control screen: no candles */ }
@@ -1081,10 +1108,11 @@ export class ArenaHost {
     if (cur.fn < s.fn) out.feed = s.feed.filter(f => f.n > cur.fn && (w.admin || f.text)).map(f => ({ n: f.n, step: f.step, k: f.k, text: w.admin ? f.full ?? f.text : f.text }));
     const bn = this.bn; if (bn !== cur.bn && !cur.quick) { out.bn = bn; out.board = this.board(w, cur.F != null); out.flows = this.flows(w.admin || s.st === 'ended'); out.pot = this.pot(w.admin || s.st === 'ended'); }
     if (A) { const m = this.money(A); out.bal = { cash: r2(m.cash), free: r2(m.free), need: r2(m.need), equity: r2(m.equity), take: this.takeLeft(A), lock: ROLES[A.role].group === 'control' ? this.asleep(A) : null }; if (A.ver !== cur.ver && cur.ver !== -2) out.acct = this.acctView(A, cur.cid ?? 0, cur.ver); }
-    if (w.admin && !cur.quick) out.master = { code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
+    if (A?.adm && !cur.quick) out.caps = s.conf.caps; if (A?.adm?.includes('let') && !cur.quick) out.asks = [...Object.values(s.asks).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, ...(x.was != null ? { was: x.was } : {}) })), ...this.live().filter(x => x.want && x !== A).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.want!, inside: true }))];      // an admin who answers them; what role a player has now stays hidden
+    if (w.admin && !cur.quick) out.master = { admins: true, code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: s.conf.range ?? RANGE, ...(this.W.inr ? { rates: this.rates, vol: this.vol } : { fx: s.conf.fx }), timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map(x => ({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap, ...(x.wind ? { wind: true } : {}), ...(x.adm ? { adm: x.adm } : {}), want: x.want ?? null, out: x.out ?? null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - (this.seen[x.uid] ?? 0) < 30_000, idle: this.step - Math.max(x.last, x.since) })) };
     return out;
   }
-  private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }
+  private acctView(A: Acct, cid: number, ver: number) { return { ver: A.ver, role: A.wind ? 'retail' as Role : A.role, cap: A.cap, ...(A.wind ? { wind: A.wind.cap } : {}), ...(A.adm ? { adm: A.adm } : {}), ...(this.barred(A) ? {} : { adv: (A.adv ?? []).map(x => (x.k === 'ice' && x.st === 'on' ? { ...x, now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === 'a' + x.id ? r.q : 0), 0) } : x)) }), base: A.base, want: A.want ?? null, out: A.out ?? null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes('lab') ? this.E.d.ctl : undefined, state: { real: A.real, ch: A.ch, pos: A.pos, orders: A.orders, closed: A.closed.filter(c => c.id >= cid || (c.u ?? 0) > ver), trades: A.trades.slice(0, 60), nid: A.nid, cid: A.cid } }; }
 }
 
 /** "24 Dec". */
@@ -1092,7 +1120,7 @@ const dayLabel = (day: string) => `${day.slice(8)} ${['Jan', 'Feb', 'Mar', 'Apr'
 const FOLLOWS = 'This competition follows the real market: it opens and closes by itself. You can end it at any time.';
 /** What everybody in the market can see. The bots' hidden moves (stop hunts, icebergs, programs) stay hidden. */
 const PUBLIC = new Set(['open', 'news', 'bignews', 'flash', 'cascade', 'liq']);
-const MASTER = new Set(['start', 'pause', 'resume', 'speed', 'end', 'approve', 'reject', 'assign', 'remove', 'conf']);
+const MASTER = new Set(['start', 'pause', 'resume', 'speed', 'end', 'approve', 'reject', 'assign', 'remove', 'conf', 'admin']);
 const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const an = (r: Role, cap = false) => (cap ? 'A' : 'a') + (/^[AEIOU]/.test(ROLES[r].name) ? 'n ' : ' ') + ROLES[r].name;
 /** How long one market day (6 hours 15 minutes) takes at a speed. */

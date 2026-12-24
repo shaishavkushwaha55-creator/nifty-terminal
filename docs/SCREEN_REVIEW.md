@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.55.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.56.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -109,6 +109,8 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Competition ki window | Keep | Join, request, record, sab ek jagah. |
 | Master Control: Competition | Improve ✓ | Start, pause, speed, end, requests, roles, capital. "Remove?" jaisa sawaal ab screen par hi rehta hai, chahe list kitni lambi ho. |
 | Master Control: Accounts, Activity, Registration | Improve ✓ | Activity ab naam ke saath likhti hai. |
+| Master Control → Players: Admin… (0.56.0) | Naya ✓ | Kisi player ko sirf tick kiye hue control: speed, market open/close, apna role, requests, player hatana. Capital, charges, code aur End aapke paas rehte hain. |
+| Chart ke upar ki line: Admin ▾ (0.56.0) | Naya ✓ | Sirf us player ko dikhta hai jise aapne admin banaya, aur sirf uske control. Requests ki ginti button par hi. |
 | Settings: Invite friends (0.33.0) | Naya ✓ | Code jab chaho, link mein code saath jata hai; sirf aapko dikhta hai. |
 | Advanced panel: Desk (0.37.0) | Naya ✓ | Sirf role wale players ko. Ladder, order form (pehle se andaza: average, asar, margin), sab orders ek list mein. "Wide" button se do column. |
 | Purana Desk: Program aur Iceberg card (0.30) | Remove ✓ | Naya panel dono karta hai, aur ek se zyada order ek saath. |

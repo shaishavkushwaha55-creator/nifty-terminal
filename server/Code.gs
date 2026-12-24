@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 15 (24 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 16 (24 Dec 2026).
+ *   v16: the Master can make a player an admin of a competition and hand him single controls: speed, open and close the market, his own role,
+ *        requests, removing a player. Capital, charges, the code and the end stay with the Master. Everybody reads in the news who is an admin.
  *   v15: in competitions that begin now the last price of an option is where it traded last: at the bid or at the ask, another one with nearly every
  *        trade. A stop on the premium hears it. The gap between bid and ask is like the real one: a few paise at the money, more deep in the money, in
  *        the first minutes of a day and while NIFTY runs. A competition that is running goes on exactly as it began.
@@ -47,7 +49,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 15;
+var GATE_VERSION = 16;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -826,7 +828,7 @@ function note_(kind, W) { try { var l = cacheJson_('times') || []; l.push([now_(
 function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
-var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
+var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role', admin: 'admin controls' };
 /** Name and ID of a signed-in person without reading the properties at every request (Google allows 50,000 reads a day). */
 function who_(s) {
   var c = CacheService.getScriptCache(), v = cacheJson_('who:' + s.uid);
@@ -1160,7 +1162,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 705581009dd42f6d from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 49557cf56b609940 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -3002,6 +3004,29 @@ var MAARG_MP = (function (exports) {
         bigNews: "Big news",
         flash: "Sudden move"
     };
+    const CONTROLS = {
+        speed: {
+            name: "Speed",
+            what: "How fast the market runs, for all players"
+        },
+        open: {
+            name: "Open and close the market",
+            what: "For all players, in the same moment"
+        },
+        role: {
+            name: "Own role",
+            what: "Any role at any time, with its usual capital; the result starts again from zero"
+        },
+        let: {
+            name: "Requests",
+            what: "Lets players in and answers requests for a role, with the usual capital"
+        },
+        remove: {
+            name: "Remove players",
+            what: "Takes a player out; an admin can only be removed by the Master"
+        }
+    };
+    const CONTROL_LIST = Object.keys(CONTROLS);
     const SMART_DEFAULTS = {
         smart: true,
         bp: 1,
@@ -9905,8 +9930,10 @@ var MAARG_MP = (function (exports) {
             const s = this.s;
             if (a === "join")
                 return this.join(w, m);
-            if (MASTER.has(a))
-                return w.admin ? this.master(w, a, m, now) : no("Only the Master can do that.");
+            if (MASTER.has(a)) {
+                const x = w.admin ? m : this.asAdmin(inIt ? A : void 0, a, m);
+                return typeof x === "string" ? no(x) : this.master(w, a, x, now);
+            }
             if (!inIt)
                 return no("You are not in this competition yet.");
             if (typeof m.dev === "string")
@@ -9948,7 +9975,7 @@ var MAARG_MP = (function (exports) {
             if (a === "move")
                 return this.move(A, (_c = int(m.id, 1, 1e9)) !== null && _c !== void 0 ? _c : 0, m);
             if (s.st === "paused")
-                return no("The Master paused the competition. Orders are possible again when it goes on.");
+                return no("The market is closed. Orders are possible again when it opens.");
             if (!this.open)
                 return no("The market is closed. It opens again in a moment.");
             if (A.shut)
@@ -10005,7 +10032,7 @@ var MAARG_MP = (function (exports) {
                 msg: "Your request is with the Master. You are in as soon as it is approved."
             };
         }
-        enter(w, role, cap) {
+        enter(w, role, cap, by = "") {
             const s = this.s;
             let A = s.accts[w.uid];
             delete s.asks[w.uid];
@@ -10037,7 +10064,7 @@ var MAARG_MP = (function (exports) {
                     note: null
                 };
                 s.issued += cap;
-                this.say("player", `${A.name} joined.`, `${A.name} joined as ${an(role)}.`);
+                this.say("player", `${A.name} joined.`, `${A.name} joined as ${an(role)}${by}.`);
                 s.bv++;
                 return A;
             }
@@ -10063,7 +10090,7 @@ var MAARG_MP = (function (exports) {
             delete A.want;
             A.shut = false;
             A.ver++;
-            this.say("player", wasOut ? `${A.name} is back.` : "", wasOut ? `${A.name} is back as ${an(role)}.` : `${A.name} is now ${an(role)}.`);
+            this.say("player", wasOut ? `${A.name} is back.` : "", wasOut ? `${A.name} is back as ${an(role)}${by}.` : `${A.name} is now ${an(role)}${by}.`);
             s.bv++;
             return A;
         }
@@ -10092,6 +10119,7 @@ var MAARG_MP = (function (exports) {
             A.out = how;
             A.shut = false;
             delete A.want;
+            delete A.adm;
             A.ver++;
             this.s.bv++;
         }
@@ -10180,9 +10208,57 @@ var MAARG_MP = (function (exports) {
                 msg: `Real time: it opens with the real ${name} market on ${on}.`
             };
         }
+        asAdmin(A, a, m) {
+            var _a, _b, _c, _d, _e, _f;
+            const can = A === null || A === void 0 ? void 0 : A.adm;
+            if (!A || !(can === null || can === void 0 ? void 0 : can.length))
+                return "Only the Master can do that.";
+            const uid = String((_a = m.uid) !== null && _a !== void 0 ? _a : ""), mine = uid === A.uid, B = this.s.accts[uid];
+            const need = (c) => can.includes(c) ? null : `The Master did not give you this control: ${CONTROLS[c].name.toLowerCase()}.`;
+            switch (a) {
+                case "speed": return (_b = need("speed")) !== null && _b !== void 0 ? _b : { x: m.x };
+                case "start":
+                case "pause":
+                case "resume": return (_c = need("open")) !== null && _c !== void 0 ? _c : (this.real && a !== "start" ? "This competition follows the real market: it opens and closes by itself." : {});
+                case "assign": {
+                    if (!mine)
+                        return "You can change your own role only.";
+                    const bad = need("role");
+                    if (bad)
+                        return bad;
+                    if (A.wind)
+                        return this.barred(A);
+                    if (!isRole(m.role))
+                        return "Choose a role.";
+                    if (m.role === A.role)
+                        return `You already are ${an(A.role)}.`;
+                    return Object.keys(A.pos).length && !this.open ? "Your positions can only be closed while the market is open. Change your role then." : {
+                        uid,
+                        role: m.role
+                    };
+                }
+                case "approve":
+                case "reject": {
+                    const bad = need("let");
+                    if (bad)
+                        return bad;
+                    if (mine)
+                        return can.includes("role") ? "Your own role: change it above." : "Your own request is for the Master to answer.";
+                    const ask = (_e = (_d = this.s.asks[uid]) === null || _d === void 0 ? void 0 : _d.role) !== null && _e !== void 0 ? _e : (B && !B.out ? B.want : void 0);
+                    if (!ask)
+                        return "That request no longer exists.";
+                    return a === "reject" ? { uid } : m.role === ask || m.role === "retail" && this.s.asks[uid] ? {
+                        uid,
+                        role: m.role
+                    } : "You can give the role that was asked for, or let the player in as a Retail trader.";
+                }
+                case "remove": return (_f = need("remove")) !== null && _f !== void 0 ? _f : (mine ? "To go yourself, leave the competition." : (B === null || B === void 0 ? void 0 : B.adm) ? "Another admin can only be removed by the Master." : { uid });
+            }
+            return "Only the Master can do that.";
+        }
         master(w, a, m, now) {
-            var _a, _b, _c, _d, _e;
-            const s = this.s, c = s.clock, A = s.accts[String((_a = m.uid) !== null && _a !== void 0 ? _a : "")];
+            var _a, _b, _c, _d, _e, _f;
+            const s = this.s, c = s.clock, A = s.accts[String((_a = m.uid) !== null && _a !== void 0 ? _a : "")], me = w.admin ? null : s.accts[w.uid].name, by = me ? ` by ${me}` : "";
             const capOf = (role) => {
                 const v = m.cap == null || m.cap === "" ? s.conf.caps[role] : num(m.cap);
                 return v != null && v >= 1e4 && v <= mostCapital(s.conf.market) ? v : null;
@@ -10210,7 +10286,7 @@ var MAARG_MP = (function (exports) {
                     c.at = now - c.at;
                     if (c.until != null)
                         c.until -= now;
-                    this.say("comp", "The Master paused the competition.");
+                    this.say("comp", me ? `${me} closed the market.` : "The Master paused the competition.");
                     return {
                         ok: true,
                         msg: "Paused."
@@ -10222,7 +10298,7 @@ var MAARG_MP = (function (exports) {
                     c.at = now - Math.max(0, Math.min(STEP_MS, c.at));
                     if (c.until != null)
                         c.until += now;
-                    this.say("comp", "The competition goes on.");
+                    this.say("comp", me ? `${me} opened the market again.` : "The competition goes on.");
                     return {
                         ok: true,
                         msg: "Running again."
@@ -10240,7 +10316,7 @@ var MAARG_MP = (function (exports) {
                     else if (s.st === "paused" && c.until == null)
                         c.at = c.at * c.speed / x;
                     c.speed = x;
-                    this.say("comp", `Speed is ${x}x now: one market day takes ${daysTake(x, this.W.DAY)}.`);
+                    this.say("comp", `${me ? `${me} set the speed to ${x}x` : `Speed is ${x}x now`}: one market day takes ${daysTake(x, this.W.DAY)}.`);
                     return {
                         ok: true,
                         msg: `Speed ${x}x.`
@@ -10278,7 +10354,7 @@ var MAARG_MP = (function (exports) {
                     } : null);
                     if (!who)
                         return no("That request no longer exists.");
-                    if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length) {
+                    if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length && !(me && w.uid === A.uid)) {
                         this.stopTools(A, "The Master took your role back.");
                         A.orders = A.orders.filter((o) => o.exit);
                         this.tidy(A);
@@ -10300,10 +10376,10 @@ var MAARG_MP = (function (exports) {
                         this.stopTools(A, "Role changed");
                         A.shut = false;
                     }
-                    this.enter(who, role, cap);
+                    this.enter(who, role, cap, me ? who.uid === w.uid ? ", by own choice as an admin" : `, let in${by}` : "");
                     return {
                         ok: true,
-                        msg: `${who.name} is ${an(role)} with ${inr(cap)}.`
+                        msg: `${who.uid === w.uid && me ? "You are" : who.name + " is"} ${an(role)} with ${inr(cap)}.`
                     };
                 }
                 case "reject": {
@@ -10317,7 +10393,7 @@ var MAARG_MP = (function (exports) {
                     }
                     if (A === null || A === void 0 ? void 0 : A.want) {
                         delete A.want;
-                        this.tell(A, "The Master turned down your request for another role.");
+                        this.tell(A, `${me !== null && me !== void 0 ? me : "The Master"} turned down your request for another role.`);
                         return {
                             ok: true,
                             msg: `${A.name} keeps the role ${ROLES[A.role].name}.`
@@ -10329,11 +10405,34 @@ var MAARG_MP = (function (exports) {
                     if (!A || A.out)
                         return no("That player is not in the competition.");
                     this.leave(A, "removed");
-                    this.say("player", `${A.name} was removed by the Master.`);
+                    this.say("player", `${A.name} was removed by ${me !== null && me !== void 0 ? me : "the Master"}.`);
                     return {
                         ok: true,
                         msg: `${A.name} was removed.`
                     };
+                case "admin": {
+                    if (!A || A.out)
+                        return no("That player is not in the competition.");
+                    const can = CONTROL_LIST.filter((x) => Array.isArray(m.can) && m.can.includes(x)), had = (_d = A.adm) !== null && _d !== void 0 ? _d : [];
+                    if (can.join() === had.join())
+                        return {
+                            ok: true,
+                            msg: "Saved."
+                        };
+                    const words = can.map((x) => CONTROLS[x].name.toLowerCase()).join(", ");
+                    if (can.length)
+                        A.adm = can;
+                    else
+                        delete A.adm;
+                    s.bv++;
+                    this.tell(A, can.length ? `The Master ${had.length ? "changed your controls" : "made you an admin"}: ${words}.` : "The Master took your admin controls back.", !can.length);
+                    if (!!can.length !== !!had.length)
+                        this.say("comp", can.length ? `${A.name} is an admin of this competition now.` : `${A.name} is not an admin any more.`);
+                    return {
+                        ok: true,
+                        msg: can.length ? `${A.name} is an admin: ${words}.` : `${A.name} is not an admin any more.`
+                    };
+                }
                 case "conf": {
                     const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, "").trim();
                     if (n != null) {
@@ -10382,7 +10481,7 @@ var MAARG_MP = (function (exports) {
                         }
                     }
                     if (m.vol !== void 0) {
-                        const f = m.vol === null ? this.usual.fut : num((_d = m.vol) === null || _d === void 0 ? void 0 : _d.fut), o = m.vol === null ? this.usual.opt : num((_e = m.vol) === null || _e === void 0 ? void 0 : _e.opt);
+                        const f = m.vol === null ? this.usual.fut : num((_e = m.vol) === null || _e === void 0 ? void 0 : _e.fut), o = m.vol === null ? this.usual.opt : num((_f = m.vol) === null || _f === void 0 ? void 0 : _f.opt);
                         if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt)
                             return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
                         if (f !== this.vol.fut || o !== this.vol.opt) {
@@ -11403,7 +11502,7 @@ var MAARG_MP = (function (exports) {
             var _a;
             const all = Object.values(this.s.accts).filter((A) => !(A.out === "removed" && !A.n)).map((A) => {
                 const eq = A.out ? A.cap + (A.real - A.ch - A.base) : this.equity(A);
-                return Object.assign({ uid: A.uid, name: A.name, role: A.role, group: ROLES[A.role].group, eq: r2(eq), cap: A.cap, ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3, n: A.n - A.n0, rank: 0 }, A.out ? { out: A.out } : {});
+                return Object.assign(Object.assign({ uid: A.uid, name: A.name, role: A.role, group: ROLES[A.role].group, eq: r2(eq), cap: A.cap, ret: Math.round((eq / A.cap - 1) * 1e5) / 1e3, n: A.n - A.n0, rank: 0 }, A.out ? { out: A.out } : {}), A.adm && this.s.st !== "ended" ? { adm: true } : {});
             });
             const g = {};
             all.sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name));
@@ -11416,7 +11515,7 @@ var MAARG_MP = (function (exports) {
             const all = (_a = this.s.results) !== null && _a !== void 0 ? _a : this.rows();
             if (w.admin || this.s.st === "ended")
                 return all;
-            return all.slice().sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name)).map((r, i) => r.uid === w.uid ? Object.assign(Object.assign({}, r), { place: i + 1 }) : Object.assign(Object.assign({ uid: r.uid, name: r.name, ret: r.ret, n: r.n, rank: i + 1, place: i + 1 }, r.out ? { out: r.out } : {}), nulls ? {
+            return all.slice().sort((a, b) => Number(b.n > 0) - Number(a.n > 0) || b.ret - a.ret || a.name.localeCompare(b.name)).map((r, i) => r.uid === w.uid ? Object.assign(Object.assign({}, r), { place: i + 1 }) : Object.assign(Object.assign(Object.assign({ uid: r.uid, name: r.name, ret: r.ret, n: r.n, rank: i + 1, place: i + 1 }, r.out ? { out: r.out } : {}), r.adm ? { adm: r.adm } : {}), nulls ? {
                 role: null,
                 group: null,
                 eq: null,
@@ -11492,14 +11591,14 @@ var MAARG_MP = (function (exports) {
             return v;
         }
         hello(w) {
-            var _a, _b, _c, _d, _e;
+            var _a, _b, _c, _d, _e, _f;
             const s = this.s, A = s.accts[w.uid];
             if (s.st === "ended" && !A && !w.admin)
                 return null;
             return Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, players: this.live().length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: this.P.k + (this.step ? 1 : 0), market: (_a = s.conf.market) !== null && _a !== void 0 ? _a : "nifty" }, s.conf.gen ? { gen: s.conf.gen } : {}), this.real ? {
                 hours: "real",
                 until: s.clock.until
-            } : s.clock.own ? { then: "real" } : {}), { me: A && !A.out ? Object.assign({ role: A.wind ? "retail" : A.role, cap: A.cap, want: (_b = A.want) !== null && _b !== void 0 ? _b : null }, A.wind ? { wind: true } : {}) : null, asked: (_d = (_c = s.asks[w.uid]) === null || _c === void 0 ? void 0 : _c.role) !== null && _d !== void 0 ? _d : null, out: (_e = A === null || A === void 0 ? void 0 : A.out) !== null && _e !== void 0 ? _e : null }), w.admin ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want).length } : {});
+            } : s.clock.own ? { then: "real" } : {}), { me: A && !A.out ? Object.assign(Object.assign({ role: A.wind ? "retail" : A.role, cap: A.cap, want: (_b = A.want) !== null && _b !== void 0 ? _b : null }, A.wind ? { wind: true } : {}), A.adm ? { adm: A.adm } : {}) : null, asked: (_d = (_c = s.asks[w.uid]) === null || _c === void 0 ? void 0 : _c.role) !== null && _d !== void 0 ? _d : null, out: (_e = A === null || A === void 0 ? void 0 : A.out) !== null && _e !== void 0 ? _e : null }), w.admin || ((_f = A === null || A === void 0 ? void 0 : A.adm) === null || _f === void 0 ? void 0 : _f.includes("let")) ? { asks: Object.keys(s.asks).length + this.live().filter((x) => x.want && (w.admin || x !== A)).length } : {});
         }
         stepsFrom(T, from) {
             var _a, _b;
@@ -11555,12 +11654,12 @@ var MAARG_MP = (function (exports) {
             ];
         }
         view(w, cur, now) {
-            var _a, _b, _c, _d, _e, _f;
+            var _a, _b, _c, _d, _e, _f, _g;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
             if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.spread ? 3 : 2)))
                 return null;
             const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
-                G, speed: s.clock.speed, can: 12, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
+                G, speed: s.clock.speed, can: 16, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
                     this.E.d.last,
                     this.E.d.hi,
                     this.E.d.lo,
@@ -11663,19 +11762,29 @@ var MAARG_MP = (function (exports) {
                 if (A.ver !== cur.ver && cur.ver !== -2)
                     out.acct = this.acctView(A, (_e = cur.cid) !== null && _e !== void 0 ? _e : 0, cur.ver);
             }
+            if ((A === null || A === void 0 ? void 0 : A.adm) && !cur.quick)
+                out.caps = s.conf.caps;
+            if (((_f = A === null || A === void 0 ? void 0 : A.adm) === null || _f === void 0 ? void 0 : _f.includes("let")) && !cur.quick)
+                out.asks = [...Object.values(s.asks).map((x) => (Object.assign({ uid: x.uid, name: x.name, lid: x.lid, role: x.role }, x.was != null ? { was: x.was } : {}))), ...this.live().filter((x) => x.want && x !== A).map((x) => ({
+                        uid: x.uid,
+                        name: x.name,
+                        lid: x.lid,
+                        role: x.want,
+                        inside: true
+                    }))];
             if (w.admin && !cur.quick)
-                out.master = Object.assign(Object.assign({ code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: (_f = s.conf.range) !== null && _f !== void 0 ? _f : 5 }, this.W.inr ? {
+                out.master = Object.assign(Object.assign({ admins: true, code: s.conf.code, codeOn: s.conf.codeOn, ask: s.conf.ask, days: s.conf.days, range: (_g = s.conf.range) !== null && _g !== void 0 ? _g : 5 }, this.W.inr ? {
                     rates: this.rates,
                     vol: this.vol
                 } : { fx: s.conf.fx }), { timer: s.conf.breakMs > 0, alone: !!s.conf.alone, hours: this.time, caps: s.conf.caps, asks: Object.values(s.asks), ctl: this.E.d.ctl, players: Object.values(s.accts).map((x) => {
                         var _a, _b, _c;
-                        return (Object.assign(Object.assign({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap }, x.wind ? { wind: true } : {}), { want: (_a = x.want) !== null && _a !== void 0 ? _a : null, out: (_b = x.out) !== null && _b !== void 0 ? _b : null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - ((_c = this.seen[x.uid]) !== null && _c !== void 0 ? _c : 0) < 3e4, idle: this.step - Math.max(x.last, x.since) }));
+                        return (Object.assign(Object.assign(Object.assign({ uid: x.uid, name: x.name, lid: x.lid, role: x.role, cap: x.cap }, x.wind ? { wind: true } : {}), x.adm ? { adm: x.adm } : {}), { want: (_a = x.want) !== null && _a !== void 0 ? _a : null, out: (_b = x.out) !== null && _b !== void 0 ? _b : null, eq: r2(x.out ? x.cap + x.real - x.ch - x.base : this.equity(x)), n: x.n - x.n0, held: this.lotsHeld(x), on: now - ((_c = this.seen[x.uid]) !== null && _c !== void 0 ? _c : 0) < 3e4, idle: this.step - Math.max(x.last, x.since) }));
                     }) });
             return out;
         }
         acctView(A, cid, ver) {
             var _a, _b, _c;
-            return Object.assign(Object.assign(Object.assign({ ver: A.ver, role: A.wind ? "retail" : A.role, cap: A.cap }, A.wind ? { wind: A.wind.cap } : {}), this.barred(A) ? {} : { adv: ((_a = A.adv) !== null && _a !== void 0 ? _a : []).map((x) => x.k === "ice" && x.st === "on" ? Object.assign(Object.assign({}, x), { now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === "a" + x.id ? r.q : 0), 0) }) : x) }), { base: A.base, want: (_b = A.want) !== null && _b !== void 0 ? _b : null, out: (_c = A.out) !== null && _c !== void 0 ? _c : null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes("lab") ? this.E.d.ctl : void 0, state: {
+            return Object.assign(Object.assign(Object.assign(Object.assign({ ver: A.ver, role: A.wind ? "retail" : A.role, cap: A.cap }, A.wind ? { wind: A.wind.cap } : {}), A.adm ? { adm: A.adm } : {}), this.barred(A) ? {} : { adv: ((_a = A.adv) !== null && _a !== void 0 ? _a : []).map((x) => x.k === "ice" && x.st === "on" ? Object.assign(Object.assign({}, x), { now: this.E.ordersOf(own(A.uid)).reduce((n, r) => n + (r.tag === "a" + x.id ? r.q : 0), 0) }) : x) }), { base: A.base, want: (_b = A.want) !== null && _b !== void 0 ? _b : null, out: (_c = A.out) !== null && _c !== void 0 ? _c : null, since: A.since, dev: A.dev, note: A.note, tool: A.tool, ctl: ROLES[A.role].tools.includes("lab") ? this.E.d.ctl : void 0, state: {
                     real: A.real,
                     ch: A.ch,
                     pos: A.pos,
@@ -11720,7 +11829,8 @@ var MAARG_MP = (function (exports) {
         "reject",
         "assign",
         "remove",
-        "conf"
+        "conf",
+        "admin"
     ]);
     const sideWord = (s) => s > 0 ? "Buy" : "Sell";
     const an = (r, cap = false) => (cap ? "A" : "a") + (/^[AEIOU]/.test(ROLES[r].name) ? "n " : " ") + ROLES[r].name;
@@ -11784,15 +11894,15 @@ var MAARG_MP = (function (exports) {
     };
     const plain = (c) => String(c !== null && c !== void 0 ? c : "").trim().toUpperCase();
     function helloOf(m, w) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d, _e, _f;
         const x = (_a = m.who[w.uid]) !== null && _a !== void 0 ? _a : "", out = x[0] === "-" ? x.slice(1) : null, asked = x[0] === "?" ? x.slice(1) : null;
         if (m.st === "ended" && !x && !w.admin)
             return null;
         return Object.assign(Object.assign(Object.assign(Object.assign({ id: m.id, name: m.name, st: m.st, ended: m.ended, players: m.players, ask: m.ask, codeOn: m.codeOn, speed: m.speed, days: m.days, day: m.day, market: (_b = m.market) !== null && _b !== void 0 ? _b : "nifty" }, m.gen ? { gen: m.gen } : {}), m.hours ? {
             hours: m.hours,
             until: (_c = m.until) !== null && _c !== void 0 ? _c : null
-        } : m.then ? { then: m.then } : {}), { me: x && !out && !asked ? { role: x } : null, asked,
-            out }), w.admin ? { asks: m.asks } : {});
+        } : m.then ? { then: m.then } : {}), { me: x && !out && !asked ? Object.assign({ role: x }, ((_d = m.adm) === null || _d === void 0 ? void 0 : _d[w.uid]) ? { adm: m.adm[w.uid] } : {}) : null, asked,
+            out }), w.admin || ((_f = (_e = m.adm) === null || _e === void 0 ? void 0 : _e[w.uid]) === null || _f === void 0 ? void 0 : _f.includes("let")) ? { asks: m.asks } : {});
     }
     function archive(d, h, now) {
         var _a, _b;
@@ -11978,10 +12088,14 @@ var MAARG_MP = (function (exports) {
                 who[A.uid] = A.out ? "-" + A.out : A.role;
             for (const a of Object.values(s.asks))
                 who[a.uid] = "?" + a.role;
-            const m = Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter((A) => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0) }, s.conf.market ? { market: s.conf.market } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), h.real ? {
+            const adm = {};
+            for (const A of Object.values(s.accts))
+                if (A.adm && !A.out && s.st !== "ended")
+                    adm[A.uid] = A.adm;
+            const m = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, ended: s.endedAt, t: now, step: h.step, players: Object.values(s.accts).filter((A) => !A.out).length, ask: s.conf.ask, codeOn: s.conf.codeOn, speed: s.clock.speed, days: s.conf.days, day: h.P.k + (h.step ? 1 : 0) }, s.conf.market ? { market: s.conf.market } : {}), s.conf.gen ? { gen: s.conf.gen } : {}), h.real ? {
                 hours: "real",
                 until: s.clock.until
-            } : s.clock.own ? { then: "real" } : {}), { who, asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
+            } : s.clock.own ? { then: "real" } : {}), { who }), Object.keys(adm).length ? { adm } : {}), { asks: Object.keys(s.asks).length + Object.values(s.accts).filter((A) => !A.out && A.want).length, code: s.conf.code });
             this.d.cachePut(this.k + ":meta", JSON.stringify(m));
             this.plate = now;
             return m;

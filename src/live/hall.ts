@@ -9,7 +9,7 @@
 import { Keeper, type Disk, type Meta } from '../core/arena/keeper';
 import type { ArenaHost, Cursor, Reply, Who } from '../core/arena/host';
 
-export const LIVE_VERSION = 4;
+export const LIVE_VERSION = 5;
 export interface Store { get(k: string): string | null; put(k: string, v: string): void; del(k: string): void; keys(prefix: string): string[] }
 export interface Sock { send(text: string): void; close(code?: number, reason?: string): void }
 /** What the hall needs from the place it stands on. */
@@ -24,7 +24,7 @@ const PLACES = ['', '2', '3'], TICKET_MS = 120_000, PASS_MS = 12 * 3600_000, HEL
 /** These parts of a view happen once; all others are how things stand now, and are only sent when they changed. */
 const EVENTS = new Set(['mp', 'days', 'today', 'k', 'from', 'open', 'steps', 'again', 'feed', 'flow', 'acct', 'board', 'flows']);
 /** What the activity log of the gatekeeper calls the requests (the same words as in server/gatekeeper.gs). */
-const LOG: Record<string, string> = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
+const LOG: Record<string, string> = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role', admin: 'admin controls' };
 const plain = (c: unknown) => String(c ?? '').trim().toUpperCase(), num = (v: unknown, or: number) => (typeof v === 'number' && Number.isFinite(v) ? v : or);
 const same = (a: string, b: string) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ (b.charCodeAt(i) || 0); return d === 0; };
 const unpack = (s: string) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)))) as Record<string, unknown>;

@@ -11,6 +11,7 @@ import type { Gateway } from '../core/storage/Gateway';
 import type { SimSource } from '../core/data/SimSource';
 import { shownStamp } from '../core/time';
 import { MARKETS, type MarketId } from '../core/markets';
+import { AdminBox, AdminButton } from './AdminPanel';
 import { realNow } from './ArenaControl';
 import { stateWord } from './MarketMenu';
 import { TimeButton } from './TimeChoice';
@@ -68,7 +69,7 @@ export function ArenaStrip({ feed, master, onOpen, onResults }: { feed: ArenaFee
       {v.st === 'ended' && <button type="button" className="btn small primary" onClick={onResults}>Results</button>}
       <span className="mp-players"><b className="mono">{v.players}</b> <span className="muted">player{v.players === 1 ? '' : 's'}</span></span>
       {feed.status === 'error' && <span className="err mp-err">Reconnecting…</span>}
-      {master && <MarketSwitch feed={feed} />}
+      {master ? <MarketSwitch feed={feed} /> : <AdminButton feed={feed} />}
     </div>);
 }
 
@@ -93,10 +94,11 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
           {run.length > 1 && <CupTabs cups={run} now={h?.id ?? null} onPick={id => { setSel(id); setMsg(null); }} />}
           {h ? (<>
             <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'], h.until)}</p>}{h.then && <p className="note tight">After this market day it opens and closes with the real market.</p>}
-            {inIt ? (
+            {inIt ? (<>
               <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market, undefined, h.gen)[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}
                 {inMarket ? <p className="note">You are in its market now. In the side panel: <b>Ranking</b> (places, news, your role){ROLES[h.me!.role].tools.length ? <> and <b>Desk</b> (the tools of your role)</> : ''}.</p> : <button className="btn primary big" onClick={() => onOpen(h.id)}>Go to the market</button>}{here && !inMarket && <p className="note tight">The competition on your screen goes on without you: your orders, targets and stops there keep working.</p>}</section>
+              {h.me!.adm && me && <AdminBox key={h.id} gate={gate} h={h} me={me} onCups={onCups} />}</>
             ) : (<>
               {master && <section className="comp-box"><h3>You are the Master</h3><p>Start, pause and end it, answer requests and give roles in Master Control.</p><div className="row-gap tight"><button className="btn primary" onClick={() => onMaster(h.id)}>Open Master Control</button>{!inMarket && <button className="btn" onClick={() => onOpen(h.id)}>Watch the market</button>}</div></section>}
               {h.codeOn && <form className="comp-box" onSubmit={e => { e.preventDefault(); if (code.trim()) void act({ a: 'join', code: code.trim() }); }}>
@@ -143,7 +145,7 @@ function Record({ rec, onBack, onClose, onReview }: { rec: Rec; onBack: () => vo
 // ================================================================ side panel: Ranking
 export function Ranking({ rows, me }: { rows: Row[]; me?: string }) {
   const line = (r: Row, no: number, role: boolean) => (
-    <li key={r.uid} className={r.uid === me ? 'me' : ''}><span className="mono muted">{r.n ? no : '–'}</span><span className="cr-name">{r.name}{r.uid === me ? ' (you)' : ''}{role && r.role && <small className="muted">{ROLES[r.role].name}</small>}{r.out && <small className="muted">{r.out}</small>}</span><span className="mono muted">{r.eq == null ? '' : inrWords(r.eq)}</span><b className={'mono ' + cls(r.ret)}>{r.n ? ret(r.ret) : 'no trade'}</b></li>);
+    <li key={r.uid} className={r.uid === me ? 'me' : ''}><span className="mono muted">{r.n ? no : '–'}</span><span className="cr-name">{r.name}{r.uid === me ? ' (you)' : ''}{r.adm && <small className="adm">admin</small>}{role && r.role && <small className="muted">{ROLES[r.role].name}</small>}{r.out && <small className="muted">{r.out}</small>}</span><span className="mono muted">{r.eq == null ? '' : inrWords(r.eq)}</span><b className={'mono ' + cls(r.ret)}>{r.n ? ret(r.ret) : 'no trade'}</b></li>);
   if (rows.some(r => !r.group)) return <div className="cup-group"><ol className="cup-rank">{rows.map((r, i) => line(r, r.place ?? i + 1, r.uid === me))}</ol><p className="note">Who has which role stays hidden until the end.</p></div>;
   const groups = (['retail', 'inst', 'control'] as Group[]).filter(g => rows.some(r => r.group === g));
   if (!groups.length) return <p className="note">No players yet.</p>;

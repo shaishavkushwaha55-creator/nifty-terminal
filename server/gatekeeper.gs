@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 15 (24 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 16 (24 Dec 2026).
+ *   v16: the Master can make a player an admin of a competition and hand him single controls: speed, open and close the market, his own role,
+ *        requests, removing a player. Capital, charges, the code and the end stay with the Master. Everybody reads in the news who is an admin.
  *   v15: in competitions that begin now the last price of an option is where it traded last: at the bid or at the ask, another one with nearly every
  *        trade. A stop on the premium hears it. The gap between bid and ask is like the real one: a few paise at the money, more deep in the money, in
  *        the first minutes of a day and while NIFTY runs. A competition that is running goes on exactly as it began.
@@ -47,7 +49,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 15;
+var GATE_VERSION = 16;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -826,7 +828,7 @@ function note_(kind, W) { try { var l = cacheJson_('times') || []; l.push([now_(
 function timed_(k, f) { var a = now_(); try { return f(); } finally { TIMES_[k] += now_() - a; } }
 /** Minutes east of UTC in a time zone at a moment, from Google's time zone database: no date of a clock change is written down anywhere (version 9). */
 function zoneOffset_(zone, ms) { var z = Utilities.formatDate(new Date(ms), zone, 'Z'); return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))); }
-var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role' };
+var AR_LOG = { create: 'created', start: 'started', pause: 'paused', resume: 'resumed', end: 'ended', speed: 'speed changed', join: 'joined or asked to join', leave: 'left', approve: 'request approved', reject: 'request turned down', assign: 'role given', remove: 'player removed', askRole: 'asked for a role', admin: 'admin controls' };
 /** Name and ID of a signed-in person without reading the properties at every request (Google allows 50,000 reads a day). */
 function who_(s) {
   var c = CacheService.getScriptCache(), v = cacheJson_('who:' + s.uid);

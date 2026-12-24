@@ -105,3 +105,15 @@ export const MOST_CUPS = 3;
 export const IDLE_MS = 15 * 60_000;
 export const EVENT_NAMES = { news: 'Minor news', bigNews: 'Big news', flash: 'Sudden move' } as const;
 export type EventKind = keyof typeof EVENT_NAMES;
+
+/** What the Master can hand to a player of a competition beside his account (0.56.0), each of them by itself: that player is an admin of it. Capital, charges, the code, the
+ *  end of the competition and who is an admin stay with the Master. Everybody reads in the news what an admin does; a role stays hidden as before. */
+export const CONTROLS = {
+  speed: { name: 'Speed', what: 'How fast the market runs, for all players' },
+  open: { name: 'Open and close the market', what: 'For all players, in the same moment' },
+  role: { name: 'Own role', what: 'Any role at any time, with its usual capital; the result starts again from zero' },
+  let: { name: 'Requests', what: 'Lets players in and answers requests for a role, with the usual capital' },
+  remove: { name: 'Remove players', what: 'Takes a player out; an admin can only be removed by the Master' }
+} as const;
+export type Control = keyof typeof CONTROLS;
+export const CONTROL_LIST = Object.keys(CONTROLS) as Control[];

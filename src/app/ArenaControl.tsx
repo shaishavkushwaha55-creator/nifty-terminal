@@ -9,10 +9,11 @@ import { moneyText } from '../core/money';
 import { askArena, resting, sendArena, type Answer, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
 import { daysTake } from '../core/arena/host';
-import { MOST_CUPS, ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
+import { CONTROLS, MOST_CUPS, ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
 import { MARKETS, fxLimits, fxPrefsOf, sessionAt, type FxPrefs, type MarketDef, type MarketId } from '../core/markets';
 import { WD, cityOf, clockText, dateText, shownZone, wallOf } from '../core/time';
 import type { Gateway } from '../core/storage/Gateway';
+import { AdminForm } from './AdminPanel';
 import { CupTabs, Flows, Ranking } from './Arena';
 import { inviteLink } from './Invites';
 import { inr, inrWords, sgn, usd } from './format';
@@ -87,7 +88,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onCups, 
         {m.fx && <section><h3>{def.name}: money and size</h3><CupMoney key={`${m.fx.fee}|${m.fx.volume}`} def={def} fx={m.fx} busy={busy} onSave={v => void act({ a: 'conf', fx: v })} /></section>}
         {m.rates && <section><h3>Charges</h3><RatesEditor rates={m.rates} busy={busy} onSave={rates => void act({ a: 'conf', rates })} /></section>}
         <Requests m={m} busy={busy} act={act} />
-        <Players m={m} busy={busy} act={act} setAsk={setAsk} lots={!def.options} />
+        <Players m={m} busy={busy} act={act} setAsk={setAsk} lots={!def.options} noAdmin={m.admins ? undefined : h.live ? 'The live server does not know admins yet.' : `Admins come with server version 16. The server on Google is version ${version}.`} />
         <AddPlayer users={users.filter(u => !u.disabled && !known.has(u.uid))} me={me} caps={m.caps} busy={busy} act={act} />
         <section><h3>Ranking</h3><Ranking rows={rows} /></section>
         <section><h3>Where the money went</h3><Flows flows={flows} pot={pot} /></section>
@@ -121,19 +122,20 @@ function Requests({ m, busy, act }: { m: MasterView; busy: boolean; act: Act }) 
     {want.map(p => <li key={'w' + p.uid}><div><b>{p.name}</b> <span className="mono muted">{p.lid}</span><br /><small className="muted">is {ROLES[p.role].name}, asks for {ROLES[p.want!].name}</small></div><Give start={p.want!} caps={m.caps} busy={busy} label="Approve" onGive={(role, cap) => void act({ a: 'approve', uid: p.uid, role, ...(cap != null ? { cap } : {}) })} extra={<button type="button" className="btn small" disabled={busy} onClick={() => void act({ a: 'reject', uid: p.uid })}>Turn down</button>} /></li>)}
   </ul></section>);
 }
-function Players({ m, busy, act, setAsk, lots }: { m: MasterView; busy: boolean; act: Act; setAsk: (a: Ask) => void; /** a market with one future and no options: its lots say it all */ lots: boolean }) {
+function Players({ m, busy, act, setAsk, lots, noAdmin }: { m: MasterView; busy: boolean; act: Act; setAsk: (a: Ask) => void; /** a market with one future and no options: its lots say it all */ lots: boolean; /** why nobody can be made an admin here (0.56.0) */ noAdmin?: string }) {
   const [open, setOpen] = useState(''), list = m.players.slice().sort((a, b) => Number(!!a.out) - Number(!!b.out) || a.name.localeCompare(b.name));
   return (<section><h3>Players</h3>{!list.length ? <p className="note">Nobody is in yet. Send the message with the code, or add somebody below.</p> : (
     <div className="table-box"><table className="mc-table"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Capital</th><th scope="col">Equity</th><th scope="col">Holds</th><th scope="col">Trades</th><th scope="col"><span className="sr">Actions</span></th></tr></thead><tbody>
-      {list.map(p => <PlayerRow key={p.uid} p={p} m={m} lots={lots} open={open === p.uid} busy={busy} act={act} setAsk={setAsk} setOpen={setOpen} />)}
+      {list.map(p => <PlayerRow key={p.uid} p={p} m={m} lots={lots} open={open === p.uid ? 'role' : open === '+' + p.uid ? 'admin' : null} noAdmin={noAdmin} busy={busy} act={act} setAsk={setAsk} setOpen={setOpen} />)}
     </tbody></table></div>)}</section>);
 }
-function PlayerRow({ p, m, lots, open, busy, act, setAsk, setOpen }: { p: MasterView['players'][number]; m: MasterView; lots: boolean; open: boolean; busy: boolean; act: Act; setAsk: (a: Ask) => void; setOpen: (u: string) => void }) {
+function PlayerRow({ p, m, lots, open, noAdmin, busy, act, setAsk, setOpen }: { p: MasterView['players'][number]; m: MasterView; lots: boolean; open: 'role' | 'admin' | null; noAdmin?: string; busy: boolean; act: Act; setAsk: (a: Ask) => void; setOpen: (u: string) => void }) {
   const h = p.held, holds = [h.fut ? `${h.fut > 0 ? '+' : '−'}${Math.abs(h.fut).toLocaleString('en-IN')} ${lots ? 'lots' : 'fut'}` : '', h.opt ? `${h.opt} opt` : ''].filter(Boolean).join(', ') || '–';
   return (<>
-    <tr className={p.out ? 'off' : ''}><th scope="row"><i className={'on-dot' + (p.on ? ' on' : '')} title={p.on ? 'Connected now' : 'Not connected'} /> {p.name}<br /><small className="mono muted">{p.lid}</small></th><td>{ROLES[p.role].name}{p.wind && <><br /><small className="muted">taken back, closing</small></>}{p.out && <><br /><small className="muted">{p.out}</small></>}</td><td className="mono">{inrWords(p.cap)}</td><td className={'mono ' + (p.eq > p.cap ? 'up' : p.eq < p.cap ? 'dn' : '')}>{inr(p.eq)}</td><td className="mono">{holds}</td><td className="mono">{p.n}</td>
-      <td className="mc-actions">{!p.out && <><button className="btn small" aria-expanded={open} onClick={() => setOpen(open ? '' : p.uid)}>Role…</button><button className="btn small" disabled={busy} onClick={() => setAsk({ text: `Remove ${p.name}? The positions are closed at market. ${p.name} can only come back if you approve it.`, yes: 'Yes, remove', run: () => void act({ a: 'remove', uid: p.uid }) })}>Remove</button></>}</td></tr>
-    {open && !p.out && <tr><td colSpan={7}><Give start={p.want ?? p.role} caps={m.caps} busy={busy} label="Give this role" onGive={(role, cap) => setAsk({ text: role === 'retail' && p.role !== 'retail' && (h.fut || h.opt) ? `Take the role ${ROLES[p.role].name} from ${p.name}? The panel and its open orders go. Open positions stay and can only be closed; then the Retail account starts with ${inrWords(cap ?? m.caps[role])}.` : `${p.name} becomes ${ROLES[role].name} with ${inrWords(cap ?? m.caps[role])}. Open positions are closed at market and the result starts again from zero.`, yes: role === 'retail' && p.role !== 'retail' ? 'Yes, take it back' : 'Yes, change it', run: () => { setOpen(''); void act({ a: 'assign', uid: p.uid, role, name: p.name, lid: p.lid, ...(cap != null ? { cap } : {}) }); } })} /></td></tr>}
+    <tr className={p.out ? 'off' : ''}><th scope="row"><i className={'on-dot' + (p.on ? ' on' : '')} title={p.on ? 'Connected now' : 'Not connected'} /> {p.name}{p.adm && <span className="adm-tag" title={p.adm.map(c => CONTROLS[c].name).join(', ')}>Admin</span>}<br /><small className="mono muted">{p.lid}</small></th><td>{ROLES[p.role].name}{p.wind && <><br /><small className="muted">taken back, closing</small></>}{p.out && <><br /><small className="muted">{p.out}</small></>}</td><td className="mono">{inrWords(p.cap)}</td><td className={'mono ' + (p.eq > p.cap ? 'up' : p.eq < p.cap ? 'dn' : '')}>{inr(p.eq)}</td><td className="mono">{holds}</td><td className="mono">{p.n}</td>
+      <td className="mc-actions">{!p.out && <><button className="btn small" aria-expanded={open === 'role'} onClick={() => setOpen(open === 'role' ? '' : p.uid)}>Role…</button><button className="btn small" aria-expanded={open === 'admin'} disabled={!!noAdmin} title={noAdmin ?? 'Give this player single controls: speed, the market, the own role, requests'} onClick={() => setOpen(open === 'admin' ? '' : '+' + p.uid)}>Admin…</button><button className="btn small" disabled={busy} onClick={() => setAsk({ text: `Remove ${p.name}? The positions are closed at market. ${p.name} can only come back if you approve it.`, yes: 'Yes, remove', run: () => void act({ a: 'remove', uid: p.uid }) })}>Remove</button></>}</td></tr>
+    {open === 'admin' && !p.out && <tr><td colSpan={7}><AdminForm key={(p.adm ?? []).join()} name={p.name} adm={p.adm ?? []} busy={busy} onSave={can => { void act({ a: 'admin', uid: p.uid, can }).then(ok => { if (ok) setOpen(''); }); }} /></td></tr>}
+    {open === 'role' && !p.out && <tr><td colSpan={7}><Give start={p.want ?? p.role} caps={m.caps} busy={busy} label="Give this role" onGive={(role, cap) => setAsk({ text: role === 'retail' && p.role !== 'retail' && (h.fut || h.opt) ? `Take the role ${ROLES[p.role].name} from ${p.name}? The panel and its open orders go. Open positions stay and can only be closed; then the Retail account starts with ${inrWords(cap ?? m.caps[role])}.` : `${p.name} becomes ${ROLES[role].name} with ${inrWords(cap ?? m.caps[role])}. Open positions are closed at market and the result starts again from zero.`, yes: role === 'retail' && p.role !== 'retail' ? 'Yes, take it back' : 'Yes, change it', run: () => { setOpen(''); void act({ a: 'assign', uid: p.uid, role, name: p.name, lid: p.lid, ...(cap != null ? { cap } : {}) }); } })} /></td></tr>}
   </>);
 }
 function AddPlayer({ users, me, caps, busy, act }: { users: Person[]; me: { uid: string; name: string }; caps: Record<Role, number>; busy: boolean; act: Act }) {

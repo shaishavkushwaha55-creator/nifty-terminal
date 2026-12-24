@@ -58,7 +58,7 @@ describe('the Master opens and closes the market for everybody (0.33.1)', () => 
     for (let i = 0; i < 12; i++) { w.g.clock.t += 2500; await A.poll(); } expect(A.label().state).toBe('live'); const ord = await A.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(ord.ok).toBe(true);
     const c = await M.send({ a: 'pause' }); expect(c).toMatchObject({ ok: true, msg: 'The market is closed for everybody. Positions, orders and the clock wait.' }); await A.poll(); expect(A.label()).toMatchObject({ state: 'closed', text: 'CLOSED by the Master' }); expect(A.open).toBe(false); expect(news).toContain('The Master closed the market.');
     const G = A.view.G, px = A.src.tick().spot, bal = A.bal!.equity; w.g.clock.t += 9 * 3_600_000; await A.poll(); expect([A.view.G, A.src.tick().spot, A.bal!.equity]).toEqual([G, px, bal]);      // a night later
-    const no = await A.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(no).toMatchObject({ ok: false, msg: 'The Master closed the market. Orders are possible again when it opens.' });
+    const no = await A.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(no).toMatchObject({ ok: false, msg: 'The market is closed. Orders are possible again when it opens.' });
     expect((await M.send({ a: 'pause' })).msg).toBe('The market is closed already.'); expect((await M.send({ a: 'resume' })).msg).toBe('The market is open for everybody.'); await A.poll(); expect(A.label().state).toBe('live'); expect(news).toContain('The market is open again.');
     w.g.clock.t += 3000; await A.poll(); expect(A.view.G - G).toBeGreaterThan(0); expect(A.view.G - G).toBeLessThan(4); expect(Object.keys((A.acct as any).state.pos)).toHaveLength(1);
   });
@@ -66,5 +66,6 @@ describe('the Master opens and closes the market for everybody (0.33.1)', () => 
     const w = await world(1), M = (await ArenaFeed.open(w.gate(w.admin), 'devM', w.uid(w.admin)))!; expect(M.hello!.days).toBe(0);
     for (const d of [1, 7, 250, 0]) { expect((await M.send({ a: 'conf', days: d })).ok).toBe(true); expect(M.hello!.days).toBe(d); } for (const d of [251, -1, 'x']) expect((await M.send({ a: 'conf', days: d })).ok).toBe(false); expect(M.hello!.days).toBe(0);
   });
-  it('the words of the switch are for sentences the server really says', () => { const src = readFileSync('src/core/arena/host.ts', 'utf8'); for (const k of Object.keys(WORDS)) expect(src.includes(`'${k}'`), k).toBe(true); });
+  it('the words of the switch are for sentences the server really says', () => { const src = readFileSync('src/core/arena/host.ts', 'utf8'); const before = ['The Master paused the competition. Orders are possible again when it goes on.'];      // a server from before 0.56.0 says it
+    for (const k of Object.keys(WORDS)) if (!before.includes(k)) expect(src.includes(`'${k}'`), k).toBe(true); });
 });
