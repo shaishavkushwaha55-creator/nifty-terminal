@@ -11,7 +11,7 @@ import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
-const OLD = process.env.OLD ?? '/tmp/gate4/Code.gs', OUT = process.env.OUT ?? '/tmp/upgrade.txt', SEEDS = Number(process.env.SEEDS ?? 4), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
+const OLD = process.env.OLD ?? '/tmp/gate4/Code.gs', OUT = process.env.OUT ?? '/tmp/upgrade.txt', SEEDS = Number(process.env.SEEDS ?? 4), LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 };
 const r0 = (x: number) => Math.round(x), log = (s: string) => { appendFileSync(OUT, s + '\n'); };
 it('a running competition goes on after the update', async () => {
   writeFileSync(OUT, '');

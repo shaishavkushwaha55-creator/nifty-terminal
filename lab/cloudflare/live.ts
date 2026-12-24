@@ -5,7 +5,7 @@ import { ArenaHost } from '../../src/core/arena/host';
 import { ROLE_LIST, rolesOf } from '../../src/core/arena/rules';
 import { arenaBefore } from '../../src/core/arena/history';
 /* eslint-disable */
-const NONE = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
+const NONE = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 };
 export class Market extends DurableObject<any> {
   h: ArenaHost | null = null; seats = new Map<any, { w: any; cur: any }>(); timer: any = null; saved = 0; n = { ticks: 0, late: 0, last: 0, saves: 0, kb: 0 };
   constructor(ctx: any, env: any) {
@@ -25,7 +25,7 @@ export class Market extends DurableObject<any> {
     server.addEventListener('message', (e: any) => this.msg(server, JSON.parse(e.data))); server.addEventListener('close', () => this.seats.delete(server)); this.push(now, server); this.start(); return new Response(null, { status: 101, webSocket: client } as any);
   }
   msg(ws: any, m: any) { const s = this.seats.get(ws); if (!s || !this.h) return; const now = Date.now(), r = this.h.req(s.w, m.m, now); this.ctx.storage.sql.exec('INSERT OR REPLACE INTO log VALUES (?, ?)', ++this.h.seq, JSON.stringify({ w: s.w, m: m.m, t: now })); ws.send(JSON.stringify({ id: m.id, r })); this.push(now, ws); }
-  push(now: number, only?: any) { for (const [ws, s] of only ? [[only, this.seats.get(only)!] as const] : this.seats) { const v: any = this.h!.view(s.w, s.cur, now); if (!v) continue; s.cur = v.again ? NONE : { G: v.G, ver: v.acct?.ver ?? s.cur.ver, fn: v.feed?.at(-1)?.n ?? s.cur.fn, bn: v.bn ?? s.cur.bn, cid: 1, mk: 2 }; const j = JSON.stringify({ v }); this.n.kb += j.length / 1024; ws.send(j); } }
+  push(now: number, only?: any) { for (const [ws, s] of only ? [[only, this.seats.get(only)!] as const] : this.seats) { const v: any = this.h!.view(s.w, s.cur, now); if (!v) continue; s.cur = v.again ? NONE : { G: v.G, ver: v.acct?.ver ?? s.cur.ver, fn: v.feed?.at(-1)?.n ?? s.cur.fn, bn: v.bn ?? s.cur.bn, cid: 1, mk: 3 }; const j = JSON.stringify({ v }); this.n.kb += j.length / 1024; ws.send(j); } }
   save(now: number) { this.saved = now; this.n.saves++; this.ctx.storage.sql.exec('INSERT OR REPLACE INTO doc VALUES (?, ?)', 'state', JSON.stringify({ seq: this.h!.seq, s: this.h!.dump() })); this.ctx.storage.sql.exec('DELETE FROM log WHERE q <= ?', this.h!.seq); }
   start() { this.timer ??= setInterval(() => { if (!this.h) return; const now = Date.now(); if (this.n.last && now - this.n.last > 300) this.n.late++; this.n.last = now; this.n.ticks++; this.h.tick(now); this.push(now); if (now - this.saved > 5000) this.save(now); if (!this.seats.size) { this.save(now); clearInterval(this.timer); this.timer = null; this.n.last = 0; } }, 200); }
 }

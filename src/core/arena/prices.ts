@@ -1,7 +1,7 @@
 // Time and option prices of a competition's market (0.30.0): the same calendar and option model as the terminal
 // (core/sim/pricing.ts), so the server fills an option at the price the player's screen shows.
 import { isTradingDay } from '../mp/tape';
-import { EVEN, bsFull, expiryDays, ivAtMinute, ivAtmAt, modelOf, newVol, optionQuote, skewIv, volAt, volNow, volStep, type OptModel, type OptQuote, type Vol } from '../sim/pricing';
+import { EVEN, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type OptQuote, type Vol } from '../sim/pricing';
 import { SPC } from './engine';
 import { openMs } from '../markets';
 import { atAsk, wayOf } from './prints';
@@ -25,7 +25,7 @@ export class Prices {
   /** The day and the minute of the last finished step, the price now, and the option market maker's own shift of volatility. */
   k = 0; m = 0; last = 0; ivx = 0;
   /** The market's own clock (step, beat in it) and its minute so far: what an option's last trade follows from (0.51.0). */
-  tape: { step: number; bt: number; cur: number[] } | null = null;
+  tape: { step: number; bt: number; cur: number[]; cs: number[][] } | null = null;
   private memo = { at: -1, last: NaN, ivx: NaN, n: -1, lv: 1, v: 0 };
   constructor(readonly W: World, readonly mins: Minutes) {}
   /** How the options of this market are priced now. */
@@ -62,7 +62,12 @@ export class Prices {
   }
   /** Volatility if NIFTY stood there at this moment. */
   private ivIf(spot: number) { return this.W.prices ? volAt(this.atm(), this.last, spot) : this.atm(); }
-  option(i: { type: 'CE' | 'PE'; K: number; exp: number }, spot = this.last): OptQuote { return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M); }
+  option(i: { type: 'CE' | 'PE'; K: number; exp: number }, spot = this.last): OptQuote { return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M, this.W.spread ? this.stir : undefined); }
+  /** How restless those are who quote options (0.52.0): worked out from what a screen knows too. */
+  private get stir(): number {
+    const t = this.tape, S = this.last; let move = 0; if (t) { const n = Math.floor((t.step % this.W.steps) / SPC), b = n && t.cs.length ? t.cs[t.cs.length - 1] : null; move = lately(S - t.cur[0], b ? b[3] - b[0] : 0, (t.step % SPC) / SPC) / S; }
+    return stirOf(this.W.prices!, this.atm(), this.m, move);
+  }
   /** The same with the price it traded at last: at the bid or at the ask (0.51.0). In a competition from before that it is the middle of the two. */
   traded(i: { type: 'CE' | 'PE'; K: number; exp: number }): OptQuote { const q = this.option(i), t = this.tape; if (t && this.W.prints && !q.expired) q.ltp = atAsk(i.type, i.K, i.exp, this.last, q.T!, wayOf(this.last, t.cur[0]), t.step * 15 + t.bt) ? q.ask : q.bid; return q; }
   /** An option's model price at another NIFTY level, now (for margins: at the volatility of now). */

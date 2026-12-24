@@ -2,7 +2,7 @@
 // nobody offers anything. Now it jumps from one side to the other with the trades, as on a real screen, and a stop on the premium hears it.
 //
 // One order in optionMarket.ts stands for those of many small traders, so a contract trades more often than that market has orders. How often follows from its strike and its
-// expiry, as in the real chain: at the money in every fifth of a second, deep in the money once in seconds. Which side follows from who is at work: for two seconds or so
+// expiry: at the money in nearly every fifth of a second, deep in the money once in seconds. Which side follows from who is at work: for two seconds or so
 // mostly buyers or mostly sellers, and while NIFTY rises more often buyers of calls and sellers of puts.
 //
 // Nothing is remembered and nobody's chance is used up: the same contract at the same beat (0.2 seconds of market) has the same last trade, for a server that starts again,
@@ -10,11 +10,10 @@
 import { mix } from './breath';
 
 const part = (key: number, n: number, salt: number) => mix(key ^ Math.imul(n + 11, salt)) / 4294967296;
-/** The part of the beats in which a contract trades, 0.05 at least. S: NIFTY; T: time to expiry in years. Held against the real chain (NSE, 23 Dec 2026, lots of the day): at the
- *  money 160 lots a second, 500 points outside 70, 1,000 points outside 20, 500 points inside 3. */
+/** The part of the beats in which a contract trades: 0.92 at the money of the nearest expiry, 0.05 at least. S: NIFTY; T: time to expiry in years. A judgement, not a measurement. */
 export function busyOf(type: 'CE' | 'PE', K: number, S: number, T: number): number {
   const z = Math.log(K / S) / Math.max(0.0035, 0.12 * Math.sqrt(T)) * (type === 'CE' ? 1 : -1), share = z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / 0.4);
-  return Math.max(0.05, 1 - Math.exp(-10 * share * Math.min(1, Math.pow(5 / Math.max(0.01, T * 252), 1.2))));
+  return Math.max(0.05, 1 - Math.exp(-2.5 * share * Math.min(1, Math.pow(5 / Math.max(0.01, T * 252), 1.2))));
 }
 /** NIFTY's way in the minute so far, −1 to 1: from its first price to the price now. */
 export const wayOf = (last: number, first: number) => { const m = last - first; return m / (Math.abs(m) + 6); };

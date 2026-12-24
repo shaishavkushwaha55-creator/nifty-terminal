@@ -87,12 +87,32 @@ export function modelOf(B: VolBase, lv = 1): OptModel {
   const M: OptModel = { near: 0.03, night, time: (expD, d, m) => (minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (DAY + night) + left[inDay(Math.floor(m))]) / (DAY * 252)) }; if (of.size > 60) of.clear(); of.set(lv, M); return M;
 }
 export const r05 = (x: number) => Math.round(x * 20) / 20;
-/** An option's quote: mid (rounded to 0.05), a 0.4% spread, the Greeks; theta per day = a session and the night after it. */
-export function optionQuote(type: 'CE' | 'PE', K: number, expD: number, Sp: number, d: number, m: number, atm: number, M: OptModel = EVEN): OptQuote {
+
+// ---------- the gap between bid and ask since 0.52.0 ----------
+// Before, it was 0.4% of the premium, for every strike and at every moment: ₹0.50 for an option of ₹125. In the real market it is a few paise at the money of the nearest expiry. It is
+// wider for what fewer people trade (deep in the money, later expiries), in the first minutes of a day, when the market is wild, and while NIFTY runs.
+// Held against what others have measured and published: at the money 5 to 28 paise (Tradetron, the last minutes of the expiry of 8 September 2026); ₹12 a lot for whoever waits at the bid
+// and the ask, half of the gap, over 36 NIFTY options (Kethan S E, SSRN 7667778, September and October 2026), so 37 paise on average. How much wider it gets, and when, is a judgement.
+/** How restless those are who quote options: 1 in a calm hour of a usual market. atm: at-the-money volatility now; m: minute of the session; move: NIFTY's way in this minute and the one
+ *  before it, as a part of its price. */
+export function stirOf(B: VolBase, atm: number, m: number, move: number): number {
+  const level = Math.min(5, Math.max(0.5, atm / (B.k * Math.sqrt(B.one * DAY * 252)))), usual = 0.8 * Math.sqrt(B.one * COUNTS[inDay(m)]) * level;
+  return (1 + 2 * Math.exp(-inDay(m) / 6)) * Math.pow(level, 0.7) * (1 + 0.6 * Math.min(3, Math.max(0, Math.abs(move) / usual - 1)));
+}
+/** The way that counts for it: what NIFTY has moved in the minute in progress, or in the one before it, which is forgotten while this one goes by (part: how much of it has gone by). */
+export const lately = (now: number, before: number, part: number) => Math.max(Math.abs(now), Math.abs(before) * (1 - part));
+/** The gap of one option in ₹, a multiple of 0.05. S: NIFTY; delta; T: time to expiry in years. */
+export function gapOf(type: 'CE' | 'PE', K: number, S: number, delta: number, T: number, stir: number): number {
+  if (T <= 0) return 0.05; const far = Math.max(1, T * 84), inside = (type === 'CE' ? S - K : K - S) / S * 100, w = inside > 0 ? Math.min(20, Math.exp(1.29 * inside / Math.sqrt(far))) : Math.min(1, Math.abs(delta) * 2);
+  return Math.max(0.05, r05((0.04 + 0.11 * w * Math.pow(far, 0.6)) * stir));
+}
+/** An option's quote: mid (rounded to 0.05), bid and ask, the Greeks; theta per day = a session and the night after it. stir: how restless the market is (`stirOf`); without it the gap is
+ *  0.4% of the premium, as everywhere before 0.52.0 and in competitions that began then. */
+export function optionQuote(type: 'CE' | 'PE', K: number, expD: number, Sp: number, d: number, m: number, atm: number, M: OptModel = EVEN, stir?: number): OptQuote {
   const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-  const mid = Math.max(0.05, r05(g.p)), sp = Math.max(0.05, r05(mid * 0.004));
+  const mid = Math.max(0.05, r05(g.p)), sp = stir == null ? Math.max(0.05, r05(mid * 0.004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(0.05, r05((stir == null ? mid : g.p) - sp / 2));
   const perDay = expD > d ? (DAY + M.night) / DAY : 1;
-  return { mid, ltp: mid, bid: Math.max(0.05, r05(mid - sp / 2)), ask: r05(mid + sp / 2), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
+  return { mid, ltp: mid, bid: low, ask: stir == null ? r05(mid + sp / 2) : r05(low + sp), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
 }
 
 /** The expiries listed from day d, minute m: the next 4 weeklies (Tuesday, or Monday when Tuesday is a holiday) and

@@ -6,19 +6,21 @@ import { ReplaySource } from '../src/core/data/ReplaySource';
 import { SimSource } from '../src/core/data/SimSource';
 import { REAL_PRICES, REAL_SIZE, SMART_DEFAULTS } from '../src/core/sim/lab';
 import { TICKS } from '../src/core/sim/ticks';
-import { at, boss, buy, ce, cup, key, sell, who } from './arenaCup';
+import { GEN, at, boss, buy, ce, cup as cupOf, key, sell, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 afterEach(() => { vi.useRealTimers(); });
 const S = 24000, T = 3 / 252, J = JSON.stringify;
+/** Competitions with last trades: of the kind that is made now, or of the first one that had them (CUP_GEN=3). */
+const cup = (seed = 1, x: Parameters<typeof cupOf>[1] = {}) => cupOf(seed, { gen: GEN === 3 ? 3 : 4, ...x });
 
 describe('the last trade of a contract', () => {
   const look = (type: 'CE' | 'PE', K: number, way = 0, t = T, N = 60_000) => { let ask = 0, turns = 0, was = atAsk(type, K, 4, S, t, way, 0); for (let b = 1; b <= N; b++) { const a = atAsk(type, K, 4, S, t, way, b); if (a) ask++; if (a !== was) turns++; was = a; } return { ask: ask / N, second: turns / N * 5 }; };
   it('is at the ask as often as at the bid, and changes sides one to two times a second at the money', () => {
     for (const type of ['CE', 'PE'] as const) { const x = look(type, S); expect(x.ask).toBeGreaterThan(0.47); expect(x.ask).toBeLessThan(0.53); expect(x.second).toBeGreaterThan(1); expect(x.second).toBeLessThan(2); }
   });
-  it('comes seldom where the real chain has few trades: in every beat at the money, once in seconds deep in the money', () => {
-    expect(busyOf('CE', S, S, T)).toBeGreaterThan(0.99); expect(busyOf('PE', S - 500, S, T)).toBeGreaterThan(0.9); expect(busyOf('CE', S + 1000, S, T)).toBeLessThan(0.4); expect(busyOf('CE', S - 500, S, T)).toBeLessThan(0.3); expect(busyOf('CE', S - 1000, S, T)).toBe(0.05); expect(busyOf('CE', S, S, 56 / 252)).toBeLessThan(0.6);
+  it('comes in nearly every beat at the money, less often outside it and in later expiries, once in seconds deep in the money', () => {
+    expect(busyOf('CE', S, S, T)).toBeGreaterThan(0.9); expect(busyOf('PE', S - 500, S, T)).toBeGreaterThan(0.4); expect(busyOf('CE', S + 1000, S, T)).toBeLessThan(0.2); expect(busyOf('CE', S - 500, S, T)).toBeLessThan(0.1); expect(busyOf('CE', S - 1000, S, T)).toBe(0.05); expect(busyOf('CE', S, S, 56 / 252)).toBeLessThan(0.3);
     expect(look('CE', S - 1000).second).toBeLessThan(0.3); expect(look('CE', S - 500).second).toBeLessThan(look('CE', S).second);
   });
   it('while NIFTY rises calls are bought and puts are sold, and the other way round', () => {
@@ -35,7 +37,7 @@ describe('a competition', () => {
     for (const gen of [2, undefined] as const) { const o = cup(3, { gen }); expect(o.h.W.prints).toBe(false); for (let i = 0; i < 300; i++) { o.beat(); const q = o.h.P.traded(ce(o)); expect(q.ltp).toBe(q.mid); } }
   });
   it('is the same market as before: prices, books and volume do not know of it', () => {
-    const a = cup(5), b = cup(5, { gen: 2 }), clean = (h: ArenaHost) => { const s = h.dump() as any; delete s.conf; return J(s); }; for (let i = 0; i < 40; i++) { a.beat(50); b.beat(50); expect(clean(a.h)).toBe(clean(b.h)); }
+    const a = cup(5, { gen: 3 }), b = cup(5, { gen: 2 }), clean = (h: ArenaHost) => { const s = h.dump() as any; delete s.conf; return J(s); }; for (let i = 0; i < 40; i++) { a.beat(50); b.beat(50); expect(clean(a.h)).toBe(clean(b.h)); }
   });
   it('a server that starts again in any beat has the same last trades', () => {
     const c = cup(4); for (let i = 0; i < 120; i++) { c.beat(7); const B = new ArenaHost(c.h.dump()); for (const type of ['CE', 'PE'] as const) for (const d of [-200, 0, 150]) { const x = ce(c, Math.round(c.h.E.d.last / 50) * 50 + d, type); expect(B.P.traded(x)).toEqual(c.h.P.traded(x)); } }
@@ -43,7 +45,7 @@ describe('a competition', () => {
   it('a stop on the premium is hit in the beat in which the option trades there, not before, and sells at the bid; NIFTY need not move for it', () => {
     let hits = 0, still = 0; for (let seed = 1; seed <= 24; seed++) {
       const c = cup(seed); c.join(1); const x = ce(c), k = key(x); at(c.ask(who(1), buy(x, 2))); const q0 = c.h.P.traded(x), stop = Math.round((q0.mid - 0.4) * 20) / 20; let r: any; for (let i = 0; i < 40 && !(r = c.ask(who(1), { a: 'exits', key: k, sl: { v: stop, prem: true } })).ok; i++) c.beat(); expect(r.ok, r.msg).toBe(true); if (c.h.P.traded(x).ltp <= stop) continue;
-      for (let i = 0; i < 3000 && c.A(1).pos[k]; i++) { const was = c.h.E.d.last; c.beat(); const q = c.h.P.traded(x); if (c.A(1).pos[k]) { expect(q.ltp, 'a trade at the stop is heard').toBeGreaterThan(stop); continue; } const t = c.A(1).closed[0]; expect(t.exitWhy).toBe('Stop-loss hit'); expect(q.ltp).toBeLessThanOrEqual(stop); expect(t.exit).toBe(q.bid); hits++; if (c.h.E.d.last === was) still++; }
+      for (let i = 0; i < 3000 && c.A(1).pos[k]; i++) { const was = c.h.E.d.last; c.beat(); const q = c.h.P.traded(x); if (c.A(1).pos[k]) { expect(q.ltp, 'a trade at the stop is heard').toBeGreaterThan(stop); continue; } const t = c.A(1).closed[0]; expect(t.exitWhy).toBe('Stop-loss hit'); expect(q.ltp).toBeLessThanOrEqual(stop); expect(t.exit).toBeLessThanOrEqual(q.bid); expect(t.exit, 'the first price that others left in the book in this beat').toBeCloseTo(c.h.O.depth(x as any, 1).b[0][0], 9); hits++; if (c.h.E.d.last === was) still++; }
     } expect(hits).toBeGreaterThan(12); expect(still, 'hit by a trade at the bid alone').toBeGreaterThan(0);
   });
   it('a buy stop waits for a trade at its price or above; its check is against the last trade', () => {
@@ -58,7 +60,7 @@ describe('a competition', () => {
     for (let i = 0; i < 12; i++) { const c = cup(11); c.join(1); const x = ce(c); at(c.ask(who(1), buy(x, 3))); c.beat(40 + i); const q = c.h.P.traded(x); expect((c.ask(boss, { a: 'end' }) as any).ok).toBe(true); expect(c.A(1).closed[0].exit).toBe(q.mid); }
   });
   it('a screen is told which beat it is, and only then', () => {
-    const c = cup(12); c.join(1); const look = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 } as any; for (let i = 0; i < 45; i++) { c.beat(); const v = c.h.view(who(1), look, c.now) as any; if (c.h.E.d.bt) expect(v.part[4]).toBe(c.h.E.d.bt); else expect(v.part).toBeUndefined(); }
+    const c = cup(12); c.join(1); const look = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 } as any; for (let i = 0; i < 45; i++) { c.beat(); const v = c.h.view(who(1), look, c.now) as any; if (c.h.E.d.bt) expect(v.part[4]).toBe(c.h.E.d.bt); else expect(v.part).toBeUndefined(); }
   });
 });
 

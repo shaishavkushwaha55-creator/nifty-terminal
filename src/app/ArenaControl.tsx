@@ -41,7 +41,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onCups, 
     if (!alive.current) return; setCups(r.cups); onCups(r.cups); const v = r.view as { id: string; master?: MasterView; board?: Row[]; flows?: Seen['flows']; pot?: Seen['pot'] } | null | undefined;
     if (v) setSeen(s => { const o: Seen = s?.id === v.id ? s : { id: v.id, rows: [], flows: [] }; return { id: v.id, m: v.master ?? o.m, rows: v.board ?? o.rows, flows: v.flows ?? o.flows, pot: v.flows ? v.pot : o.pot }; }); else if (v === null && r.hello) setSeen({ id: r.hello.id, rows: [], flows: [], blind: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 2 };
+  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 3 };
   useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null, on = true; const loop = async () => { try { const r = await askArena(gate, { cur: CUR, ...(id ? { c: id } : {}) }, 15_000); if (on) take(r); } catch (e) { if (on) { setMsg({ ok: false, msg: (e as Error).message }); setCups(x => x ?? []); } } if (on) t = setTimeout(loop, 4000); }; void loop(); return () => { on = false; alive.current = false; if (t) clearTimeout(t); }; }, [gate, id]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR, ...(id && body.a !== 'create' ? { c: id } : {}) }); take(r); if (body.a === 'create' && r.r?.ok && r.hello) setSel(r.hello.id); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
 

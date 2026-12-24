@@ -18,7 +18,7 @@ function server(seed = 99) {
 const boss: Who = { uid: 'admin', name: 'Boss', lid: 'SHAI0412', admin: true }, U: Who[] = ['a', 'b', 'c'].map((x, i) => ({ uid: 'p' + x, name: 'Player ' + x, lid: 'ABCD000' + i, admin: false })), stranger: Who = { uid: 'pz', name: 'Stranger', lid: 'ZZZZ0000', admin: false };
 
 /** A screen that has nothing yet. */
-const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 2 };
+const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 };
 describe('a competition on a forgetful server', () => {
   it('who may do what before and after it is created; the secret seed never leaves the server', () => {
     const s = server(); expect(s.ask(stranger, {})).toEqual({ ok: true, r: undefined, hello: null, cups: [] }); expect(s.ask(U[0], { m: { a: 'join' } }).r).toEqual({ ok: false, msg: 'There is no competition now.' }); expect(s.ask(U[0], { m: { a: 'create', name: 'Mine' } }).r.ok).toBe(false);
@@ -39,7 +39,7 @@ describe('a competition on a forgetful server', () => {
     both(U[2], { a: 'tool', t: 'quotes', gap: 3, size: 10, levels: 2, max: 100 });
     const others = (p: string) => { if (p !== 'arena/state' || ended) return; s.S.during = null; s.S.t += 900; both(U[between++ % 2], { a: 'order', o: { inst: { type: 'FUT' }, side: between % 3 ? 1 : -1, lots: 2, type: 'MKT' } }); if (between % 5 === 0) s.cache.clear(); s.S.during = others; }; s.S.during = others;      // the safe copy takes Google a second or more: somebody trades in that moment (0.47.0)
     for (let i = 0; i < 9000 && !ended; i++) {
-      s.S.t += 700; const w = [boss, ...U][i % 4], a = s.ask(w, { cur: cur[w.uid] ?? ALL }); if (a.view) { const c = cur[w.uid]; cur[w.uid] = a.view.again ? undefined : { G: a.view.G, ver: a.view.acct?.ver ?? c?.ver ?? -1, fn: a.view.feed?.at(-1)?.n ?? c?.fn ?? 0, bn: a.view.bn ?? c?.bn ?? -1, cid: 1, mk: 2 }; ended = a.view.st === 'ended'; }
+      s.S.t += 700; const w = [boss, ...U][i % 4], a = s.ask(w, { cur: cur[w.uid] ?? ALL }); if (a.view) { const c = cur[w.uid]; cur[w.uid] = a.view.again ? undefined : { G: a.view.G, ver: a.view.acct?.ver ?? c?.ver ?? -1, fn: a.view.feed?.at(-1)?.n ?? c?.fn ?? 0, bn: a.view.bn ?? c?.bn ?? -1, cid: 1, mk: 3 }; ended = a.view.st === 'ended'; }
       if (s.rnd() < 0.04 && !ended) { const S = twin.E.d.last, p = U[i % 3], x = s.rnd(); if (x < 0.6) both(p, { a: 'order', o: { inst: s.rnd() < 0.5 ? { type: 'FUT' } : { type: s.rnd() < 0.5 ? 'CE' : 'PE', K: Math.round(S / 50) * 50, exp: twin.P.expiries()[0].d }, side: s.rnd() < 0.6 ? 1 : -1, lots: 1 + Math.floor(s.rnd() * 12), type: 'MKT' } }); else both(p, x < 0.8 ? { a: 'exitAll' } : { a: 'adv', k: s.rnd() < 0.5 ? 'twap' : 'vwap', side: s.rnd() < 0.5 ? 1 : -1, lots: 40, mins: 12 }); }
       if (s.rnd() < 0.01) { s.cache.clear(); lost++; } if (s.rnd() < 0.002) { both(boss, { a: 'pause' }); s.S.t += 5000; both(boss, { a: 'resume' }); }
     }
@@ -89,7 +89,7 @@ describe('several competitions at the same time (0.47.0)', () => {
     expect(s.ask(U[0], { c: 'anothing', m: fut() })).toMatchObject({ r: { ok: false, msg: 'This competition is over.' }, hello: null });
   });
   it('three at most; each name once; a finished one makes room and keeps its record', () => {
-    const { s, a } = two(); expect(make(s, 'december cup').r).toEqual({ ok: false, msg: 'december cup is running already. Choose another name.' }); const c = make(s, 'New Year Cup'); expect(c.r.ok).toBe(true); expect(c.hello.gen).toBe(3); expect(make(s, 'One more').r).toEqual({ ok: false, msg: '3 competitions are running, the most at the same time: December Cup, Nasdaq Cup, New Year Cup. End one of them first.' }); expect(s.ask(boss, {}).cups).toHaveLength(3);
+    const { s, a } = two(); expect(make(s, 'december cup').r).toEqual({ ok: false, msg: 'december cup is running already. Choose another name.' }); const c = make(s, 'New Year Cup'); expect(c.r.ok).toBe(true); expect(c.hello.gen).toBe(4); expect(make(s, 'One more').r).toEqual({ ok: false, msg: '3 competitions are running, the most at the same time: December Cup, Nasdaq Cup, New Year Cup. End one of them first.' }); expect(s.ask(boss, {}).cups).toHaveLength(3);
     expect(s.ask(U[0], { m: { a: 'create', name: 'Mine' } }).r.ok).toBe(false); s.S.t += 60_000; expect(s.ask(boss, { c: a, m: { a: 'end' } }).r.ok).toBe(true); expect(s.ask(boss, {}).cups.map((h: any) => [h.name, h.st])).toEqual([['December Cup', 'ended'], ['Nasdaq Cup', 'live'], ['New Year Cup', 'live']]);
     const d = make(s, 'January Cup'); expect(d.r.ok).toBe(true); expect(s.ask(boss, {}).cups.map((h: any) => h.name)).toEqual(['January Cup', 'Nasdaq Cup', 'New Year Cup']); expect(s.ask(boss, { past: true }).past.map((x: any) => x.name)).toEqual(['December Cup']); expect(s.ask(boss, { open: a }).record.name).toBe('December Cup'); expect(s.ask(boss, { c: a, cur: ALL })).toMatchObject({ hello: null });
     s.S.t += 86_400_000 * 2; s.ask(boss, { c: d.hello.id, m: { a: 'end' } }); s.S.t += 86_400_001; expect(s.ask(boss, {}).cups.map((h: any) => h.name)).toEqual(['Nasdaq Cup', 'New Year Cup']);      // its results stay in the list for a day

@@ -1,7 +1,8 @@
 /**
  * MAARG — Gatekeeper ("Darbaan"), version 15 (24 Dec 2026).
  *   v15: in competitions that begin now the last price of an option is where it traded last: at the bid or at the ask, another one with nearly every
- *        trade. A stop on the premium hears it. One that is running goes on exactly as it began.
+ *        trade. A stop on the premium hears it. The gap between bid and ask is like the real one: a few paise at the money, more deep in the money, in
+ *        the first minutes of a day and while NIFTY runs. A competition that is running goes on exactly as it began.
  *   v14: the sizes in the order books of competitions move all the time, at every price at its own moments, as in a real one. Prices, trades and
  *        volume stay as they are, and a competition that is running goes on with every position and order.
  *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it
@@ -1159,7 +1160,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 728111137eb1ce64 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 705581009dd42f6d from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -3366,15 +3367,26 @@ var MAARG_MP = (function (exports) {
         return M;
     }
     const r05 = (x) => Math.round(x * 20) / 20;
-    function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN) {
+    function stirOf(B, atm, m, move) {
+        const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * COUNTS[inDay(m)]) * level;
+        return (1 + 2 * Math.exp(-inDay(m) / 6)) * Math.pow(level, .7) * (1 + .6 * Math.min(3, Math.max(0, Math.abs(move) / usual - 1)));
+    }
+    const lately = (now, before, part) => Math.max(Math.abs(now), Math.abs(before) * (1 - part));
+    function gapOf(type, K, S, delta, T, stir) {
+        if (T <= 0)
+            return .05;
+        const far = Math.max(1, T * 84), inside = (type === "CE" ? S - K : K - S) / S * 100, w = inside > 0 ? Math.min(20, Math.exp(1.29 * inside / Math.sqrt(far))) : Math.min(1, Math.abs(delta) * 2);
+        return Math.max(.05, r05((.04 + .11 * w * Math.pow(far, .6)) * stir));
+    }
+    function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN, stir) {
         const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-        const mid = Math.max(.05, r05(g.p)), sp = Math.max(.05, r05(mid * .004));
+        const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
         const perDay = expD > d ? (375 + M.night) / 375 : 1;
         return {
             mid,
             ltp: mid,
-            bid: Math.max(.05, r05(mid - sp / 2)),
-            ask: r05(mid + sp / 2),
+            bid: low,
+            ask: stir == null ? r05(mid + sp / 2) : r05(low + sp),
             iv: vol,
             delta: g.d,
             gamma: g.g,
@@ -4464,7 +4476,7 @@ var MAARG_MP = (function (exports) {
     const part = (key, n, salt) => mix(key ^ Math.imul(n + 11, salt)) / 4294967296;
     function busyOf(type, K, S, T) {
         const z = Math.log(K / S) / Math.max(.0035, .12 * Math.sqrt(T)) * (type === "CE" ? 1 : -1), share = z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / .4);
-        return Math.max(.05, 1 - Math.exp(-10 * share * Math.min(1, Math.pow(5 / Math.max(.01, T * 252), 1.2))));
+        return Math.max(.05, 1 - Math.exp(-2.5 * share * Math.min(1, Math.pow(5 / Math.max(.01, T * 252), 1.2))));
     }
     const wayOf = (last, first) => {
         const m = last - first;
@@ -5715,7 +5727,7 @@ var MAARG_MP = (function (exports) {
                 return v;
             });
         }
-        const ivIf = (Sp) => base() ? volAt(ivAtm(), spot(), Sp) : ivAtm();
+        const ivIf = (Sp, a = ivAtm()) => base() ? volAt(a, spot(), Sp) : a;
         function iv(K, Sp, expD) {
             const n = now();
             return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model());
@@ -5732,7 +5744,7 @@ var MAARG_MP = (function (exports) {
                     ltp: Sp
                 };
             }
-            const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model());
+            const n = now(), a = ivAtm(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp, a), model(), !spread() ? void 0 : isLive() ? stir(a) : stirOf(baseOf(n.d), a, n.m, 0));
             if (atSpot == null && !q.expired && moves() && isLive())
                 q.ltp = asked(inst, q.T, beatNow()) ? q.ask : q.bid;
             return q;
@@ -5788,6 +5800,12 @@ var MAARG_MP = (function (exports) {
         };
         const moves = () => opt.engine ? !!shown : NIFTY && !!eng.ctl.opt, beatNow = () => shown ? shown() : eng.step * 15 + since();
         const first = () => !eng.cur || eng.step % eng.SPC === 0 && !eng.early ? eng.last : eng.cur.o;
+        const spread = () => opt.engine ? !!opt.spread : NIFTY && !!eng.ctl.spread;
+        function stir(iv) {
+            var _a, _b, _c;
+            const at = eng.step % eng.SPC, begun = at !== 0 || !!eng.early, L = eng.candles, b = Math.floor(eng.step % (eng.SPC * DAY) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
+            return stirOf((_a = base()) !== null && _a !== void 0 ? _a : SIM_VOL, iv, (_c = (_b = eng.cur) === null || _b === void 0 ? void 0 : _b.m) !== null && _c !== void 0 ? _c : 0, lately(eng.last - first(), b ? b.c - b.o : 0, at / eng.SPC) / eng.last);
+        }
         const asked = (i, T, beat) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
         let from = 0, to = 0, heard = 0;
         const over = () => { var _a; return (_a = eng.over) !== null && _a !== void 0 ? _a : eng.step % (eng.SPC * DAY) === 0; }, stops = () => moves() && A.orders.some((o) => o.type === "SL" && o.inst.type !== "FUT");
@@ -5851,7 +5869,7 @@ var MAARG_MP = (function (exports) {
             spot: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last; },
             iv: () => { var _a; return (_a = then === null || then === void 0 ? void 0 : then.iv) !== null && _a !== void 0 ? _a : ivLive(); },
             model,
-            quote: (i) => { var _a, _b, _c; return optionQuote(i.type, i.K, i.exp, (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last, LIVE0 + eng.cur.day, (_b = then === null || then === void 0 ? void 0 : then.m) !== null && _b !== void 0 ? _b : eng.cur.m, (_c = then === null || then === void 0 ? void 0 : then.iv) !== null && _c !== void 0 ? _c : ivLive(), model()); },
+            quote: (i) => { var _a, _b, _c, _d; return optionQuote(i.type, i.K, i.exp, (_a = then === null || then === void 0 ? void 0 : then.last) !== null && _a !== void 0 ? _a : eng.last, LIVE0 + eng.cur.day, (_b = then === null || then === void 0 ? void 0 : then.m) !== null && _b !== void 0 ? _b : eng.cur.m, (_c = then === null || then === void 0 ? void 0 : then.iv) !== null && _c !== void 0 ? _c : ivLive(), model(), !spread() ? void 0 : then ? stirOf((_d = base()) !== null && _d !== void 0 ? _d : SIM_VOL, then.iv, then.m, 0) : stir(ivLive())); },
             expiries: (m) => {
                 const d = LIVE0 + eng.cur.day;
                 ensureDay(d + 80);
@@ -6172,6 +6190,7 @@ var MAARG_MP = (function (exports) {
             within,
             prints,
             moves,
+            spread,
             hear,
             optionsFrom,
             optSet,
@@ -7900,7 +7919,7 @@ var MAARG_MP = (function (exports) {
         prices: CUP_VOL
     };
     function worldOf(c) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d;
         const def = MARKETS[(_a = c.market) !== null && _a !== void 0 ? _a : "nifty"], inr = def.money === "₹", dates = [], lens = [];
         const date = (k) => {
             while (dates.length <= k) {
@@ -7913,10 +7932,10 @@ var MAARG_MP = (function (exports) {
         };
         const len = (k) => { var _a; return (_a = lens[k]) !== null && _a !== void 0 ? _a : (lens[k] = sessionOf(def, date(k))); }, word = (n, t) => `${t} lot${n === 1 ? "" : "s"}`;
         if (inr)
-            return Object.assign(Object.assign(Object.assign(Object.assign({}, NIFTY_WORLD), { prices: null, prints: ((_b = c.gen) !== null && _b !== void 0 ? _b : 0) >= 3 }), c.gen ? NIFTY_REAL : {}), { name: def.name, DAY: 375, len,
+            return Object.assign(Object.assign(Object.assign(Object.assign({}, NIFTY_WORLD), { prices: null, prints: ((_b = c.gen) !== null && _b !== void 0 ? _b : 0) >= 3, spread: ((_c = c.gen) !== null && _c !== void 0 ? _c : 0) >= 4 }), c.gen ? NIFTY_REAL : {}), { name: def.name, DAY: 375, len,
                 def,
                 inr, parts: 1, lot: c.lot, pv: 1, size: 1, margin: null, fee: null, date, n: (q) => q.toLocaleString("en-IN"), lots: (q) => word(q, q.toLocaleString("en-IN")) });
-        const fx = fxPrefsOf(c.fx, def), parts = Math.round(1 / def.lotStep), size = fx.lot / parts, L = (_c = def.live) !== null && _c !== void 0 ? _c : {
+        const fx = fxPrefsOf(c.fx, def), parts = Math.round(1 / def.lotStep), size = fx.lot / parts, L = (_d = def.live) !== null && _d !== void 0 ? _d : {
             cup: {
                 move: 1,
                 legs: 1,
@@ -7931,6 +7950,7 @@ var MAARG_MP = (function (exports) {
             inr,
             prices: null,
             prints: false,
+            spread: false,
             name: def.name,
             DAY: def.minutes,
             steps: def.minutes * 20,
@@ -8147,7 +8167,16 @@ var MAARG_MP = (function (exports) {
             return this.W.prices ? volAt(this.atm(), this.last, spot) : this.atm();
         }
         option(i, spot = this.last) {
-            return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M);
+            return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M, this.W.spread ? this.stir : void 0);
+        }
+        get stir() {
+            const t = this.tape, S = this.last;
+            let move = 0;
+            if (t) {
+                const b = Math.floor(t.step % this.W.steps / 20) && t.cs.length ? t.cs[t.cs.length - 1] : null;
+                move = lately(S - t.cur[0], b ? b[3] - b[0] : 0, t.step % 20 / 20) / S;
+            }
+            return stirOf(this.W.prices, this.atm(), this.m, move);
         }
         traded(i) {
             const q = this.option(i), t = this.tape;
@@ -9048,6 +9077,8 @@ var MAARG_MP = (function (exports) {
                 this.rest(A, o);
                 this.settle();
             }
+            if (o.adv)
+                this.recount(A);
         }
         end(A, o, why, full = false) {
             var _a, _b;
@@ -9061,6 +9092,8 @@ var MAARG_MP = (function (exports) {
                 this.tell(A, `${what}: ${done ? `${this.W.n(done)} of ${this.W.lots(all)} filled${avg}. The rest was cancelled` : "the order was cancelled"}. ${why}`);
             else if (o.at <= this.mark && o.lots <= 0 && done)
                 this.tell(A, `${what}: all ${this.W.lots(done)} filled${avg}.`, false);
+            if (o.adv)
+                this.recount(A);
         }
         settle() {
             var _a, _b, _c;
@@ -11524,7 +11557,7 @@ var MAARG_MP = (function (exports) {
         view(w, cur, now) {
             var _a, _b, _c, _d, _e, _f;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-            if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= 2))
+            if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.spread ? 3 : 2)))
                 return null;
             const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
                 G, speed: s.clock.speed, can: 12, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
@@ -12308,7 +12341,7 @@ var MAARG_MP = (function (exports) {
                         const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));
                         const conf = Object.assign(Object.assign({ id: "a" + this.d.id(), name, seed: this.d.random() || 1, hseed,
                             start, price0: price, lot: inr ? 65 : 1, caps,
-                            code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 3 } : {
+                            code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 4 } : {
                             market,
                             fx
                         }), real ? { hours: "real" } : m.alone === true ? { alone: true } : {});

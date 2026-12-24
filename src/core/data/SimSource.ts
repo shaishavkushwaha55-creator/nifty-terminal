@@ -43,7 +43,7 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 export { MP_HISTORY };
 /** What another market than NIFTY changes in the making of a market. */
 const another = (o?: { def: MarketDef; fx: FxPrefs }) => (o && o.def.id !== 'nifty' ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
-export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean; /** its own option prices (0.46.0) */ prices?: VolBase | null }
+export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean; /** its own option prices (0.46.0) */ prices?: VolBase | null; /** a gap between bid and ask like the real one (0.52.0) */ spread?: boolean }
 
 /** Sessions in a row without a break before SIM pauses by itself: a trading year. */
 const ALONE = 250;
@@ -78,7 +78,7 @@ export class SimSource implements DataSource {
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
   constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with */ other?: { def: MarketDef; fx: FxPrefs }) {
     this.mk = market ? market : multi
-      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices })
+      ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices, spread: multi.spread })
       : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
     if (this.mk.A.fx) this.priceStep = this.mk.def.step; if (!multi && !market) this.mk.within?.(() => this.since);      // not a Bar Replay: it stands on the same market, whose clock goes on by itself
   }
@@ -210,7 +210,7 @@ export class SimSource implements DataSource {
   onAction: ((a: WorldAction) => void) | null = null;
   controls(): LabControls {
     const c = this.mk.eng.ctl;
-    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}), ...(c.per ? { per: c.per } : {}), ...(c.iv ? { iv: c.iv } : {}) };
+    return { smart: !!c.smart, bp: c.bp ?? 1, news: c.news ?? 1, events: c.events ?? 1, fomo: c.fomo, mm: c.mm, hfAgg: c.hfAgg, vol: c.vol, hfOn: c.hfOn, ...(c.fut ? { fut: c.fut, opt: c.opt } : {}), ...(c.per ? { per: c.per } : {}), ...(c.iv ? { iv: c.iv } : {}), ...(c.spread ? { spread: c.spread } : {}) };
   }
   private applyAction(a: WorldAction): string | null {
     if (a.kind === 'ctl') { Object.assign(this.mk.eng.ctl, a.data); if (a.data.fut) this.mk.historyFor(a.data.fut); if (a.data.opt || a.data.iv) this.mk.optSet(); if (a.data.per) this.mk.historyPer(a.data.per); return null; }

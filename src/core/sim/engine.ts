@@ -49,6 +49,8 @@ export interface Controls {
   /** 0.46.0, NIFTY: 2 = option prices like the real ones (pricing.ts). No bot looks at it: the candles stay the same. A market saved before gets it from the step on at
    *  which it is first opened with it. */
   iv?: 2;
+  /** 0.52.0, NIFTY: 1 = the gap between an option's bid and ask is like the real one (pricing.ts: gapOf). From the step on at which a market is first opened with it. */
+  spread?: 1;
 }
 export interface BPState { st: 'idle' | 'work'; until: number; dir?: number; total?: number; start?: number; end?: number; every?: number; next?: number; q0?: number; lastQ?: number; px0?: number }
 

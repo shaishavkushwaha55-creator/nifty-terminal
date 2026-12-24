@@ -1,7 +1,8 @@
 /**
  * MAARG — Gatekeeper ("Darbaan"), version 15 (24 Dec 2026).
  *   v15: in competitions that begin now the last price of an option is where it traded last: at the bid or at the ask, another one with nearly every
- *        trade. A stop on the premium hears it. One that is running goes on exactly as it began.
+ *        trade. A stop on the premium hears it. The gap between bid and ask is like the real one: a few paise at the money, more deep in the money, in
+ *        the first minutes of a day and while NIFTY runs. A competition that is running goes on exactly as it began.
  *   v14: the sizes in the order books of competitions move all the time, at every price at its own moments, as in a real one. Prices, trades and
  *        volume stay as they are, and a competition that is running goes on with every position and order.
  *   v13: competitions can run on a live server (Cloudflare) that stays awake, so an order is filled at once. Google stays the door and the archive: it

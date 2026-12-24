@@ -9,7 +9,7 @@ import type { Bar, Instrument, Market, Quote } from './market';
 import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
-import { EVEN, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, modelOf, optionQuote, skewIv, volAt, type OptModel } from './pricing';
+import { EVEN, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, optionQuote, skewIv, stirOf, volAt, type OptModel } from './pricing';
 import { atAsk, wayOf } from '../arena/prints';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
@@ -129,14 +129,16 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     atm = { i, px, b: null, v };
     return v;
   }
-  const ivIf = (Sp: number) => (mk.base() ? volAt(ivAtm(), spot(), Sp) : ivAtm());
+  const ivIf = (Sp: number, a = ivAtm()) => (mk.base() ? volAt(a, spot(), Sp) : a);
   const iv = (K: number, Sp: number, expD: number) => { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model(n.d)); };
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };
-    const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model(n.d)); if (atSpot == null && !q.expired && mk.moves()) q.ltp = asked(inst, q.T!, tick()) ? q.ask : q.bid;
+    const n = now(), a = ivAtm(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp, a), model(n.d), mk.spread() ? stir(a) : undefined); if (atSpot == null && !q.expired && mk.moves()) q.ltp = asked(inst, q.T!, tick()) ? q.ask : q.bid;
     return q;
   }
+  /** How restless those were who quoted options then (0.52.0). */
+  const stir = (iv: number) => { const c = M[i], b = i && M[i - 1].d === c.d ? M[i - 1] : null, S = spot(); return stirOf(mk.baseOf(c.d), iv, c.m, lately(S - c.o, b ? b.c - b.o : 0, k / TICKS) / S); };
   /** Where an option traded last (0.51.0), as in the market that is replayed: at the bid or at the ask. Here its trades are counted by the ticks of a minute. */
   const tick = () => M[i].g * TICKS + Math.max(0, k - 1), asked = (x: { type: 'CE' | 'PE'; K: number; exp: number }, t: number, n: number) => atAsk(x.type, x.K, x.exp - mk.LIVE0, spot(), t, wayOf(spot(), M[i].o), n);
   /** The lowest and the highest price of an option since a waiting stop looked last: it looks at least at every fourth tick. */

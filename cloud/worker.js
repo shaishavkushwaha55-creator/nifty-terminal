@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build c736cbefa3d7d20a
+// build d950cc2c2dda28ed
 import { DurableObject } from "cloudflare:workers";
 // src/core/arena/breath.ts
 const mix = (x) => {
@@ -1888,15 +1888,25 @@ function modelOf(B, lv = 1) {
 	return M;
 }
 const r05 = (x) => Math.round(x * 20) / 20;
-function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN) {
+function stirOf(B, atm, m, move) {
+	const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * COUNTS[inDay(m)]) * level;
+	return (1 + 2 * Math.exp(-inDay(m) / 6)) * Math.pow(level, .7) * (1 + .6 * Math.min(3, Math.max(0, Math.abs(move) / usual - 1)));
+}
+const lately = (now, before, part) => Math.max(Math.abs(now), Math.abs(before) * (1 - part));
+function gapOf(type, K, S, delta, T, stir) {
+	if (T <= 0) return .05;
+	const far = Math.max(1, T * 84), inside = (type === "CE" ? S - K : K - S) / S * 100, w = inside > 0 ? Math.min(20, Math.exp(1.29 * inside / Math.sqrt(far))) : Math.min(1, Math.abs(delta) * 2);
+	return Math.max(.05, r05((.04 + .11 * w * Math.pow(far, .6)) * stir));
+}
+function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN, stir) {
 	const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-	const mid = Math.max(.05, r05(g.p)), sp = Math.max(.05, r05(mid * .004));
+	const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
 	const perDay = expD > d ? (375 + M.night) / 375 : 1;
 	return {
 		mid,
 		ltp: mid,
-		bid: Math.max(.05, r05(mid - sp / 2)),
-		ask: r05(mid + sp / 2),
+		bid: low,
+		ask: stir == null ? r05(mid + sp / 2) : r05(low + sp),
 		iv: vol,
 		delta: g.d,
 		gamma: g.g,
@@ -1956,6 +1966,7 @@ function worldOf(c) {
 		...NIFTY_WORLD,
 		prices: null,
 		prints: (c.gen ?? 0) >= 3,
+		spread: (c.gen ?? 0) >= 4,
 		...c.gen ? NIFTY_REAL : {},
 		name: def.name,
 		DAY: 375,
@@ -1987,6 +1998,7 @@ function worldOf(c) {
 		inr,
 		prices: null,
 		prints: false,
+		spread: false,
 		name: def.name,
 		DAY: def.minutes,
 		steps: def.minutes * 20,
@@ -3946,7 +3958,7 @@ function decodeSteps(prev, text) {
 const part = (key, n, salt) => mix(key ^ Math.imul(n + 11, salt)) / 4294967296;
 function busyOf(type, K, S, T) {
 	const z = Math.log(K / S) / Math.max(.0035, .12 * Math.sqrt(T)) * (type === "CE" ? 1 : -1), share = z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / .4);
-	return Math.max(.05, 1 - Math.exp(-10 * share * Math.min(1, Math.pow(5 / Math.max(.01, T * 252), 1.2))));
+	return Math.max(.05, 1 - Math.exp(-2.5 * share * Math.min(1, Math.pow(5 / Math.max(.01, T * 252), 1.2))));
 }
 const wayOf = (last, first) => {
 	const m = last - first;
@@ -4100,7 +4112,16 @@ var Prices = class {
 		return this.W.prices ? volAt(this.atm(), this.last, spot) : this.atm();
 	}
 	option(i, spot = this.last) {
-		return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M);
+		return optionQuote(i.type, i.K, i.exp, spot, this.k, this.m, this.ivIf(spot), this.M, this.W.spread ? this.stir : void 0);
+	}
+	get stir() {
+		const t = this.tape, S = this.last;
+		let move = 0;
+		if (t) {
+			const b = Math.floor(t.step % this.W.steps / 20) && t.cs.length ? t.cs[t.cs.length - 1] : null;
+			move = lately(S - t.cur[0], b ? b[3] - b[0] : 0, t.step % 20 / 20) / S;
+		}
+		return stirOf(this.W.prices, this.atm(), this.m, move);
 	}
 	traded(i) {
 		const q = this.option(i), t = this.tape;
@@ -5572,6 +5593,7 @@ var ArenaHost = class ArenaHost {
 			this.rest(A, o);
 			this.settle();
 		}
+		if (o.adv) this.recount(A);
 	}
 	end(A, o, why, full = false) {
 		const some = full || A.orders.includes(o), all = o.all ?? o.lots, done = o.done ?? 0;
@@ -5581,6 +5603,7 @@ var ArenaHost = class ArenaHost {
 		const what = `${sideWord(o.side)} ${this.P.name(o.inst)}`, avg = done ? ` at ${p2(o.val / done)} on average` : "";
 		if (why) this.tell(A, `${what}: ${done ? `${this.W.n(done)} of ${this.W.lots(all)} filled${avg}. The rest was cancelled` : "the order was cancelled"}. ${why}`);
 		else if (o.at <= this.mark && o.lots <= 0 && done) this.tell(A, `${what}: all ${this.W.lots(done)} filled${avg}.`, false);
+		if (o.adv) this.recount(A);
 	}
 	mark = 1e400;
 	settle() {
@@ -7731,7 +7754,7 @@ var ArenaHost = class ArenaHost {
 	}
 	view(w, cur, now) {
 		const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= 2)) return null;
+		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.spread ? 3 : 2))) return null;
 		const out = {
 			id: s.conf.id,
 			name: s.conf.name,
@@ -8766,7 +8789,7 @@ function makeMarket(seed, opt) {
 			return v;
 		});
 	}
-	const ivIf = (Sp) => base() ? volAt(ivAtm(), spot(), Sp) : ivAtm();
+	const ivIf = (Sp, a = ivAtm()) => base() ? volAt(a, spot(), Sp) : a;
 	function iv(K, Sp, expD) {
 		const n = now();
 		return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model());
@@ -8782,7 +8805,7 @@ function makeMarket(seed, opt) {
 				ltp: Sp
 			};
 		}
-		const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model());
+		const n = now(), a = ivAtm(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp, a), model(), !spread() ? void 0 : isLive() ? stir(a) : stirOf(baseOf(n.d), a, n.m, 0));
 		if (atSpot == null && !q.expired && moves() && isLive()) q.ltp = asked(inst, q.T, beatNow()) ? q.ask : q.bid;
 		return q;
 	}
@@ -8836,6 +8859,11 @@ function makeMarket(seed, opt) {
 	};
 	const moves = () => opt.engine ? !!shown : NIFTY && !!eng.ctl.opt, beatNow = () => shown ? shown() : eng.step * 15 + since();
 	const first = () => !eng.cur || eng.step % eng.SPC === 0 && !eng.early ? eng.last : eng.cur.o;
+	const spread = () => opt.engine ? !!opt.spread : NIFTY && !!eng.ctl.spread;
+	function stir(iv) {
+		const at = eng.step % eng.SPC, begun = at !== 0 || !!eng.early, L = eng.candles, b = Math.floor(eng.step % (eng.SPC * DAY) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
+		return stirOf(base() ?? SIM_VOL, iv, eng.cur?.m ?? 0, lately(eng.last - first(), b ? b.c - b.o : 0, at / eng.SPC) / eng.last);
+	}
 	const asked = (i, T, beat) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
 	let from = 0, to = 0, heard = 0;
 	const over = () => eng.over ?? eng.step % (eng.SPC * DAY) === 0, stops = () => moves() && A.orders.some((o) => o.type === "SL" && o.inst.type !== "FUT");
@@ -8891,7 +8919,7 @@ function makeMarket(seed, opt) {
 		spot: () => then?.last ?? eng.last,
 		iv: () => then?.iv ?? ivLive(),
 		model,
-		quote: (i) => optionQuote(i.type, i.K, i.exp, then?.last ?? eng.last, LIVE0 + eng.cur.day, then?.m ?? eng.cur.m, then?.iv ?? ivLive(), model()),
+		quote: (i) => optionQuote(i.type, i.K, i.exp, then?.last ?? eng.last, LIVE0 + eng.cur.day, then?.m ?? eng.cur.m, then?.iv ?? ivLive(), model(), !spread() ? void 0 : then ? stirOf(base() ?? SIM_VOL, then.iv, then.m, 0) : stir(ivLive())),
 		expiries: (m) => {
 			const d = LIVE0 + eng.cur.day;
 			ensureDay(d + 80);
@@ -9184,6 +9212,7 @@ function makeMarket(seed, opt) {
 		within,
 		prints,
 		moves,
+		spread,
 		hear,
 		optionsFrom,
 		optSet,
@@ -10150,7 +10179,7 @@ var Keeper = class {
 					days,
 					created: now,
 					by: w.uid,
-					...inr ? { gen: 3 } : {
+					...inr ? { gen: 4 } : {
 						market,
 						fx
 					},
@@ -10343,7 +10372,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 3,
+			version: 4,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10462,7 +10491,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 3
+				v: 4
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10490,7 +10519,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 3,
+			v: 4,
 			cups
 		});
 	}
@@ -10596,7 +10625,7 @@ var Hall = class {
 			fn: num(c.fn, 0),
 			bn: num(c.bn, -1),
 			cid: num(c.cid, 0),
-			mk: 2,
+			mk: num(c.mk, 2) >= 3 ? 3 : 2,
 			...c.F == null ? {} : { F: num(c.F, -1) }
 		};
 		this.shows(s.cur, c);

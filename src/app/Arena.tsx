@@ -115,7 +115,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
       </div>
     </div>);
 }
-export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 | 3 }) {
+export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 | 3 | 4 }) {
   const R = rolesOf(market, undefined, gen);
   return (
     <div className="role-pick" role="radiogroup" aria-label="Role">{roles.map(r => (

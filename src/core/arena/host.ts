@@ -43,8 +43,8 @@ export interface Conf {
   /** Forward time: it also goes on while nobody is connected, for up to ALONE market days (0.48.0). Absent: after a quarter of an hour without anybody it waits. */
   alone?: true;
   /** NIFTY: 2 (0.46.0) = option prices, nights and trending days like the real ones, and the larger limits of the roles. 3 (0.51.0) = also an option's last price is where it
-   *  traded last, at the bid or at the ask. A competition from before has none of it and goes on as it began. */
-  gen?: 2 | 3;
+   *  traded last, at the bid or at the ask. 4 (0.52.0) = also the gap between bid and ask is like the real one. A competition from before has none of it and goes on as it began. */
+  gen?: 2 | 3 | 4;
 }
 export type Status = 'lobby' | 'live' | 'paused' | 'ended';
 export interface Order { id: number; inst: Inst; side: Side; qty: number; lots: number; type: 'MKT' | 'LMT' | 'SL' | 'ULX'; px?: number; trig?: number; lvl?: number; dir?: number; tgt?: number | null; sl?: number | null; ulTP?: number | null; ulSL?: number | null; t: string; src?: string; exit?: boolean; grp?: string; why?: string; /** its target and stop were set with its first fill (0.35.0) */ set?: 1;
@@ -110,7 +110,7 @@ export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: 
  *  wanted), the newest feed line, the ranking's version. */
 export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number;
   /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number;
-  /** 0.44.0: this screen can show other markets than NIFTY; 2 (0.46.0): and work out NIFTY's option prices since then. */ mk?: 1 | 2;
+  /** 0.44.0: this screen can show other markets than NIFTY; 2 (0.46.0): and work out NIFTY's option prices since then; 3 (0.52.0): and the gap between bid and ask. */ mk?: 1 | 2 | 3;
   /** The live server (0.49.0): only what moves with every beat. */ quick?: true }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
@@ -385,12 +385,14 @@ export class ArenaHost {
         o.done = (o.done ?? 0) + f; o.val = (o.val ?? 0) + f * px; if (o.adv) this.rung(A, o.adv, f, px); A.ver++; if (!o.exit) this.exits(A, o, f); }
     }
     if (o.lots <= 0) this.end(A, o, undefined, true); else if (fut && o.hot && !E.lotsTo(o.side, lim)) { delete o.hot; this.rest(A, o); this.settle(); }      // nobody is left at its price or better: now it waits in the book like any other
+    if (o.adv) this.recount(A);      // 0.52.0: a ladder counts what it got at once, and is over with its last order
   }
   /** An order that took lots is over: full, or stopped (then `why` says for what reason, and the rest is cancelled). */
   private end(A: Acct, o: Order, why?: string, full = false) {
     const some = full || A.orders.includes(o), all = o.all ?? o.lots, done = o.done ?? 0; A.orders = A.orders.filter(x => x !== o); A.ver++; if (!some) return;
     const what = `${sideWord(o.side)} ${this.P.name(o.inst)}`, avg = done ? ` at ${p2(o.val! / done)} on average` : '';
     if (why) this.tell(A, `${what}: ${done ? `${this.W.n(done)} of ${this.W.lots(all)} filled${avg}. The rest was cancelled` : 'the order was cancelled'}. ${why}`); else if (o.at! <= this.mark && o.lots <= 0 && done) this.tell(A, `${what}: all ${this.W.lots(done)} filled${avg}.`, false);
+    if (o.adv) this.recount(A);
   }
   /** While a request is answered: the orders up to this number were there before it. How a new one ended stands in the answer, not in a message. */
   private mark = Infinity;
@@ -1060,7 +1062,7 @@ export class ArenaHost {
   turnover(): number[] { const F = this.s.today?.fut ?? [0, 0], o = this.O.today; if (!this.W.inr) return [Math.round(F[0] * this.W.size * 10) / 10, this.s.conf.fx!.volume]; return [F[0], r2(F[1] * this.s.conf.lot / 1e7), o.lots, r2(o.crore), this.vol.fut, this.vol.opt]; }
   /** Everything that is new for this person since the cursor. Only players of the competition and the Master see the market. */
   view(w: Who, cur: Cursor, now: number) {
-    const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= 2))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
+    const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= (this.W.spread ? 3 : 2)))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
     const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 12, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol, this.E.d.bt] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null && !cur.quick) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
     const dayStart = T ? T.k * this.W.steps : 0;

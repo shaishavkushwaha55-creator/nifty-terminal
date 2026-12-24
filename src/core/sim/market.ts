@@ -13,7 +13,7 @@ import { breath } from '../arena/breath';
 import { atAsk, wayOf } from '../arena/prints';
 import { OPT_LEVELS, OptionMarket, type OptInst } from '../arena/optionMarket';
 import { HISTORY_LOTS } from './history';
-import { EVEN, SIM_VOL, bsFull, expiryDays, ivAtMinute, ivAtmAt, minsLeftAt, modelOf, newVol, optionQuote, skewIv, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
+import { EVEN, SIM_VOL, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
 export { NIGHT_MIN } from './pricing';
 
 export interface Bar {
@@ -37,6 +37,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   market?: MarketDef;
   /** A competition's own option prices (0.46.0); absent: it began with those from before. */
   prices?: VolBase | null;
+  /** A competition with a gap between bid and ask like the real one (0.52.0). */
+  spread?: boolean;
   /** A market in another currency: the rate, the size of a lot, the margin and the contracts a day this world was started with. */
   fx?: FxPrefs }) {
   opt = opt || {}; const def = opt.market ?? MARKETS.nifty, NIFTY = def.id === 'nifty', money = fxPrefsOf(opt.fx, def), perDay = def.volume == null ? null : money.volume;
@@ -280,12 +282,12 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     });
   }
   /** The volatility of a strike with NIFTY at Sp: since 0.46.0 a lower NIFTY makes options dearer, a higher one cheaper. */
-  const ivIf = (Sp: number) => (base() ? volAt(ivAtm(), spot(), Sp) : ivAtm());
+  const ivIf = (Sp: number, a = ivAtm()) => (base() ? volAt(a, spot(), Sp) : a);
   function iv(K: number, Sp: number, expD: number) { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model()); }
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') { const t = !isLive() || atSpot != null ? null : opt!.engine || (NIFTY && !eng.deep) ? eng.touch : [eng.fn.bestBid() ?? Sp - 1, eng.fn.bestAsk() ?? Sp + 1]; return { mid: Sp, bid: t ? t[0] : Sp - 0.5, ask: t ? t[1] : Sp + 0.5, ltp: Sp }; }
-    const n = now(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp), model()); if (atSpot == null && !q.expired && moves() && isLive()) q.ltp = asked(inst, q.T!, beatNow()) ? q.ask : q.bid;
+    const n = now(), a = ivAtm(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp, a), model(), !spread() ? undefined : isLive() ? stir(a) : stirOf(baseOf(n.d), a, n.m, 0)); if (atSpot == null && !q.expired && moves() && isLive()) q.ltp = asked(inst, q.T!, beatNow()) ? q.ask : q.bid;
     return q;
   }
   function chain(expD: number, width: number) {
@@ -303,6 +305,13 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const moves = () => (opt!.engine ? !!shown : NIFTY && !!eng.ctl.opt), beatNow = () => (shown ? shown() : eng.step * 15 + since());
   /** The first price of the minute in progress; at its very start the price itself. */
   const first = () => (!eng.cur || (eng.step % eng.SPC === 0 && !(eng as { early?: boolean }).early) ? eng.last : eng.cur.o);
+  /** The gap between an option's bid and ask is like the real one (0.52.0): from the step on at which that was set; in a competition when it began with it. */
+  const spread = () => (opt!.engine ? !!opt!.spread : NIFTY && !!eng.ctl.spread);
+  /** How restless those are who quote options, at this moment of the live market (iv: at-the-money volatility now). The same for all steps of 3 seconds that show the same price. */
+  function stir(iv: number): number {
+    const at = eng.step % eng.SPC, begun = at !== 0 || !!(eng as { early?: boolean }).early, L = eng.candles, b = Math.floor((eng.step % (eng.SPC * DAY)) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
+    return stirOf(base() ?? SIM_VOL, iv, eng.cur?.m ?? 0, lately(eng.last - first(), b ? b.c - b.o : 0, at / eng.SPC) / eng.last);
+  }
   const asked = (i: OptInst, T: number, beat: number) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
   /** The beats that a waiting stop on a premium looks at now, and the last one it has heard. */
   let from = 0, to = 0, heard = 0; const over = () => eng.over ?? eng.step % (eng.SPC * DAY) === 0, stops = () => moves() && A.orders.some((o: any) => o.type === 'SL' && o.inst.type !== 'FUT');
@@ -316,7 +325,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const ivLive = () => { if (ivNow.step === eng.step && ivNow.last === eng.last) return ivNow.v; sync(); if (base()) { ivNow = { step: eng.step, last: eng.last, v: volLive() }; return ivNow.v; } const i = M.length - 1, v = ivAtmAt(i, k => { let x = k < i ? ivMin.get(M[k].g) : undefined; if (x === undefined) { x = ivAt(k); if (k < i) ivMin.set(M[k].g, x); } return x; }); ivNow = { step: eng.step, last: eng.last, v }; return v; };
   /** A minute of today that is over, while its option trades are worked out; null: now. */
   let then: { i: number; last: number; m: number; iv: number } | null = null;
-  const world = { spot: () => then?.last ?? eng.last, iv: () => then?.iv ?? ivLive(), model, quote: (i: OptInst) => optionQuote(i.type, i.K, i.exp, then?.last ?? eng.last, LIVE0 + eng.cur!.day, then?.m ?? eng.cur!.m, then?.iv ?? ivLive(), model()), expiries: (m: number) => { const d = LIVE0 + eng.cur!.day; ensureDay(d + 80); return expiryDays(d, m, i => days[i], isTD); } };
+  const world = { spot: () => then?.last ?? eng.last, iv: () => then?.iv ?? ivLive(), model, quote: (i: OptInst) => optionQuote(i.type, i.K, i.exp, then?.last ?? eng.last, LIVE0 + eng.cur!.day, then?.m ?? eng.cur!.m, then?.iv ?? ivLive(), model(), !spread() ? undefined : then ? stirOf(base() ?? SIM_VOL, then.iv, then.m, 0) : stir(ivLive())), expiries: (m: number) => { const d = LIVE0 + eng.cur!.day; ensureDay(d + 80); return expiryDays(d, m, i => days[i], isTD); } };
   /** After each step of the live market: what trades in the options. Every day has its own chance, so a market that is opened again works out only the day it is in. */
   function optStep() { const now = optNow(15); if (now) { now.resize(eng.ctl.opt!); now.run(15, 6); now.full(); } }      // full: the player acts between two steps of 3 seconds, so the first price of a book is always the one his ticket shows
   /** The size was set just now: the options trade from this moment on, also while the market is paused. */
@@ -404,6 +413,6 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
 
   S.gen = 0;
   return { def, fx: money, lenOf, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
+    bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

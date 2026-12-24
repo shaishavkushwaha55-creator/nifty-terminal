@@ -31,7 +31,7 @@ import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
-import { REAL_PRICES, REAL_SIZE, SMART_DEFAULTS } from '../core/sim/lab';
+import { REAL_PRICES, REAL_SIZE, REAL_SPREAD, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
 import { CupMenu, MarketMenu } from './MarketMenu';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
@@ -98,7 +98,7 @@ const MODE_KEY = 'maarg-mode';
 /** Which market SIM shows (0.43.0): saved with the settings, so every device opens the same one. */
 const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
 /** A new SIM market: smart bots in the size of the real market. */
-const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES } : { ...SMART_DEFAULTS });
+const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES, ...REAL_SPREAD } : { ...SMART_DEFAULTS });
 const simOf = (seed: number, m: MarketId, fx?: FxPrefs) => (m === 'nifty' ? new SimSource(seed) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(fx, MARKETS[m]) }));
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
@@ -435,8 +435,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     src.breakMs = breakMsOf(settings);
     if (!holding || multi) return;                              // another device runs this market (or the gatekeeper does)
     if (def.id === 'nifty' && src.controls().iv == null) {      // a market from before 0.46.0: from this step on
-      const c = src.controls(), held = src.getPositions().some(p => p.key !== 'FUT'); src.setControls({ ...(c.fut == null ? REAL_SIZE : c.opt === TURNOVER_1.opt ? { opt: REAL_SIZE.opt } : {}), ...REAL_PRICES });
+      const c = src.controls(), held = src.getPositions().some(p => p.key !== 'FUT'); src.setControls({ ...(c.fut == null ? REAL_SIZE : c.opt === TURNOVER_1.opt ? { opt: REAL_SIZE.opt } : {}), ...REAL_PRICES, ...REAL_SPREAD });
       setToast({ text: 'New in this market: options cost what real NIFTY options cost, on average more than before.' + (held ? ' The options you hold were priced anew just now.' : '') });
+    } else if (def.id === 'nifty' && src.controls().spread == null) {      // from before 0.52.0: the same, for the gap between bid and ask
+      src.setControls({ ...REAL_SPREAD }); setToast({ text: 'New in this market: the gap between an option\'s bid and ask is like the real one: a few paise at the money, more deep in the money, at the open and while NIFTY runs.' });
     }
     src.play(1); setSpeedState(1); setPlaying(true);
     return () => src.pause();
