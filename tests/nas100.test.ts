@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { placeTags } from '../src/chart/Chart';
 import { candlesAfter, gAfter, spanText, tickP } from '../src/chart/drawings';
-import { JOURNAL_ENTRY, journalCsv, plannedStops, rMultiple } from '../src/core/journal';
+import { JOURNAL_ENTRY, plannedStops, rMultiple } from '../src/core/journal';
+import { rowOfSim, rowsCsv } from '../src/core/book';
 import { PATHS, worldPath } from '../src/core/storage/schemas';
 import { setSession, tfMinutes } from '../src/chart/timeframes';
 import { ReplaySource } from '../src/core/data/ReplaySource';
@@ -140,8 +141,8 @@ describe('the journal and where things are saved', () => {
   it('R from the patch of the trade, in the points of this market; $ and the rate in the file for Excel', () => {
     const s = nas(12); s.placeOrder({ instrument: { type: 'FUT' }, side: 1, lots: 0.5, type: 'MKT' }); const p = s.positionsDetailed()[0]; s.advance(60); s.exitPosition('FUT'); const t = s.closedTrades(), stops = plannedStops(t, [{ patch: { pos: { key: 'FUT', in: p.avg, sl: p.avg - 40, n: p.n! } } }]);
     expect(stops).toEqual({ [t[0].id]: 40 }); expect(rMultiple(t[0], { ...JOURNAL_ENTRY.defaults(), plannedSlPts: 40 })).toBe(Math.round(t[0].pts / 40 * 100) / 100 || 0);
-    const [head, row] = journalCsv(t, {}, true, x => x.id, 'NAS100').split('\r\n').map(r => r.split(',')); expect(head).toContain('NAS100 pts'); expect(head).toContain('Gross $'); expect(Number(row[head.indexOf('Gross $')])).toBe(t[0].usd); expect(Number(row[head.indexOf('Rs for one $')])).toBe(RATE);
-    const n = journalCsv([{ ...t[0], usd: undefined, rate: undefined }], {}, true); expect(n).toContain('NIFTY pts'); expect(n).not.toContain('$');
+    const x = rowOfSim(t[0], { book: 'sim', key: 'a', note: '', from: 'NAS100 SIM', market: 'nas100', e: undefined, stop: stops[t[0].id] }), [head, row] = rowsCsv([x], true, 'Asia/Kolkata').split('\r\n').map(r => r.replace('\uFEFF', '').split(',')), of = (n: string) => row[head.indexOf(n)]; expect(x.r).toBe(Math.round(t[0].pts / 40 * 100) / 100 || 0);
+    expect([of('Symbol'), of('Money'), Number(of('Gross in that money')), Number(of('Rs for one')), Number(of('Gross Rs'))]).toEqual(['NAS100', '$', t[0].usd, RATE, t[0].gross]); expect(rowsCsv([{ ...x, cur: '₹' }], true, 'Asia/Kolkata')).not.toContain('Gross in that money');
   });
   it('NIFTY keeps its place, NAS100 has its own', () => { expect(worldPath()).toBe(PATHS.world); expect(worldPath('nifty')).toBe('sim/worlds/default'); expect(worldPath('nas100')).toBe('sim/worlds/nas100'); });
 });

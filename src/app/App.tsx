@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SimSource } from '../core/data/SimSource';
+import { type ClosedTrade, SimSource } from '../core/data/SimSource';
 import type { Tick } from '../core/data/DataSource';
 import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
@@ -20,7 +20,6 @@ import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
 import { CupTime } from './TimeChoice';
 import { cupStamp } from '../core/arena/past';
-import { usePast } from './usePast';
 import { inviteFrom } from './Invites';
 import { ImportTools } from './ImportTools';
 import { mergePack, packCode, packFrom, packIn, packOf, readPack, type PackParts, type ToolPack } from '../chart/toolpack';
@@ -53,11 +52,12 @@ import { GoToDate, Shortcuts } from './Shortcuts';
 import { ChartSettings } from './ChartSettings';
 import { SimClock } from './SimClock';
 import { Splitter } from './Splitter';
-import { JournalView } from './JournalView';
+import { JOURNAL_START, JournalView, atTrade, keptJournal } from './journal/JournalView';
+import { useCups, usePicks, useReal, type Source } from './journal/useBooks';
+import { dayOf, pickKey, type BookId } from '../core/book';
 import { journalPrefix, plannedStops, worldKey, type JournalEntryV1 } from '../core/journal';
-import { replayJournalPrefix, replayTradeId, type ReplayTrade } from '../core/replayJournal';
-import { useJournal } from './useJournal';
-import type { BookId } from './JournalView';
+import { replayJournalPrefix, replayTradeId } from '../core/replayJournal';
+import { useNotes } from './useJournal';
 import type { MarkBook } from './TradeMarks';
 import { useDrawings } from './useDrawings';
 import { usePatchSync } from './usePatchSync';
@@ -306,6 +306,10 @@ function deviceLabel(): string {
   return `${os} · ${br}`;
 }
 
+/** The dates of the expiries that these trades name by the number of a market day (0.54.0). */
+function expiriesOf(src: SimSource, zone: string, l: ClosedTrade[]): Record<number, string> {
+  const out: Record<number, string> = {}; for (const t of l) { const e = t.inst?.type === 'FUT' ? undefined : t.inst?.exp; if (e != null && !out[e]) try { out[e] = dayOf(src.mk.utc(e * src.mk.DAY), zone); } catch { /* a day this market does not know */ } } return out;
+}
 const NONE: Hello[] = [];
 function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMode, cups = NONE, cup = null, onCups, onCup, welcome }: { boot: Boot; account: Account | null; restart: () => void;
   mode?: MarketMode; multiInfo?: MpPublic | null; /** older: open the competition of the older kind */ onMode?: (m: MarketMode, older?: boolean) => void;
@@ -416,13 +420,17 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // live sync, alerts and the paper account below stay with the live market (src, ds), which goes on behind it.
   const rp = useReplay({ src, store, wk, capital: settings.paper.capital, charges: settings.risk.chargesInPnl,
     onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } });
-  // the journal (0.28.0): one book for this market's account, one for every Bar Replay of it
-  const paperJ = useJournal(store, journalPrefix(wk)), replayJ = useJournal(store, replayJournalPrefix(wk));
-  const [book, setBook] = useState<BookId>('paper'), [jSel, setJSel] = useState<number | null>(null);
-  // and one for every finished competition (0.45.0); the one that is loaded as the market now is the first book
-  const cupNow = multi?.kind === 'arena' ? multi.mp.id : null, past = usePast(account?.gate ?? null, store, account?.profile.uid ?? '', ws === 'journal', cupNow);
-  const openPast = (id: string | null) => { setJSel(null); if (id && id === cupNow) { past.pick(null); setBook('paper'); } else { past.pick(id); setBook(id ? 'past' : 'paper'); } setWs('journal'); };
-  const openJournal = (b: BookId, id: number | null) => { setBook(b); setJSel(id); setWs('journal'); };
+  // the journal (0.28.0; made new in 0.54.0): what was written about every trade; real trades; the trades of SIM and of replays that were chosen; the competitions
+  const [jst, setJst] = useState(keptJournal), [jOpen, setJOpen] = useState(false); if (ws === 'journal' && !jOpen) setJOpen(true);      // read when it is opened the first time, not when the terminal starts
+  const notes = useNotes(store, [journalPrefix(wk), replayJournalPrefix(wk)], jOpen), paperJ = notes.of(journalPrefix(wk)), replayJ = notes.of(replayJournalPrefix(wk));
+  const paperNow = src.closedTrades(), paperTrades = useMemo(() => [...paperNow], [paperNow, paperNow.length, paperNow[0]?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const paperStops = useMemo(() => plannedStops(paperTrades, ds.every()), [paperTrades, dsVersion, ds]);
+  const here = useMemo((): Source[] => { const exp = (l: ClosedTrade[]) => expiriesOf(src, def.zone, l), name = `${def.name} SIM`; return [...(multi ? [] : [{ wk, src: 'paper' as const, name, market: def.id, trades: paperTrades, stops: paperStops, exp: exp(paperTrades) }]), { wk, src: 'replay', name, market: def.id, trades: rp.book.trades, stops: rp.book.stops, exp: exp(rp.book.trades), no: rp.book.no }]; }, [src, def, multi, wk, paperTrades, paperStops, rp.book]);
+  const cupHere = useMemo(() => (multi ? { id: multi.mp.id, name: multi.name, market: def.id, wk, created: Number(multi.mp.created) || 0, ended: null, trades: paperTrades, stops: paperStops, exp: expiriesOf(src, def.zone, paperTrades) } : null), [multi, def, wk, paperTrades, paperStops, src]);
+  const real = useReal(store, jOpen), picks = usePicks(store, here, notes, jOpen), cupsBook = useCups(store, account?.gate ?? null, account?.profile.uid ?? '', jOpen, cupHere, cups);
+  const openJournal = (b: BookId, key: string | null) => { setJst(s => atTrade(s, b, key)); setWs('journal'); };
+  /** From the results of a competition: its trades alone. */
+  const openPast = (id: string | null) => { const c = cupsBook.cups.find(x => x.id === id); setJst(s => ({ ...atTrade(s, 'multi', null), part: 'overview', f: { ...s.f, multi: { ...JOURNAL_START.f.multi, source: c?.name ?? '' } } })); setWs('journal'); };
   const view: SimSource = rp.src ?? src, vds = rp.ds ?? ds, vKey = rp.src ? -1 - rp.key : tickKey;
   usePatchSync(view, vds, !!rp.src, rp.key + ':' + vds.version, riskPrefs, settings.chart.tf, settings.autoPatch !== false);
   const feed = useMemo(() => view.chartFeed(), [view]);
@@ -502,7 +510,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         const id = path.slice(prefix.length);
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
         else applyRemoteDrawing(id, env ? env.data as Drawing : null);
-      } else if (paperJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || replayJ.applyRemote(path, env ? env.data as JournalEntryV1 : null) || past.applyRemote(path, env ? env.data as JournalEntryV1 : null) || rp.applyRemote(path, env ? env.data as ReplayDoc : null)) { /* a review or a replay from another device (0.28.0) */
+      } else if (notes.applyRemote(path, env ? env.data as JournalEntryV1 : null) || real.applyRemote(path, env?.data ?? null) || picks.applyRemote(path, env?.data ?? null) || cupsBook.applyRemote(path, env?.data ?? null) || rp.applyRemote(path, env ? env.data as ReplayDoc : null)) { /* a review or a replay from another device (0.28.0) */
       } else if (path === presetsPath && env) applyRemotePresets((env.data as { presets: Preset[] }).presets || []);
       else if (multi) continue;                                  // the private market's lock, world and live position do not concern this screen
       else if (path === LOCK_PATH && env) {
@@ -859,11 +867,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const vTick = rp.src ? rp.src.tick() : tick;
   const prev = view.mk.prevClose(), change = (vTick.spot - prev) / prev * 100;
   const equity = view.marginAccount()?.equity, balance = equity == null ? view.getBalance().available : Math.round(equity);      // a margin account: what is free to trade with stands in its panel (0.43.0)
-  const paperTrades = src.closedTrades();
-  const paperStops = useMemo(() => plannedStops(paperTrades, ds.every()), [paperTrades, paperTrades.length, dsVersion, ds]);
+  /** ☆ beside a closed trade: into the Journal, or out of it (0.54.0). Whoever reviews a trade wants it there. */
+  const star = (kind: 'paper' | 'replay', id: number, on = !picks.has(wk, pickKey(kind, id))) => { const s = here.find(x => x.src === kind), t = s?.trades.find(x => x.id === id); if (s && t) picks.set(s, [t], on); };
+  const review = (kind: 'paper' | 'replay', id: number) => { star(kind, id, true); openJournal('sim', `${wk}:${pickKey(kind, id)}`); };
   const marks: MarkBook = rp.src
-    ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => openJournal('replay', id) }
-    : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => openJournal('paper', id) };
+    ? { journal: replayJ, idOf: t => replayTradeId(rp.created, t.id), stops: rp.book.stops, onReview: id => review('replay', id), star: { has: id => picks.has(wk, pickKey('replay', id)), toggle: id => star('replay', id) } }
+    : { journal: paperJ, idOf: t => t.id, stops: paperStops, onReview: id => (multi ? openJournal('multi', `${multi.mp.id}:${id}`) : review('paper', id)), ...(multi ? {} : { star: { has: (id: number) => picks.has(wk, pickKey('paper', id)), toggle: (id: number) => star('paper', id) } }) };
   const mayTrade = rp.src ? true : multi ? multi.open && tick.market !== 'closed' && (!arena || !!arena.hello?.me) : holding;
   const livePos = rp.src ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
   const localText = saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
@@ -871,7 +880,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   return (
     <div className="app">
-      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} equity={equity != null} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onSearch={openSearch} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); if (w === 'real' && rp.src) rp.close(); setWs(w); }}
+      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} equity={equity != null} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onSearch={openSearch} onWorkspace={w => { if (w === 'journal' && !jOpen) setJst(s => ({ ...s, book: multi ? 'multi' : rp.src ? 'sim' : s.book })); if (w === 'real' && rp.src) rp.close(); setWs(w); }}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} sounds={{ mute: soundPrefs.mute, toggle: () => update({ ...latest.current, sounds: { ...soundPrefs, mute: !soundPrefs.mute } }) }} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
@@ -891,10 +900,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={() => openSettings()}>Open Settings</button></div>}
-      {ws === 'journal' && <JournalView book={book} onBook={setBook} past={past.choice} onPast={openPast} sel={jSel} onSel={setJSel} chargesInPnl={settings.risk.chargesInPnl} multi={!!multi} name={def.name} fx={!!src.fx} zone={def.zone}
-        books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
-        onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
-        onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
+      {ws === 'journal' && <JournalView st={jst} onSt={setJst} store={store} notes={notes} real={real} sim={picks} cups={cupsBook} here={here} signed={!!account} phone={narrow && winW <= 760}
+        charges={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} say={(text, act) => setToast({ text, act })}
+        canReplay={w => w === wk} onReplay={(_, id) => { const t = rp.book.trades.find(x => x.id === id); if (t && rp.openSaved(t.replay)) setWs('trade'); }} />}
       {ws === 'real' && <RealView id={settings.real?.last ?? null} favs={settings.real?.favs ?? []} onFavs={favs => update({ ...latest.current, real: { ...latest.current.real, favs } })} onOpen={openReal} onBack={() => setWs('trade')} back={`${def.name} ${multi ? 'MULTI' : 'SIM'}`} onNifty={() => goMarket('nifty')} zone={settings.zone ?? HOME_ZONE} dark={!isLight(pal.bg)} bg={pal.bg} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>

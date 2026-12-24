@@ -7,7 +7,7 @@ import { TradeFees } from './Charges';
 import { WorkingOrder } from './Exits';
 import { f2, inr, lots1, sgn, usd } from './format';
 import { sound } from './sound';
-import { TradeMarks, marksText, type MarkBook } from './TradeMarks';
+import { Star, TradeMarks, marksText, type MarkBook } from './TradeMarks';
 import type { Trades } from './tradeLines';
 
 const lotsWord = (n: number) => `${lots1(n)} lot${n === 1 ? '' : 's'}`, tone = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
@@ -51,7 +51,7 @@ export function ClosedTrades({ src, charges, onCharges, replay, marks }: { src: 
             {(!fx || !!c.charges) && <div className="t-fees">{fx ? <small className="muted mono">Commission {usd((c.charges ?? 0) / (c.rate || fx.rate))} ({inr(c.charges ?? 0)})</small> : <TradeFees charges={c.charges} fees={c.fees} />}</div>}
             {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
               : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
-                  {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}</span>)}
+                  {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}<Star id={jid} book={marks} /></span>)}
           </div>); })}
         {anyFut && charges && <p className="note">Older futures trades are listed without charges: they are counted since version 0.30.0.</p>}
       </>)}

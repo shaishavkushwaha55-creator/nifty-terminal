@@ -171,7 +171,7 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
               {!sure
                 ? <button className="btn danger" disabled={!newSeed || following} onClick={() => setSure(true)}>Start new market</button>
                 : <div className="confirm" role="alert">
-                    <p>Start a new simulated market with seed {newSeed}? Everything of the current market goes: its 5-year chart, drawings, open positions{trades ? `, and its ${trades === 1 ? '1 closed trade with its Journal review' : `${trades} closed trades with their Journal reviews`}` : ''}. The balance starts again at {inr(settings.paper.capital)}. Settings and templates stay{Object.keys(MARKETS).length > 1 ? `, and so does your other market` : ''}.{trades ? ' To keep the trades, download a backup first.' : ''}</p>
+                    <p>Start a new simulated market with seed {newSeed}? Everything of the current market goes: its 5-year chart, drawings, open positions{trades ? `, and its ${trades === 1 ? '1 closed trade' : `${trades} closed trades`}` : ''}. The balance starts again at {inr(settings.paper.capital)}. Settings and templates stay{Object.keys(MARKETS).length > 1 ? `, and so does your other market` : ''}.{trades ? ' Trades that are in the Journal (★) stay there with their reviews; to keep everything, download a backup first.' : ''}</p>
                     <div className="row-gap"><button className="btn danger" onClick={() => onNewWorld(Number(newSeed))}>Yes, start the new market</button>{!!trades && <button className="btn" onClick={onExport}>Download backup</button>}<button className="btn" onClick={() => setSure(false)}>Cancel</button></div>
                   </div>}
               </>}

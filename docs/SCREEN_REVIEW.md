@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.49.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.54.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -70,9 +70,17 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 
 | Cheez | Faisla | Kyun |
 |---|---|---|
-| Summary, breakdown (CL1/CL2/CL3, rules, mistakes), CSV | Keep | Win rate ke saath range bhi, taaki 5 trades se dhokha na ho. |
-| Har trade ka review (Bias, PDA, HTF Friction, Gann Box…) | Keep | Aapki terminology wahi hai. |
-| Khatam competition ke trades | Improve ✓ | 0.45.0: Journal mein "Finished competitions" ki list. Trades, numbers aur aapke review sab khulte hain, aur baad mein bhi likh sakte ho. Results window mein bhi button hai. |
+| Real / Sim / Multiplayer, teen alag journal (0.54.0) | Naya ✓ | Asli paisa, practice aur competition ke numbers kabhi mix nahi hote. |
+| Real: All trades aur Setup trades | Naya ✓ | Ek button se dono. Overview par dono line saath: bina setup wale trades ne account ka kya kiya, seedha dikhta hai. |
+| Zerodha tradebook ki CSV se trades | Naya ✓ | Haath se likhna nahi padta. Wahi file dobara daalo to kuch double nahi hota. File sirf aapke device par padhi jaati hai. |
+| Haath se trade: option, future, stock, forex, crypto, commodity, CFD | Naya ✓ | Likhte waqt hi ₹ result dikhta hai. Charges Zerodha ke rates se; forex aur crypto mein andaza nahi lagta. |
+| Sim: sirf chune hue trades (☆) | Naya ✓ | SIM mein har trade seekhne layak nahi hota. Jis par mark ya review likha, wo khud aa jaata hai. |
+| Overview, Calendar, Time, Analytics | Naya ✓ | Paisa kab bana, kab gaya, kis setup aur kis time par. Har graph mouse, ungli ya arrow key se padha jaata hai. |
+| What stands out | Naya ✓ | Sirf wahi baat jo trades mein dikhti hai, trades ki ginti ke saath. Salah nahi deta. |
+| Win rate ki range, 30 se kam trades ka note | Keep | Taaki 5 trades se dhokha na ho. |
+| Har trade ka review (Bias, PDA, HTF Friction, Gann Box…) | Keep | Aapki terminology wahi hai. Naya: apna setup naam, chart ki picture ka link. |
+| Khatam competition ke trades | Improve ✓ | Ab khud aate hain, list se kholna nahi padta. |
+| Purana Paper / Replay switch aur "Finished competitions" ki list | Remove ✓ | Teen journal ne inki jagah li. Purane saare review wahi ke wahi hain. |
 
 ## Settings
 

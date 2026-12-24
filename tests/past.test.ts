@@ -3,7 +3,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadGatekeeper } from './gasMock';
 import { ArenaFeed } from '../src/core/arena/ArenaFeed';
 import { cupStamp, pastKey, pastTrades, type PastRecord } from '../src/core/arena/past';
-import { journalPath, plannedStops, worldKey } from '../src/core/journal';
+import { journalPrefix, plannedStops, worldKey } from '../src/core/journal';
+
+const journalPath = (wk: string, id: number) => journalPrefix(wk) + id;
 import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

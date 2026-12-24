@@ -2,10 +2,10 @@
 // on the chart (they know the planned stop), lie in his own rows, under the key that the competition had on his screens while it ran.
 import { SIM_HISTORY, type ClosedTrade } from '../data/SimSource';
 import { worldKey } from '../journal';
-import { MARKETS, type MarketId } from '../markets';
+import { MARKETS, addDay, openDayFrom, type MarketId } from '../markets';
 import type { Closed } from './host';
 
-export interface PastRecord { id: string; name: string; /** absent: NIFTY */ market?: MarketId; fx?: { rate: number }; /** from server version 9 on */ hseed?: number; created: number; ended: number; accounts: { uid: string; closed: Closed[] }[] }
+export interface PastRecord { id: string; name: string; /** absent: NIFTY */ market?: MarketId; fx?: { rate: number }; /** from server version 9 on */ hseed?: number; /** its first market day */ start?: string; created: number; ended: number; accounts: { uid: string; closed: Closed[] }[] }
 
 /** When a competition's market was "made", as its screens say it: only the digits go into the key. */
 export const cupStamp = (id: string) => 'ar-' + id;
@@ -17,6 +17,12 @@ export function pastTrades(rec: PastRecord, uid: string): ClosedTrade[] {
   const def = MARKETS[rec.market ?? 'nifty'], parts = def.money === '₹' ? 1 : Math.round(1 / def.lotStep), rate = rec.fx?.rate ?? 1, part = (n: number) => Math.round(n / parts * 1e4) / 1e4;
   const own = rec.accounts.find(a => a.uid === uid)?.closed ?? [], one = (c: Closed): ClosedTrade => (parts === 1 ? { ...c, inst: c.inst.type === 'FUT' ? c.inst : { ...c.inst, exp: c.inst.exp + FIRST } } : { ...c, qty: part(c.qty), lots: part(c.lots), usd: Math.round(c.gross / rate * 100) / 100, rate });
   return own.map(one).sort((a, b) => b.id - a.id);
+}
+
+/** The dates of the expiries that these trades name by the number of a market day (0.54.0): counted from the first day of the competition. */
+export function pastDays(rec: Pick<PastRecord, 'market' | 'start'>, trades: ClosedTrade[]): Record<number, string> {
+  const def = MARKETS[rec.market ?? 'nifty'], want = [...new Set(trades.flatMap(t => (t.inst && t.inst.type !== 'FUT' && t.inst.exp != null ? [t.inst.exp] : [])))].sort((a, b) => a - b), out: Record<number, string> = {}; if (!rec.start || !def.options) return out;
+  let k = 0, day = openDayFrom(def, rec.start); for (const e of want) { if (e < FIRST || e - FIRST > 400) continue; while (k < e - FIRST) { day = openDayFrom(def, addDay(day, 1)); k++; } out[e] = day; } return out;
 }
 
 /** The key of the notes and drawings of a finished competition. The record of an older server does not name the number of its market: then the rows themselves tell it.
