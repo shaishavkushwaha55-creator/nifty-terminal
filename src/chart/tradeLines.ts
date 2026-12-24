@@ -18,6 +18,8 @@ export interface TradeMark {
   plain?: boolean; small?: boolean;
   /** Its patch is not on the chart: the entry line offers it (0.40.0). */
   bare?: boolean;
+  /** Only to look at (a position at his broker, 0.57.0): it cannot be closed here. */
+  fixed?: boolean;
   /** The market's price step. */
   step: number;
   /** What a target or stop at this level would be: its text, and why it cannot stand there (null: it can). */
@@ -75,7 +77,7 @@ export function drawTrades(ctx: CanvasRenderingContext2D, marks: TradeMark[], G:
       later.unshift(() => { ctx.font = BTN; const w = ctx.measureText(m.short).width + 8; ctx.globalAlpha = 0.9; ctx.fillStyle = C.bg; ctx.fillRect(G.pw - w - o.right, y - 6, w, 12); ctx.fillStyle = col; ctx.textBaseline = 'middle'; ctx.fillText(m.short, G.pw - w - o.right + 4, y + 0.5); ctx.globalAlpha = 1; }); continue;
     }
     if (seen) { line(y, x0, col, order ? [2, 3] : [], on ? 2 : 1); lines.push({ y, x0: 0, key: m.key, act: !m.can ? 'none' : order ? 'price' : 'entry' }); if (!order && m.g0 != null && x0 > 0 && x0 < G.pw) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x0, y, 2.5, 0, Math.PI * 2); ctx.fill(); } }
-    label(y, col, [{ t: (seen ? '' : level > G.ymax ? '▲ ' : '▼ ') + (tight ? m.short : m.title) }, ...(m.pnl ? [{ t: (tight ? m.pnlShort : m.pnl) + (m.busy ? ' …' : ''), c: m.up == null ? C.text : m.up ? TP : SL }] : m.busy ? [{ t: '…' }] : []), ...(m.can && !m.plain && !m.tp ? [{ t: 'TP', btn: 'tp' as TradeAct, c: TP }] : []), ...(m.can && !m.plain && !m.sl ? [{ t: 'SL', btn: 'sl' as TradeAct, c: SL }] : []), ...(m.bare && !tight ? [{ t: 'Patch', btn: 'patch' as TradeAct, c: C.text }] : []), { t: '×', btn: 'close' as TradeAct }], m.key, !m.can ? 'none' : order ? 'price' : 'entry', on);
+    label(y, col, [{ t: (seen ? '' : level > G.ymax ? '▲ ' : '▼ ') + (tight ? m.short : m.title) }, ...(m.pnl ? [{ t: (tight ? m.pnlShort : m.pnl) + (m.busy ? ' …' : ''), c: m.up == null ? C.text : m.up ? TP : SL }] : m.busy ? [{ t: '…' }] : []), ...(m.can && !m.plain && !m.tp ? [{ t: 'TP', btn: 'tp' as TradeAct, c: TP }] : []), ...(m.can && !m.plain && !m.sl ? [{ t: 'SL', btn: 'sl' as TradeAct, c: SL }] : []), ...(m.bare && !tight ? [{ t: 'Patch', btn: 'patch' as TradeAct, c: C.text }] : []), ...(m.fixed ? [] : [{ t: '×', btn: 'close' as TradeAct }])], m.key, !m.can ? 'none' : order ? 'price' : 'entry', on);
   }
   for (const m of marks) {
     const d = o.drag?.key === m.key ? o.drag : null, by = d?.what === 'price' && d.all ? d.level - m.level : 0;

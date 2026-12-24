@@ -6,7 +6,7 @@ import { moneyText } from '../core/money';
 import { ALERT_KINDS, type AlertEvent, type AlertPrefs } from '../core/alerts';
 import { askDesktopPermission, desktopPermission } from './sound';
 
-export interface AlertItem extends AlertEvent { when: string; seq: number; born: number }
+export interface AlertItem extends AlertEvent { when: string; seq: number; born: number; /** it is about real NIFTY (0.57.0) */ real?: true }
 /** TP, SL and warnings stay until closed; the others go after 10 seconds. */
 export const sticky = (a: AlertItem) => a.tone !== 'info';
 

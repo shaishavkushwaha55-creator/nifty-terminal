@@ -7,8 +7,9 @@
   "no_bundle": true,
   "workers_dev": true,
   "preview_urls": false,
-  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }],
+  // Live: the competitions. Broker (0.57.0): the keys of the owner's broker, locked; the key to that lock lies in his Google Drive.
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }, { "name": "BROKER", "class_name": "Broker" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }, { "tag": "v2", "new_sqlite_classes": ["Broker"] }],
   "vars": {
     "GATE": "https://script.google.com/macros/s/AKfycbzJ2-3swmQPcTwt1rWrQARGuk9wsLyBIhY41-OLnVYpa1_6vHQ9x9KFUALIxcV61epa/exec",
     "SITES": "https://shaishavkushwaha55-creator.github.io"

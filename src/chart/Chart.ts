@@ -190,7 +190,7 @@ export class Chart {
   }
   destroy() { this.hold([]); this.ro.disconnect(); cancelAnimationFrame(this.raf); this.stopGlide(); this.endPress(); this.offKeys(); this.cv.remove(); }
   setPalette(p: ChartPalette) { this.pal = p; this.draw(); }
-  setFeed(f: ChartFeed) { this.feed = f; this.market(); this.st.views = {}; this.draw(); }
+  setFeed(f: ChartFeed) { this.feed = f; this.market(); this.st.views = {}; this.front = {}; this.draw(); }
   /** The time axis counts candles in the sessions of this market (0.43.0). */
   private market() { const f = this.feed; setSession(f.DAY, f.dayLen, f.step); }
   set(s: Partial<ChartState>) { Object.assign(this.st, s); this.draw(); }
@@ -242,6 +242,12 @@ export class Chart {
   private fmtP = (p: number) => p.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   private fmt0 = (p: number) => Math.round(p).toLocaleString('en-IN');
   private isMobile = () => this.W < 560;
+  /** The first candle of each timeframe when it was drawn last. */ private front: Record<string, number> = {};
+  /** Older candles have come in front of the others (real prices arrive piece by piece, 0.57.0): what he looks at stays where it is. */
+  private inFront(v: View) {
+    if (!this.NB) return; const k = this.viewKey(), was = this.front[k], g0 = this.front[k] = this.B[0].g; if (was === undefined || g0 >= was || v.end == null) return; let lo = 0, hi = this.NB; while (lo < hi) { const m = (lo + hi) >> 1; if (this.B[m].g < was) lo = m + 1; else hi = m; }
+    v.end += lo; const d = this.drag; if (d?.k === 'pan') { d.end0 += lo; for (const t of d.trail) t[1] += lo; }
+  }
   private viewKey = () => this.st.tf + '|' + (this.st.type === 'flow' ? 'flow' : 'candle');       // the other types are the same candles in another dress: the view stays
   private getView(): View {
     const k = this.viewKey();
@@ -340,7 +346,7 @@ export class Chart {
     if (this.cv.width !== Math.round(W * dpr) || this.cv.height !== Math.round(H * dpr)) { this.cv.width = Math.round(W * dpr); this.cv.height = Math.round(H * dpr); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const C = this.C = this.pal; const view = this.view = this.getView();
-    const res = feed.bars(st.tf); this.B = res.bars; this.NB = res.n;
+    const res = feed.bars(st.tf); this.B = res.bars; this.NB = res.n; this.inFront(view);
     const B = this.B, NB = this.NB;
     const axisW = this.isMobile() ? 70 : 74, axisH = 24, pw = W - axisW, ax = H - axisH;
     // the panes of the oscillators under the candles: at most two thirds of the chart together

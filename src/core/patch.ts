@@ -62,7 +62,7 @@ export interface PatchMarket {
   spot: number; now: number;
   /** 0.43.0, a market beside NIFTY: its name, the stop distance of a new patch, the minutes of day d's session; and, when it is priced in $ and has no options:
    *  ₹ that a point of one lot is worth, ₹ for one $, the commission ($ for one lot and side), the smallest order and its step. */
-  name?: string; stop?: number; dayLen?(d: number): number; /** its price step; absent: 0.05 */ tick?: number; fx?: { value: number; rate: number; fee: number; min: number; step: number };
+  name?: string; stop?: number; dayLen?(d: number): number; /** its price step; absent: 0.05 */ tick?: number; /** real prices (0.57.0): no order leaves MAARG; this is what his broker calls the contract */ place?(c: PatchContract): string | null; /** said under the patch's name, when a premium is not one that was traded (0.57.0) */ note?: string; /** a place to plan only: no order can come from here */ still?: true; fx?: { value: number; rate: number; fee: number; min: number; step: number };
 }
 export interface RiskPrefs { minLoss: number; maxLoss: number; rr: number; charges: boolean }
 export const RR_CHOICES = [1, 2, 3];

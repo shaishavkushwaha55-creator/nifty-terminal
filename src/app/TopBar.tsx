@@ -19,7 +19,7 @@ interface Props {
   /** 0.43.0: the market's name; and in SIM the button that opens another one. */
   name?: string; market?: React.ReactNode; /** the number is the equity of a margin account */ equity?: boolean;
   /** Bar Replay (0.27.0): the price and the balance are the replay's. */
-  replay?: boolean;
+  replay?: boolean; /** real NIFTY through his broker is on the screen: the price is the exchange's (0.57.0) */ realNifty?: boolean;
   workspace: Place; onWorkspace: (w: Place) => void;
   /** The search (0.53.0). */ onSearch: () => void;
 }
@@ -29,7 +29,7 @@ export type Place = 'trade' | 'journal' | 'real';
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
 const WORKSPACES: { name: string; id?: Place; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay, name = 'NIFTY', market, equity = false, onSearch }: Props) {
+export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay, name = 'NIFTY', market, equity = false, onSearch, realNifty = false }: Props) {
   const multi = mode === 'multi', real = workspace === 'real';
   return (
     <header className={'topbar' + (real ? ' real' : '')}>
@@ -45,7 +45,7 @@ export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, b
         <FindButton onClick={onSearch} />
         {comp}
         {!real && market}
-        {real ? <button type="button" className="tick real" onClick={onModes} title="Markets: REAL, SIM and MULTI"><span className="tick-mode real">REAL ▾</span></button> : <button type="button" className={'tick mono' + (market ? ' with' : '')} aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
+        {real ? <button type="button" className="tick real" onClick={onModes} title="Markets: REAL, SIM and MULTI"><span className="tick-mode real">{realNifty ? `NIFTY 50 ${replay ? 'REPLAY' : 'REAL'} ▾` : 'REAL ▾'}</span>{realNifty && <span className="tick-line mono"><span className="muted tick-name">NIFTY 50{replay ? ' REPLAY' : ''}</span> {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>}</button> : <button type="button" className={'tick mono' + (market ? ' with' : '')} aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
           <span className={'tick-mode' + (replay ? ' rp' : multi ? ' multi' : '')}>{name} {replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'} ▾</span>
           <span className="tick-line">{!market && <span className="muted tick-name">{name} {replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'}</span>} {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
         </button>}

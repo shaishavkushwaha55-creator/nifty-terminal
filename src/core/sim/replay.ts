@@ -22,14 +22,16 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const { M, days, DAY, HD, hhmm, dlabel } = mk;
   /** The last finished minute of the market (the minute in progress is not a candle yet). */
   const last = () => { const e = mk.eng, n = M.length - 1; return e.step > 0 && e.step % e.SPC !== 0 ? n - 1 : n; };
+  /** Real prices (core/real/market.ts, 0.57.0): what options cost in the past is worked out there, and older candles can come in front while a replay stands. */
+  const R = mk as unknown as { past?: { prem(c: { type: 'CE' | 'PE'; K: number; exp: number }, S: number, g: number, g0: number): ReturnType<Market['bsFull']> & { iv: number; T: number } }; firstEnd?: number; standing?: Set<() => () => void> }, real = R.past;
   /** The first minute a replay can stand on: the end of the first day that has 1-minute candles. */
-  const FIRST = DAY - 1;
-  let i = Math.max(FIRST, last());               // the last minute shown
+  const first = () => (real ? R.firstEnd! : DAY - 1);
+  let i = Math.max(first(), last());               // the last minute shown
   let k = TICKS, way: MinuteWay | null = null;   // how much of it: all its ticks, or the first k of its way
   let part: Bar | null = null, seen = 0;         // minute i as far as it is shown (its first `seen` ticks); null when it is finished
   let px: number | null = null;                  // the price inside minute i
   let lockI = -1;                                // the account changed at this minute: the replay never goes back before it
-  const clamp = (j: number) => Math.max(FIRST, Math.min(last(), j));
+  const clamp = (j: number) => Math.max(first(), Math.min(last(), j));
 
   const now = () => ({ d: M[i].d as number, m: M[i].m as number, date: days[M[i].d] });
   const spot = (): number => px ?? M[i].c;
@@ -134,6 +136,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };
+    if (real) { const x = real.prem(inst, Sp, M[i].g + (px == null ? 1 : 0), M[i].g), p = Math.max(0.05, Math.round(x.p * 20) / 20); return { mid: p, bid: p, ask: p, ltp: p, iv: x.iv, delta: x.d, gamma: x.g, theta: x.th * 252 / 365, vega: x.vega, T: x.T, expired: x.T <= 0 }; }
     const n = now(), a = ivAtm(), q = optionQuote(inst.type, inst.K, inst.exp, Sp, n.d, n.m, ivIf(Sp, a), model(n.d), mk.spread() ? stir(a) : undefined); if (atSpot == null && !q.expired && mk.moves()) q.ltp = asked(inst, q.T!, tick()) ? q.ask : q.bid;
     return q;
   }
@@ -162,7 +165,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const busy = () => holds() || A.orders.length > 0;
   /** Something depends on the way inside a minute: a waiting order, or a margin account with an open position (0.43.0). */
   const watch = () => A.orders.length > 0 || (!!A.fx && holds());
-  const way1 = (b: Bar) => minuteWay(b as any, A.fx ? mk.def.step : undefined), end = (j: number) => M[j].m === mk.lenOf(M[j].d) - 1;
+  const way1 = (b: Bar) => minuteWay((real ? { ...b, g: mk.utc(b.g) / 60_000 } : b) as any, A.fx ? mk.def.step : undefined), end = (j: number) => M[j].m === mk.lenOf(M[j].d) - 1;
 
   // ---------- time ----------
   const share = (o: Record<string, number> | null | undefined, f: number) => (o ? Object.fromEntries(Object.entries(o).map(([q, x]) => [q, x * f])) : null);
@@ -236,11 +239,13 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   function candleEnd(tf: ReplayTf, j: number) { const L = last(); let k = Math.min(j, L); while (k < L && sameCandle(tf, k, k + 1)) k++; return k; }
   function candleStart(tf: ReplayTf, j: number) { let k = j; while (k > 0 && sameCandle(tf, k - 1, j)) k--; return k; }
   /** Where one candle back ends; null when the replay cannot go there (the first day, or a trade or order in between). */
-  function backTarget(tf: ReplayTf): number | null { const j = candleStart(tf, i) - 1; return j < FIRST || j < lockI ? null : j; }
+  function backTarget(tf: ReplayTf): number | null { const j = candleStart(tf, i) - 1; return j < first() || j < lockI ? null : j; }
   /** Puts the replay on minute j without playing anything (only with no position and no order). */
   function seek(j: number) { if (busy()) throw new Error('replay: a position or an order is open'); i = clamp(j); finish(); }
 
   const off = () => { throw new Error('Not in a replay.'); };
+  // older candles come in front of the others: the replay stands on the same minute, which has another number now
+  let shifted: (n: number) => void = () => undefined; const stand = () => { const g = M[i]?.g as number | undefined, lg = lockI < 0 ? null : (M[lockI].g as number), was = i; return () => { if (g === undefined) return; i = mk.idxOfG(g); lockI = lg == null ? -1 : mk.idxOfG(lg); lists.clear(); cache.clear(); ivMin.clear(); atm = null; if (i !== was) shifted(i - was); }; }; R.standing?.add(stand);
   return {
     ...mk,
     S: { get cursor() { return M[i].g as number; }, gen: 0 },
@@ -255,7 +260,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     mtm: () => mtm(A, view), busy,
     paperState: () => stateOf(A), setPaperState: (st: any) => setState(A, st),
     // ----- only a replay has these -----
-    FIRST, last, forward, ticks, seek, candleEnd, candleStart, backTarget, dayStamp,
+    get FIRST() { return first(); }, /** the minutes got other numbers */ onShift(f: (n: number) => void) { shifted = f; }, /** closed for good */ leave() { R.standing?.delete(stand); }, last, forward, ticks, seek, candleEnd, candleStart, backTarget, dayStamp,
     /** How many ticks of the last minute are shown (TICKS: it is finished). */
     shown: () => k,
     /** The minute the account last changed (−1: never). */

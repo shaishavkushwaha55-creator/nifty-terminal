@@ -26,9 +26,9 @@ import type { FxPrefs } from '../core/markets';
 /** The last "open this tab" that was done: showing the panel again later does not repeat it. */
 let lastOpen = 0;
 const d2 = (d?: number) => d == null ? '–' : (Math.abs(d) < 0.005 ? 0 : d).toFixed(2);
-type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number; v?: number };
+export type Q = { delta?: number; iv?: number; theta?: number; gamma?: number; vega?: number; v?: number };
 /** The Greek shown next to each price (0.19.0); theta in ₹ per day (a session and the night after it, 0.19.1) for one unit, vega in ₹ per 1% IV. */
-const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega' | 'v'; label: string; hint: string; fmt: (q: Q) => string }[] = [
+export const GREEKS: { k: 'delta' | 'iv' | 'theta' | 'gamma' | 'vega' | 'v'; label: string; hint: string; fmt: (q: Q) => string }[] = [
   { k: 'delta', label: 'Δ', hint: 'Delta: premium change for 1 point of NIFTY', fmt: q => d2(q.delta) },
   { k: 'iv', label: 'IV', hint: 'Implied volatility, % a year', fmt: q => (q.iv == null ? '–' : (q.iv * 100).toFixed(1)) },
   { k: 'theta', label: 'Θ', hint: 'Theta: ₹ lost per day, a session and the night after it (1 unit), if nothing else changes', fmt: q => (q.theta == null ? '–' : q.theta.toFixed(2)) },
@@ -131,7 +131,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
               </tbody>
             </table>
           </div>
-          <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. Live chain with OI arrives with Kite.</p>
+          <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. The exchange’s own chain, with open interest, is in REAL → NIFTY 50.</p>
         </section>
       )}
       {tab === 'trade' && src.fx && <FxPanel src={src} ds={ds} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}

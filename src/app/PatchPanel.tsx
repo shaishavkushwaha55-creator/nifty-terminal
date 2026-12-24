@@ -43,6 +43,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked, fut = r.c.type === 'FUT', x = trade?.x ?? null, dir = short ? -1 : 1, name = m.name ?? 'NIFTY', fx = m.fx, one = fx?.step ?? 1, few = fx?.min ?? 1, by = (n: number) => Math.round(n * 1e4) / 1e4, $ = (v: number) => (fx && !inDollars() ? <small className={'mono ' + (v >= 0 ? 'up' : 'dn')}>{signedDollars(v / fx.rate)}</small> : null);
   const nowPts = (m.spot - r.pe) * dir, nowRs = nowPts * r.q * r.w, fee = fx ? 2 * fx.fee * r.q * fx.rate : fut ? futuresCharges(short ? m.spot : r.pe, short ? r.pe : m.spot, r.q, m.rates).total : 0, far = (v: number) => `${v >= 0 ? '+' : '−'}${pts(Math.abs(v))} pts`;
   const muted = data.alerts === false, L2 = x ? liveSides(x) : null, no = trade ? whyNot(trade.t) : '', state = (k: 'tp' | 'sl') => (!L2 ? '' : L2[k] ? ' · LIVE' : ' · ONLY DRAWN');
+  const [copied, setCopied] = useState(false); useEffect(() => { if (!copied) return; const t = setTimeout(() => setCopied(false), 1_600); return () => clearTimeout(t); }, [copied]);
   const [goTp, setGoTp] = useState(false), [goSl, setGoSl] = useState(false);      // "Trade this patch": which sides go into the ticket; none unless the player says so (0.40.0)
   const bell = <button className={'pp-bell' + (muted ? ' off' : '')} aria-pressed={!muted} aria-label={muted ? `Alerts off for ${data.pid}` : `Alerts on for ${data.pid}`}
     title={muted ? 'Alerts are off for this patch. Click to turn them on.' : 'Alerts on: entry, Gann 0.5, halfway to SL, TP, SL, time up (Settings → Alerts). Click to turn them off for this patch.'}
@@ -107,7 +108,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <button className="pp-x" aria-label="Minimize the patch details" title="Minimize" onClick={() => onPrefs({ ...prefs, min: true })}>–</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
-      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)}{fx ? ` · in $${inDollars() ? '' : ` and ${sign()}`}, $1 = ₹${fx.rate}` : fut ? ' · futures: the price is the chart’s price' : <> · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}</>}{r.isDefault ? ' · default contract' : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
+      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)}{fx ? ` · in $${inDollars() ? '' : ` and ${sign()}`}, $1 = ₹${fx.rate}` : fut ? ' · futures: the price is the chart’s price' : <> · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}</>}{r.isDefault ? ' · default contract' : ''}{m.note && !fut ? ` · ${m.note}` : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
       {progress && (
         <div className={'pp-progress ' + (progress.decided === 'tp' ? 'tp' : progress.decided === 'sl' ? 'sl' : progress.decided ? 'both' : '')}>
           {!progress.started ? <span>Entry pending: {name} {pts(m.spot)} is {pts(Math.abs(m.spot - geo.en))} pts from the entry.</span> : (<>
@@ -117,7 +118,10 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
           </>)}
         </div>
       )}
-      {!linked && !data.closed && (() => { const why = tradableNow(geo, m.spot, name), far = Math.abs(m.spot - geo.en); return (
+      {m.place && !data.closed && (() => { const code = m.place(r.c), units = r.lots * m.lotSize; return (
+        <div className="pp-row"><button type="button" className="btn small primary" disabled={!code} title="Copies the name of the contract as your broker writes it: paste it into the search there" onClick={() => { if (code) void navigator.clipboard?.writeText(code).then(() => setCopied(true), () => undefined); }}>{copied ? 'Copied' : 'Copy the contract'}</button>
+          <span className="tiny muted">{code ? <>MAARG sends no order. At your broker: {r.c.side === 'sell' ? 'sell' : 'buy'} {units.toLocaleString('en-IN')} ({r.lots} lot{r.lots === 1 ? '' : 's'}) of <b className="mono">{code}</b>.</> : 'This contract is not on the list of the exchange any more.'}</span></div>); })()}
+      {!m.place && !m.still && !linked && !data.closed && (() => { const why = tradableNow(geo, m.spot, name), far = Math.abs(m.spot - geo.en); return (
         <div className="pp-row"><button className="btn small primary" disabled={locked || !!why} title={why ?? 'Fills the paper order ticket with this contract and these lots. You check it and place it.'} onClick={() => onTrade({ tp: goTp, sl: goSl })}>Trade this patch</button>
           <label className="check small" title="The order gets this target: a real order"><input type="checkbox" checked={goTp} onChange={e => setGoTp(e.target.checked)} /> with TP</label><label className="check small" title="The order gets this stop: a real order"><input type="checkbox" checked={goSl} onChange={e => setGoSl(e.target.checked)} /> with SL</label>
           <span className="tiny muted">{why ?? `Market order now: ${r.lots} lots of ${contractText(r.c, name)}, ${goTp || goSl ? `${[goTp && `target ${pts(geo.tp)}`, goSl && `stop ${pts(geo.sl)}`].filter(Boolean).join(', ')}.` : 'no target or stop: the patch alone places none.'}${far >= 1 ? ` ${name} is ${pts(m.spot)} now, ${pts(far)} pts from your entry; the patch moves its entry to the fill.` : ''}`}</span></div>

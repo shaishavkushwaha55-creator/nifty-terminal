@@ -384,7 +384,7 @@ export class SimSource implements DataSource {
     return { ok: msg === null, message: msg };
   }
   cancelOrder(id: number) { this.mk.cancelOrder(id); this.paperChanged(); }
-  exitPosition(key: string, lots?: number) {
+  exitPosition(key: string, lots?: number): string | null {
     if (!this.mk.isLive() || this.atClose) return 'Positions can be closed while the live market is open.';
     this.mk.closePos(key, lots == null ? undefined : lots * this.mk.A.lot); this.paperChanged(); return null;
   }

@@ -44,6 +44,7 @@ export interface RealBook {
   trades: RealTrade[]; loaded: boolean; msg: string; setup: BookSetup; change: (p: Partial<BookSetup>) => void;
   /** Adds and changes trades, and removes others (by number). */ put: (list: RealTrade[], gone?: number[]) => void;
   /** The files that brought trades, the newest first (0.55.0, core/tradeFiles.ts). */ files: TradeFile[]; keepFile: (f: TradeFile) => void; dropFile: (f: TradeFile) => void;
+  /** This trade was here and was taken out: what comes from the broker by itself leaves it out (0.57.0). */ gone: (id: number) => boolean;
   applyRemote: (path: string, data: unknown) => boolean;
 }
 const filePath = (f: TradeFile) => filesPrefix + f.id;
@@ -63,6 +64,7 @@ export function useReal(store: Store, on: boolean): RealBook {
   // files that 0.54.0 read stand in no list: they get their place in it once, when the Journal is opened. What another device read only just now is on its way with its name.
   const listed = useRef<Store | null>(null), all = useRef(trades); all.current = trades;
   useEffect(() => { if (!D.loaded || !F.loaded || listed.current === store) return; listed.current = store; for (const f of unlisted(all.current, Object.values(F.now.current), Date.now())) if (Date.now() - f.id > 600_000) void F.save(filePath(f), f); }, [D, F, store]);
+  const gone = useCallback((id: number) => { const l = Object.values(D.now.current); return l.some(m => m.gone[id] != null) && !l.some(m => m.trades.some(t => t.id === id)); }, [D]);
   const applyRemote = useCallback((path: string, data: unknown) => {
     if (path.startsWith(filesPrefix)) {
       if (!F.ready(filesPrefix)) return true; const mine = F.now.current[path]; if (!data) { const { [path]: _, ...rest } = F.now.current; F.put(rest); return true; }
@@ -72,7 +74,7 @@ export function useReal(store: Store, on: boolean): RealBook {
     const mine = D.now.current[path], theirs = { ...REAL_MONTH.defaults(), ...((data as RealMonth | null) ?? {}) }, m = mine ? mergeMonth(mine, theirs) : theirs; D.put({ ...D.now.current, [path]: m });
     if (mine && data && JSON.stringify(m.trades) !== JSON.stringify(theirs.trades)) void D.save(path, m); return true;                  // both devices had something new: now both have both
   }, [D, F]);
-  return useMemo(() => ({ trades, loaded: D.loaded && F.loaded, msg: D.msg || F.msg, setup, change, put, files, keepFile, dropFile, applyRemote }), [trades, D.loaded, D.msg, F.loaded, F.msg, setup, change, put, files, keepFile, dropFile, applyRemote]);
+  return useMemo(() => ({ trades, loaded: D.loaded && F.loaded, msg: D.msg || F.msg, setup, change, put, files, keepFile, dropFile, gone, applyRemote }), [trades, D.loaded, D.msg, F.loaded, F.msg, setup, change, put, files, keepFile, dropFile, gone, applyRemote]);
 }
 
 // ---------------------------------------------------------------- Sim Trades

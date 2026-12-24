@@ -1,6 +1,163 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build e14dc5e7fd5b1961
+// build 07bb792211722110
 import { DurableObject } from "cloudflare:workers";
+// src/live/brokers.ts
+const enc = encodeURIComponent;
+const DAY$2 = 864e5;
+const IST = 198e5;
+const AGENT = "Mozilla/5.0 (compatible; MAARG personal terminal)";
+const nextHour = (now, hour) => {
+	const d = now + IST, at = Math.floor(d / DAY$2) * DAY$2 + hour * 36e5;
+	return (at > d ? at : at + DAY$2) - IST;
+};
+const is = (v, r) => typeof v === "string" && r.test(v);
+const DATE = /^\d{4}-\d\d-\d\d$/;
+const TIME = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/;
+const names = (v, r, most) => Array.isArray(v) && v.length > 0 && v.length <= most && v.every((x) => is(x, r)) ? v : null;
+const inside = (jwt) => {
+	try {
+		return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
+	} catch {
+		return null;
+	}
+};
+const KITE = "https://api.kite.trade";
+const zerodha = {
+	fields: {
+		key: /^[A-Za-z0-9]{8,40}$/,
+		secret: /^[A-Za-z0-9]{16,80}$/
+	},
+	shown: "key",
+	login: {
+		page: (k, state) => `https://kite.zerodha.com/connect/login?v=3&api_key=${enc(k.key)}&redirect_params=${enc("state=" + state)}`,
+		code: "request_token",
+		trade: async (k, code, _back, sha) => ({
+			url: KITE + "/session/token",
+			method: "POST",
+			headers: {
+				"X-Kite-Version": "3",
+				"User-Agent": AGENT,
+				"Content-Type": "application/x-www-form-urlencoded"
+			},
+			body: `api_key=${enc(k.key)}&request_token=${enc(code)}&checksum=${await sha(k.key + code + k.secret)}`
+		}),
+		opened: (a, now) => a?.data?.access_token ? {
+			t: String(a.data.access_token),
+			x: nextHour(now, 6),
+			u: String(a.data.user_id ?? ""),
+			n: String(a.data.user_name ?? a.data.user_shortname ?? "")
+		} : null,
+		leave: (k, s) => ({
+			url: `${KITE}/session/token?api_key=${enc(k.key)}&access_token=${enc(s.t)}`,
+			method: "DELETE",
+			headers: {
+				"X-Kite-Version": "3",
+				"User-Agent": AGENT
+			}
+		})
+	},
+	knock: {
+		url: KITE + "/user/profile",
+		method: "GET",
+		headers: {
+			"X-Kite-Version": "3",
+			"User-Agent": AGENT
+		}
+	},
+	ask(k, s, what, q) {
+		const get = (path) => ({
+			url: KITE + path,
+			method: "GET",
+			headers: {
+				"X-Kite-Version": "3",
+				"User-Agent": AGENT,
+				Authorization: `token ${k.key}:${s.t}`
+			}
+		});
+		switch (what) {
+			case "list": return is(q.x, /^(NSE|NFO|BSE|BFO)$/) ? get("/instruments/" + q.x) : null;
+			case "candles": return is(q.k, /^\d{1,12}$/) && is(q.i, /^(minute|day|(3|5|10|15|30|60)minute)$/) && is(q.from, TIME) && is(q.to, TIME) ? get(`/instruments/historical/${q.k}/${q.i}?from=${enc(q.from)}&to=${enc(q.to)}&oi=1`) : null;
+			case "quotes": {
+				const l = names(q.k, /^([A-Z]{2,6}:[A-Za-z0-9 &.-]{1,40}|\d{1,12})$/, 250);
+				return l ? get("/quote?" + l.map((x) => "i=" + enc(x)).join("&")) : null;
+			}
+			case "trades": return get("/trades");
+			case "orders": return get("/orders");
+			case "positions": return get("/portfolio/positions");
+			case "funds": return get("/user/margins");
+			case "me": return get("/user/profile");
+		}
+		return null;
+	},
+	stream: (k, s) => ({
+		url: `https://ws.kite.trade/?api_key=${enc(k.key)}&access_token=${enc(s.t)}`,
+		method: "GET",
+		headers: {
+			"X-Kite-Version": "3",
+			"User-Agent": AGENT
+		}
+	})
+};
+const UP = "https://api.upstox.com";
+const KEY = /^[A-Z]{2,4}_[A-Z]{2,6}\|[A-Za-z0-9 &.-]{1,40}$/;
+const SERVERS = {
+	zerodha,
+	upstox: {
+		fields: { token: /^[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}$/ },
+		lasting: (k, now) => {
+			const a = inside(k.token), x = Number(a?.exp) * 1e3;
+			return x > now ? {
+				t: k.token,
+				x,
+				u: String(a.sub ?? ""),
+				n: ""
+			} : null;
+		},
+		knock: {
+			url: UP + "/v2/user/profile",
+			method: "GET",
+			headers: {
+				Accept: "application/json",
+				"User-Agent": AGENT
+			}
+		},
+		ask(_k, s, what, q) {
+			const get = (path) => ({
+				url: UP + path,
+				method: "GET",
+				headers: {
+					Accept: "application/json",
+					"User-Agent": AGENT,
+					Authorization: "Bearer " + s.t
+				}
+			});
+			switch (what) {
+				case "contracts": return is(q.k, KEY) ? get("/v2/option/contract?instrument_key=" + enc(q.k)) : null;
+				case "find": return is(q.q, /^[A-Za-z0-9 &.-]{1,40}$/) && is(q.type, /^(FUT|CE|PE)$/) ? get(`/v2/instruments/search?query=${enc(q.q)}&exchanges=NSE&segments=FO&instrument_types=${q.type}&records=30`) : null;
+				case "candles": return is(q.k, KEY) && is(q.i, /^(minutes|days)$/) && is(q.from, DATE) && is(q.to, DATE) ? get(`/v3/historical-candle/${enc(q.k)}/${q.i}/1/${q.to}/${q.from}`) : null;
+				case "today": return is(q.k, KEY) ? get(`/v3/historical-candle/intraday/${enc(q.k)}/minutes/1`) : null;
+				case "quotes": {
+					const l = names(q.k, KEY, 250);
+					return l ? get("/v2/market-quote/quotes?instrument_key=" + l.map(enc).join(",")) : null;
+				}
+			}
+			return null;
+		},
+		stream: (_k, s) => ({
+			url: UP + "/v3/feed/market-data-feed/authorize",
+			method: "GET",
+			headers: {
+				Accept: "application/json",
+				"User-Agent": AGENT,
+				Authorization: "Bearer " + s.t
+			}
+		}),
+		found: (a) => {
+			const u = String(a?.data?.authorized_redirect_uri ?? a?.data?.authorizedRedirectUri ?? "");
+			return /^wss:\/\/[a-z0-9.-]+\.upstox\.com\//.test(u) ? u : null;
+		}
+	}
+};
 // src/core/arena/breath.ts
 const mix = (x) => {
 	x = Math.imul(x ^ x >>> 15, 739982445);
@@ -4795,7 +4952,7 @@ function freeCash(A) {
 // src/core/arena/host.ts
 const STEP_MS = 3e3;
 const BEAT_MS$1 = STEP_MS / 15;
-const no = (msg) => ({
+const no$1 = (msg) => ({
 	ok: false,
 	msg
 });
@@ -5806,21 +5963,21 @@ var ArenaHost = class ArenaHost {
 	}
 	setExits(A, k, m) {
 		const p = A.pos[k];
-		if (!p) return no("That position is already closed.");
-		if (A.shut) return no("Your positions are being closed. Try again in a moment.");
+		if (!p) return no$1("That position is already closed.");
+		if (A.shut) return no$1("Your positions are being closed. Try again in a moment.");
 		const fut = p.inst.type === "FUT", q = this.quoteOf(p.inst), up = gainsUp(p.inst.type, p.q), e = {
 			tp: this.exitAt(m.tp),
 			sl: this.exitAt(m.sl)
 		}, f = (x) => fut ? fmt(x) : levelText(x);
-		if (e.tp === void 0 && e.sl === void 0) return no("Nothing to change.");
+		if (e.tp === void 0 && e.sl === void 0) return no$1("Nothing to change.");
 		for (const kind of ["tp", "sl"]) {
 			const x = e[kind];
 			if (!x) continue;
 			if (fut) x.v = Math.round(x.v);
 			const bad = x.prem && !fut ? crossedPrem(kind, x.v, q.ltp, p.q > 0) : crossed(kind, x.v, fut && kind === "tp" ? up ? Math.max(q.ltp, q.bid) : Math.min(q.ltp, q.ask) : this.E.d.last, up, f);
-			if (bad) return no(bad);
+			if (bad) return no$1(bad);
 		}
-		if (e.tp && k === "FUT" && this.advOut(A, k) >= Math.abs(p.q) / this.s.conf.lot) return no("Your ladder or advanced exit already covers all lots. Cancel it to set one target.");
+		if (e.tp && k === "FUT" && this.advOut(A, k) >= Math.abs(p.q) / this.s.conf.lot) return no$1("Your ladder or advanced exit already covers all lots. Cancel it to set one target.");
 		const old = A.orders.find((o) => o.exit && o.trail && keyOf(o.inst) === k);
 		this.put(A, k, e);
 		if (old && e.sl && !e.sl.prem) {
@@ -5837,19 +5994,19 @@ var ArenaHost = class ArenaHost {
 	}
 	move(A, id, m) {
 		const o = A.orders.find((x) => x.id === id && (!x.exit || x.adv));
-		if (!o) return no("That order no longer exists. It may have been filled.");
+		if (!o) return no$1("That order no longer exists. It may have been filled.");
 		const fut = o.inst.type === "FUT", q = this.quoteOf(o.inst), sl = o.type === "SL", up = gainsUp(o.inst.type, o.side), f = (x) => fut ? fmt(x) : levelText(x), at = sl ? q.ltp : o.side > 0 ? q.ask : q.bid;
 		let price = m.price == null ? sl ? o.trig : o.px : num$1(m.price) ?? 0;
 		if (fut) price = Math.round(price);
-		if (!(price > 0)) return no("Enter a price.");
+		if (!(price > 0)) return no$1("Enter a price.");
 		if (m.price != null) {
-			if (sl === o.side > 0 ? price <= at : price >= at) return no(sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${f(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${f(at)}).`);
-			if (fut && Math.abs(price / q.ltp - 1) > .1) return no("The price is more than 10% away from the market.");
+			if (sl === o.side > 0 ? price <= at : price >= at) return no$1(sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${f(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${f(at)}).`);
+			if (fut && Math.abs(price / q.ltp - 1) > .1) return no$1("The price is more than 10% away from the market.");
 			const all = A.orders;
 			A.orders = all.filter((x) => x !== o);
 			const bad = o.exit ? null : this.poor(A, o.inst, o.side, o.qty, price);
 			A.orders = all;
-			if (bad) return no(bad);
+			if (bad) return no$1(bad);
 		}
 		const tp = this.exitAt(m.tp), st = this.exitAt(m.sl), b = {
 			...bracketOf(o),
@@ -5860,7 +6017,7 @@ var ArenaHost = class ArenaHost {
 			const x = b[kind];
 			if (x) {
 				const bad = wrongSide(kind, x.v, price, up, f);
-				if (bad) return no(bad);
+				if (bad) return no$1(bad);
 			}
 		}
 		if (tp !== void 0) {
@@ -6284,15 +6441,15 @@ var ArenaHost = class ArenaHost {
 	}
 	does(w, a, m, now, A, inIt) {
 		const s = this.s;
-		if (s.st === "ended") return no("This competition is over.");
+		if (s.st === "ended") return no$1("This competition is over.");
 		this.tick(now);
-		if (s.st === "ended") return no("This competition is over.");
+		if (s.st === "ended") return no$1("This competition is over.");
 		this.P.last = this.E.d.last;
 		if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
 			"join",
 			"end",
 			"leave"
-		].includes(a)) return no("The market is catching up with the time when nobody was here. Try again in a few seconds.");
+		].includes(a)) return no$1("The market is catching up with the time when nobody was here. Try again in a few seconds.");
 		this.mark = s.on ?? 0;
 		try {
 			return this.ask(w, a, m, now, A, inIt);
@@ -6305,9 +6462,9 @@ var ArenaHost = class ArenaHost {
 		if (a === "join") return this.join(w, m);
 		if (MASTER.has(a)) {
 			const x = w.admin ? m : this.asAdmin(inIt ? A : void 0, a, m);
-			return typeof x === "string" ? no(x) : this.master(w, a, x, now);
+			return typeof x === "string" ? no$1(x) : this.master(w, a, x, now);
 		}
-		if (!inIt) return no("You are not in this competition yet.");
+		if (!inIt) return no$1("You are not in this competition yet.");
 		if (typeof m.dev === "string") A.dev = m.dev.slice(0, 40);
 		if (a === "leave") {
 			this.leave(A, "left");
@@ -6318,8 +6475,8 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (a === "askRole") {
-			if (!isRole(m.role)) return no("Unknown role.");
-			if (m.role === A.role) return no(`You already are ${an(A.role)}.`);
+			if (!isRole(m.role)) return no$1("Unknown role.");
+			if (m.role === A.role) return no$1(`You already are ${an(A.role)}.`);
 			A.want = m.role;
 			A.ver++;
 			return {
@@ -6329,15 +6486,15 @@ var ArenaHost = class ArenaHost {
 		}
 		if (a === "seen") return { ok: true };
 		if (a === "cancel") return this.cancel(A, int(m.id, 1, 1e9) ?? 0);
-		if (a === "cancelAll") return this.barred(A) ? no(this.barred(A)) : this.cancelAll(A, m.side === 1 || m.side === -1 ? m.side : null);
+		if (a === "cancelAll") return this.barred(A) ? no$1(this.barred(A)) : this.cancelAll(A, m.side === 1 || m.side === -1 ? m.side : null);
 		if (a === "adv" && ["pause", "cancel"].includes(m.op)) return this.advanced(A, m);
 		if (a === "ord" && m.op === "pause") return this.single(A, m);
-		if (s.st === "lobby") return no("The competition has not started yet.");
+		if (s.st === "lobby") return no$1("The competition has not started yet.");
 		if (a === "exits") return this.setExits(A, String(m.key ?? ""), m);
 		if (a === "move") return this.move(A, int(m.id, 1, 1e9) ?? 0, m);
-		if (s.st === "paused") return no("The market is closed. Orders are possible again when it opens.");
-		if (!this.open) return no("The market is closed. It opens again in a moment.");
-		if (A.shut) return no("Your positions are being closed. Try again in a moment.");
+		if (s.st === "paused") return no$1("The market is closed. Orders are possible again when it opens.");
+		if (!this.open) return no$1("The market is closed. It opens again in a moment.");
+		if (A.shut) return no$1("Your positions are being closed. Try again in a moment.");
 		if (a === "order") return this.order(A, m.o ?? {});
 		if (a === "exit") return this.exit(A, String(m.key ?? ""), m.lots == null ? void 0 : this.units(m.lots, 1, 1e8) ?? 0);
 		if (a === "exitAll") return this.exitAll(A, m.cancel !== false);
@@ -6346,15 +6503,15 @@ var ArenaHost = class ArenaHost {
 		if (a === "reverse") return this.reverse(A);
 		if (a === "trail") return this.trailing(A, String(m.key ?? ""), m.dist == null ? null : int(m.dist, 1, 2e3) ?? 0);
 		if (a === "tool") return this.tool(A, m);
-		return no("Unknown request.");
+		return no$1("Unknown request.");
 	}
 	join(w, m) {
 		const s = this.s, A = s.accts[w.uid];
-		if (A && !A.out) return no("You are already in this competition.");
+		if (A && !A.out) return no$1("You are already in this competition.");
 		const role = isRole(m.role) ? m.role : "retail", code = String(m.code ?? "").trim().toUpperCase();
 		if (code) {
-			if (!s.conf.codeOn || code !== s.conf.code) return no("This code is not valid for this competition.");
-			if (A?.out === "removed") return no("The Master removed you from this competition. Ask to join instead.");
+			if (!s.conf.codeOn || code !== s.conf.code) return no$1("This code is not valid for this competition.");
+			if (A?.out === "removed") return no$1("The Master removed you from this competition. Ask to join instead.");
 			if (A) {
 				this.back(A);
 				return {
@@ -6369,7 +6526,7 @@ var ArenaHost = class ArenaHost {
 				msg: `You are in: ${ROLES.retail.name} with ${inr(s.conf.caps.retail)}.${role !== "retail" ? ` Your request for ${ROLES[role].name} is with the Master.` : ""}`
 			};
 		}
-		if (!s.conf.ask) return no("This competition is open with an invitation code only.");
+		if (!s.conf.ask) return no$1("This competition is open with an invitation code only.");
 		s.asks[w.uid] = {
 			uid: w.uid,
 			name: w.name,
@@ -6593,7 +6750,7 @@ var ArenaHost = class ArenaHost {
 		};
 		switch (a) {
 			case "start":
-				if (s.st !== "lobby") return no("It has already started.");
+				if (s.st !== "lobby") return no$1("It has already started.");
 				s.st = "live";
 				c.at = now;
 				c.until = null;
@@ -6604,8 +6761,8 @@ var ArenaHost = class ArenaHost {
 					msg: this.W.inr ? "Started." : `The market is open for everybody. Day 1 begins at ${this.P.clock(0)}.`
 				};
 			case "pause":
-				if (s.st !== "live") return no("It is not running.");
-				if (this.real) return no(FOLLOWS);
+				if (s.st !== "live") return no$1("It is not running.");
+				if (this.real) return no$1(FOLLOWS);
 				s.st = "paused";
 				c.at = now - c.at;
 				if (c.until != null) c.until -= now;
@@ -6615,7 +6772,7 @@ var ArenaHost = class ArenaHost {
 					msg: "Paused."
 				};
 			case "resume":
-				if (s.st !== "paused") return no("It is not paused.");
+				if (s.st !== "paused") return no$1("It is not paused.");
 				s.st = "live";
 				c.at = now - Math.max(0, Math.min(STEP_MS, c.at));
 				if (c.until != null) c.until += now;
@@ -6625,9 +6782,9 @@ var ArenaHost = class ArenaHost {
 					msg: "Running again."
 				};
 			case "speed": {
-				if (this.real) return no("This competition follows the real market: it always runs at 1x.");
+				if (this.real) return no$1("This competition follows the real market: it always runs at 1x.");
 				const x = Number(m.x);
-				if (!SPEEDS.includes(x)) return no("Choose 1x, 2x, 5x or 10x.");
+				if (!SPEEDS.includes(x)) return no$1("Choose 1x, 2x, 5x or 10x.");
 				if (x === c.speed) return { ok: true };
 				if (s.st === "live" && c.until == null) c.at = now - (now - c.at) * c.speed / x;
 				else if (s.st === "paused" && c.until == null) c.at = c.at * c.speed / x;
@@ -6647,9 +6804,9 @@ var ArenaHost = class ArenaHost {
 			case "approve":
 			case "assign": {
 				const role = isRole(m.role) ? m.role : null;
-				if (!role) return no("Choose a role.");
+				if (!role) return no$1("Choose a role.");
 				const cap = capOf(role);
-				if (cap == null) return no(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString("en-IN")} crore.`);
+				if (cap == null) return no$1(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString("en-IN")} crore.`);
 				if (A?.out && A.role === role && (m.cap == null || m.cap === "")) {
 					this.back(A);
 					return {
@@ -6666,7 +6823,7 @@ var ArenaHost = class ArenaHost {
 					name: String(m.name).slice(0, 24),
 					lid: String(m.lid ?? "")
 				} : null);
-				if (!who) return no("That request no longer exists.");
+				if (!who) return no$1("That request no longer exists.");
 				if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length && !(me && w.uid === A.uid)) {
 					this.stopTools(A, "The Master took your role back.");
 					A.orders = A.orders.filter((o) => o.exit);
@@ -6710,10 +6867,10 @@ var ArenaHost = class ArenaHost {
 						msg: `${A.name} keeps the role ${ROLES[A.role].name}.`
 					};
 				}
-				return no("That request no longer exists.");
+				return no$1("That request no longer exists.");
 			}
 			case "remove":
-				if (!A || A.out) return no("That player is not in the competition.");
+				if (!A || A.out) return no$1("That player is not in the competition.");
 				this.leave(A, "removed");
 				this.say("player", `${A.name} was removed by ${me ?? "the Master"}.`);
 				return {
@@ -6721,7 +6878,7 @@ var ArenaHost = class ArenaHost {
 					msg: `${A.name} was removed.`
 				};
 			case "admin": {
-				if (!A || A.out) return no("That player is not in the competition.");
+				if (!A || A.out) return no$1("That player is not in the competition.");
 				const can = CONTROL_LIST.filter((x) => Array.isArray(m.can) && m.can.includes(x)), had = A.adm ?? [];
 				if (can.join() === had.join()) return {
 					ok: true,
@@ -6741,7 +6898,7 @@ var ArenaHost = class ArenaHost {
 			case "conf": {
 				const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, "").trim();
 				if (n != null) {
-					if (n.length < 2 || n.length > 40) return no("The name needs 2 to 40 characters.");
+					if (n.length < 2 || n.length > 40) return no$1("The name needs 2 to 40 characters.");
 					s.conf.name = n;
 				}
 				if (typeof m.ask === "boolean") s.conf.ask = m.ask;
@@ -6749,23 +6906,23 @@ var ArenaHost = class ArenaHost {
 				if (typeof m.code === "string" && /^[A-Z0-9-]{4,20}$/.test(m.code)) s.conf.code = m.code;
 				if (m.days != null) {
 					const d = int(m.days, 0, 250);
-					if (d == null) return no("0 to 250 market days.");
-					if (d > 0 && d <= this.s.days.length) return no(`${this.s.days.length} days are already over.`);
+					if (d == null) return no$1("0 to 250 market days.");
+					if (d > 0 && d <= this.s.days.length) return no$1(`${this.s.days.length} days are already over.`);
 					s.conf.days = d;
 				}
 				if (m.range != null) {
 					const r = int(m.range, 1, 100);
-					if (r == null) return no("The range of a market order: 1 to 100 points.");
+					if (r == null) return no$1("The range of a market order: 1 to 100 points.");
 					s.conf.range = r;
 				}
-				if (!this.W.inr && (m.rates !== void 0 || m.vol !== void 0)) return no(`${this.W.name} has a commission and a number of contracts a day instead.`);
+				if (!this.W.inr && (m.rates !== void 0 || m.vol !== void 0)) return no$1(`${this.W.name} has a commission and a number of contracts a day instead.`);
 				if (m.fx !== void 0) {
 					const bad = this.setFx(m.fx);
-					if (bad) return no(bad);
+					if (bad) return no$1(bad);
 				}
 				if (m.rates !== void 0) {
 					const r = m.rates === null ? NSE_RATES : readRates(m.rates);
-					if (!r) return no("A charge is not a number in its range.");
+					if (!r) return no$1("A charge is not a number in its range.");
 					const now0 = this.rates;
 					if (!sameRates(r, now0)) {
 						if (sameRates(r, NSE_RATES)) delete s.conf.rates;
@@ -6775,7 +6932,7 @@ var ArenaHost = class ArenaHost {
 				}
 				if (m.vol !== void 0) {
 					const f = m.vol === null ? this.usual.fut : num$1(m.vol?.fut), o = m.vol === null ? this.usual.opt : num$1(m.vol?.opt);
-					if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt) return no(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
+					if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt) return no$1(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
 					if (f !== this.vol.fut || o !== this.vol.opt) {
 						if (f === this.usual.fut && o === this.usual.opt) delete s.conf.vol;
 						else s.conf.vol = {
@@ -6801,7 +6958,7 @@ var ArenaHost = class ArenaHost {
 				};
 			}
 		}
-		return no("Unknown request.");
+		return no$1("Unknown request.");
 	}
 	setFx(m) {
 		const f = this.s.conf.fx;
@@ -6859,32 +7016,32 @@ var ArenaHost = class ArenaHost {
 	}
 	order(A, x) {
 		const inst = this.contract(x.inst);
-		if (typeof inst === "string") return no(inst);
+		if (typeof inst === "string") return no$1(inst);
 		const side = x.side === 1 || x.side === -1 ? x.side : null;
-		if (!side) return no("Choose Buy or Sell.");
+		if (!side) return no$1("Choose Buy or Sell.");
 		const lots = this.units(x.lots, 1, this.mostLots);
-		if (lots == null) return no(this.W.inr ? `Enter 1 to ${MAX_ORDER_LOTS} lots.` : this.between(1, this.mostLots));
+		if (lots == null) return no$1(this.W.inr ? `Enter 1 to ${MAX_ORDER_LOTS} lots.` : this.between(1, this.mostLots));
 		const type = x.type;
-		if (type !== "MKT" && type !== "LMT" && type !== "SL") return no("Unknown order type.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no("You started a market event: you can trade again 1 minute after it.");
+		if (type !== "MKT" && type !== "LMT" && type !== "SL") return no$1("Unknown order type.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
 		if (A.wind) {
 			const had = A.pos[keyOf(inst)]?.q ?? 0;
-			if (Math.sign(had) !== -side || lots * this.s.conf.lot > Math.abs(had)) return no(this.barred(A));
+			if (Math.sign(had) !== -side || lots * this.s.conf.lot > Math.abs(had)) return no$1(this.barred(A));
 		}
 		const worst = x.worst == null ? null : num$1(x.worst);
-		if (worst != null && (type !== "MKT" || !(worst > 0))) return no("The worst price belongs to a market order: enter a price above 0.");
-		if (worst != null && this.barred(A)) return no(this.barred(A));
-		if (A.orders.length >= MOST$1.orders) return no(`At most ${MOST$1.orders} orders can wait at the same time.`);
+		if (worst != null && (type !== "MKT" || !(worst > 0))) return no$1("The worst price belongs to a market order: enter a price above 0.");
+		if (worst != null && this.barred(A)) return no$1(this.barred(A));
+		if (A.orders.length >= MOST$1.orders) return no$1(`At most ${MOST$1.orders} orders can wait at the same time.`);
 		const lot = this.s.conf.lot, fut = inst.type === "FUT", q = this.quoteOf(inst), px = num$1(x.px), trig = num$1(x.trig), opt = (v) => {
 			const y = num$1(v);
 			return y != null && y > 0 ? y : null;
 		};
-		if (type === "LMT" && !(px > 0)) return no("Enter a limit price.");
+		if (type === "LMT" && !(px > 0)) return no$1("Enter a limit price.");
 		if (type === "SL") {
-			if (!(trig > 0)) return no("Enter a trigger price.");
-			if (side > 0 ? trig <= q.ltp : trig >= q.ltp) return no(side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.");
+			if (!(trig > 0)) return no$1("Enter a trigger price.");
+			if (side > 0 ? trig <= q.ltp : trig >= q.ltp) return no$1(side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.");
 		}
-		if (fut && (type === "LMT" && Math.abs(px / q.ltp - 1) > .1 || type === "SL" && Math.abs(trig / q.ltp - 1) > .1)) return no("The price is more than 10% away from the market.");
+		if (fut && (type === "LMT" && Math.abs(px / q.ltp - 1) > .1 || type === "SL" && Math.abs(trig / q.ltp - 1) > .1)) return no$1("The price is more than 10% away from the market.");
 		let ref = type === "LMT" ? px : type === "SL" ? trig : side > 0 ? q.ask : q.bid;
 		const qty = lots * lot;
 		if (type === "MKT") {
@@ -6892,12 +7049,12 @@ var ArenaHost = class ArenaHost {
 			if (at != null) ref = at;
 		}
 		const bad = this.poor(A, inst, side, qty, ref) ?? this.tooMany(A, inst, side, lots);
-		if (bad) return no(bad);
+		if (bad) return no$1(bad);
 		if (fut) {
 			const wait = this.waiting(A, side);
 			if (wait) {
 				const b2 = this.poor(A, inst, side, qty + wait * lot, ref) ?? this.tooMany(A, inst, side, lots + wait);
-				if (b2) return no(`Together with your waiting orders: ${b2}`);
+				if (b2) return no$1(`Together with your waiting orders: ${b2}`);
 			}
 		}
 		const o = {
@@ -6919,7 +7076,7 @@ var ArenaHost = class ArenaHost {
 			src: String(x.src ?? "").slice(0, 40)
 		};
 		const wrong = this.badExits(o, ref, q.delta);
-		if (wrong) return no(wrong);
+		if (wrong) return no$1(wrong);
 		A.nid++;
 		A.ver++;
 		if (type === "MKT" || fut && type === "LMT" && this.roles[A.role].burst != null && this.E.lotsTo(side, o.px) > 0) {
@@ -6950,7 +7107,7 @@ var ArenaHost = class ArenaHost {
 			ok: true,
 			id: o.id,
 			msg: `${this.W.n(done)} of ${this.W.lots(all)} filled at ${avg}. ${A.note?.text.split(". ").slice(1).join(". ") ?? ""}`.trim()
-		} : no(A.note?.text ?? "The order was cancelled.");
+		} : no$1(A.note?.text ?? "The order was cancelled.");
 		return {
 			ok: true,
 			id: o.id,
@@ -6967,7 +7124,7 @@ var ArenaHost = class ArenaHost {
 	}
 	cancel(A, id) {
 		const o = A.orders.find((x) => x.id === id);
-		if (!o) return no("That order no longer exists.");
+		if (!o) return no$1("That order no longer exists.");
 		A.orders = A.orders.filter((x) => x !== o);
 		this.tidy(A);
 		if (o.adv) this.recount(A);
@@ -6979,10 +7136,10 @@ var ArenaHost = class ArenaHost {
 	}
 	exit(A, key, part) {
 		const p = A.pos[key];
-		if (!p) return no("That position is already closed.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no("You started a market event: you can trade again 1 minute after it.");
+		if (!p) return no$1("That position is already closed.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
 		const lot = this.s.conf.lot, all = Math.abs(p.q) / lot, lots = part == null ? all : part, side = -Math.sign(p.q);
-		if (lots < 1 || lots > all) return no(this.W.inr ? `Enter 1 to ${all} lots: that is what you hold.` : `Enter ${this.W.n(1)} to ${this.W.lots(all)}: that is what you hold.`);
+		if (lots < 1 || lots > all) return no$1(this.W.inr ? `Enter 1 to ${all} lots: that is what you hold.` : `Enter ${this.W.n(1)} to ${this.W.lots(all)}: that is what you hold.`);
 		if (p.inst.type === "FUT" && lots >= all) this.quiet(A, "You closed the position.");
 		if (lots >= all) {
 			for (const o of A.orders.slice()) if (!o.exit && taking(o) && keyOf(o.inst) === key) this.end(A, o);
@@ -7053,7 +7210,7 @@ var ArenaHost = class ArenaHost {
 		if (!k.length) return cancel ? {
 			ok: true,
 			msg: "All waiting orders are cancelled."
-		} : no("You have no open position.");
+		} : no$1("You have no open position.");
 		let bad = null;
 		for (const x of k) {
 			const r = this.exit(A, x);
@@ -7071,10 +7228,10 @@ var ArenaHost = class ArenaHost {
 	}
 	advanced(A, m) {
 		const bar = this.barred(A), op = String(m.op ?? "new");
-		if (bar) return no(bar);
+		if (bar) return no$1(bar);
 		if (op === "new") return this.newAdv(A, m);
 		const x = A.adv?.find((y) => y.id === Number(m.id) && live(y));
-		if (!x) return no("That order is over already.");
+		if (!x) return no$1("That order is over already.");
 		const name = advName(x), kids = () => A.orders.filter((o) => o.adv === x.id);
 		if (op === "cancel") {
 			x.st = "off";
@@ -7087,7 +7244,7 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "pause") {
-			if (x.st === "paused") return no("It is paused already.");
+			if (x.st === "paused") return no$1("It is paused already.");
 			x.st = "paused";
 			x.why = "";
 			x.at = this.step;
@@ -7101,14 +7258,14 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "resume") {
-			if (x.st !== "paused") return no("It is not paused.");
+			if (x.st !== "paused") return no$1("It is not paused.");
 			x.st = "on";
 			for (const o of kids()) delete o.off;
 			const bad = x.exit ? null : this.room(A, x.side);
 			if (bad) {
 				x.st = "paused";
 				for (const o of kids()) o.off = 1;
-				return no(bad);
+				return no$1(bad);
 			}
 			if (x.to != null) {
 				const by = this.step - x.at;
@@ -7123,9 +7280,9 @@ var ArenaHost = class ArenaHost {
 				msg: `${name} goes on.`
 			};
 		}
-		if (op !== "edit") return no("Unknown request.");
+		if (op !== "edit") return no$1("Unknown request.");
 		const y = JSON.parse(JSON.stringify(x)), bad = this.shape(A, y, m) ?? (y.exit ? this.tooFar(A, y, x.lots - x.done) : this.more(A, x.side, y.lots - x.lots));
-		if (bad) return no(bad);
+		if (bad) return no$1(bad);
 		const same = JSON.stringify([
 			x.px,
 			x.show,
@@ -7162,10 +7319,10 @@ var ArenaHost = class ArenaHost {
 	}
 	newAdv(A, m) {
 		const k = m.k, side = m.side === 1 || m.side === -1 ? m.side : null;
-		if (!Object.prototype.hasOwnProperty.call(ADV_NAMES, k)) return no("Unknown order type.");
-		if (!side) return no("Choose Buy or Sell.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no("You started a market event: you can trade again 1 minute after it.");
-		if ((A.adv ?? []).filter(live).length >= MOST$1.adv) return no(`At most ${MOST$1.adv} advanced orders at the same time.`);
+		if (!Object.prototype.hasOwnProperty.call(ADV_NAMES, k)) return no$1("Unknown order type.");
+		if (!side) return no$1("Choose Buy or Sell.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
+		if ((A.adv ?? []).filter(live).length >= MOST$1.adv) return no$1(`At most ${MOST$1.adv} advanced orders at the same time.`);
 		const x = {
 			id: A.nid,
 			k,
@@ -7178,8 +7335,8 @@ var ArenaHost = class ArenaHost {
 			t: this.P.stamp(),
 			...m.exit ? { exit: 1 } : {}
 		}, bad = this.shape(A, x, m) ?? (x.exit ? this.tooFar(A, x, 0) : this.more(A, side, x.lots));
-		if (bad) return no(bad);
-		if (k === "lad" && A.orders.length + x.n > MOST$1.orders) return no(`At most ${MOST$1.orders} orders can wait at the same time.`);
+		if (bad) return no$1(bad);
+		if (k === "lad" && A.orders.length + x.n > MOST$1.orders) return no$1(`At most ${MOST$1.orders} orders can wait at the same time.`);
 		A.nid++;
 		A.ver++;
 		(A.adv ??= []).unshift(x);
@@ -7298,12 +7455,12 @@ var ArenaHost = class ArenaHost {
 	}
 	single(A, m) {
 		const bar = this.barred(A), op = String(m.op ?? ""), o = A.orders.find((x) => x.id === Number(m.id)), lot = this.s.conf.lot;
-		if (bar) return no(bar);
-		if (!o) return no("That order no longer exists.");
+		if (bar) return no$1(bar);
+		if (!o) return no$1("That order no longer exists.");
 		const fixed = o.exit && !o.adv && !taking(o);
 		if (op === "pause") {
-			if (fixed) return no("A target or a stop cannot be paused: move it or remove it.");
-			if (o.off) return no("It is paused already.");
+			if (fixed) return no$1("A target or a stop cannot be paused: move it or remove it.");
+			if (o.off) return no$1("It is paused already.");
 			o.off = 1;
 			this.tidy(A);
 			A.ver++;
@@ -7313,12 +7470,12 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "resume") {
-			if (!o.off) return no("It is not paused.");
+			if (!o.off) return no$1("It is not paused.");
 			delete o.off;
 			const q = this.quoteOf(o.inst), bad = o.exit ? null : o.inst.type === "FUT" ? this.room(A, o.side) : this.poor(A, o.inst, o.side, o.qty, o.px ?? o.trig ?? (o.side > 0 ? q.ask : q.bid));
 			if (bad) {
 				o.off = 1;
-				return no(bad);
+				return no$1(bad);
 			}
 			if (!taking(o)) this.stand(A, o);
 			A.ver++;
@@ -7327,16 +7484,16 @@ var ArenaHost = class ArenaHost {
 				msg: "It goes on."
 			};
 		}
-		if (op !== "edit") return no("Unknown request.");
+		if (op !== "edit") return no$1("Unknown request.");
 		const lots = m.lots == null ? null : this.units(m.lots, 1, this.mostLots), done = o.done ?? 0;
 		if (m.lots != null) {
-			if (fixed) return no("A target and a stop always cover the whole position.");
-			if (lots == null) return no(this.between(1, this.mostLots));
-			if (lots <= done) return no(`${this.W.lots(done)} are filled already. Enter more than that, or cancel the rest.`);
+			if (fixed) return no$1("A target and a stop always cover the whole position.");
+			if (lots == null) return no$1(this.between(1, this.mostLots));
+			if (lots <= done) return no$1(`${this.W.lots(done)} are filled already. Enter more than that, or cancel the rest.`);
 			const more = lots - done - o.lots;
 			if (more > 0) {
 				const bad = o.exit ? more > Math.abs(A.pos[keyOf(o.inst)]?.q ?? 0) / lot - (o.adv ? this.advOut(A, "FUT") : o.lots) ? "That is more than you hold." : null : o.inst.type === "FUT" ? this.more(A, o.side, more) : this.poor(A, o.inst, o.side, (lots - done) * lot, o.px ?? this.quoteOf(o.inst).ask);
-				if (bad) return no(bad);
+				if (bad) return no$1(bad);
 			}
 		}
 		if (m.price != null) {
@@ -7385,15 +7542,15 @@ var ArenaHost = class ArenaHost {
 		return n ? {
 			ok: true,
 			msg: `${n} order${n === 1 ? "" : "s"} cancelled. Targets and stops of open positions stay.`
-		} : no(side ? `No ${side > 0 ? "buy" : "sell"} order is waiting.` : "No order is waiting.");
+		} : no$1(side ? `No ${side > 0 ? "buy" : "sell"} order is waiting.` : "No order is waiting.");
 	}
 	reverse(A) {
 		const bar = this.barred(A), p = A.pos.FUT, lot = this.s.conf.lot, F = { type: "FUT" };
-		if (bar) return no(bar);
-		if (!p) return no("You hold no futures.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no("You started a market event: you can trade again 1 minute after it.");
+		if (bar) return no$1(bar);
+		if (!p) return no$1("You hold no futures.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
 		const n = Math.abs(p.q) / lot, side = -Math.sign(p.q), bad = this.poor(A, F, side, 2 * n * lot, this.E.d.last) ?? this.tooMany(A, F, side, 2 * n);
-		if (bad) return no(bad);
+		if (bad) return no$1(bad);
 		this.quiet(A, "You reversed the position.");
 		for (const o of A.orders.slice()) if (taking(o) && o.inst.type === "FUT") this.end(A, o);
 		A.orders = A.orders.filter((o) => !(o.exit && o.inst.type === "FUT"));
@@ -7421,10 +7578,10 @@ var ArenaHost = class ArenaHost {
 	}
 	trailing(A, k, dist) {
 		const bar = this.barred(A), p = A.pos[k], old = this.stopOf(A, k);
-		if (bar) return no(bar);
-		if (!p) return no("That position is already closed.");
+		if (bar) return no$1(bar);
+		if (!p) return no$1("That position is already closed.");
 		if (dist == null) {
-			if (!old?.trail) return no("This stop does not follow the price.");
+			if (!old?.trail) return no$1("This stop does not follow the price.");
 			delete old.trail;
 			A.ver++;
 			return {
@@ -7432,7 +7589,7 @@ var ArenaHost = class ArenaHost {
 				msg: "The stop stays where it is now."
 			};
 		}
-		if (dist < 1) return no("Enter a distance of 1 to 2,000 points.");
+		if (dist < 1) return no$1("Enter a distance of 1 to 2,000 points.");
 		const up = gainsUp(p.inst.type, p.q), L = this.E.d.last, at = L - (up ? dist : -dist), was = !old ? null : old.type === "ULX" ? old.lvl : p.inst.type === "FUT" ? old.trig : null, v = was == null ? at : up ? Math.max(at, was) : Math.min(at, was);
 		this.put(A, k, { sl: { v } });
 		const o = this.stopOf(A, k);
@@ -7446,12 +7603,12 @@ var ArenaHost = class ArenaHost {
 		};
 	}
 	tool(A, m) {
-		if (A.wind) return no(this.barred(A));
+		if (A.wind) return no$1(this.barred(A));
 		const R = this.roles[A.role], W = this.W, t = A.tool, kind = String(m.t ?? "");
 		const drop = (tag) => {
 			for (const r of this.E.ordersOf(own(A.uid))) if (r.tag === tag) this.E.cancel(r.id);
 		};
-		if (kind === "program" || kind === "iceberg") return no(R.tools.includes("adv") ? "This page is older than the server. Refresh it: icebergs and orders over time are in the new panel." : `${an(A.role, true)} does not have this tool.`);
+		if (kind === "program" || kind === "iceberg") return no$1(R.tools.includes("adv") ? "This page is older than the server. Refresh it: icebergs and orders over time are in the new panel." : `${an(A.role, true)} does not have this tool.`);
 		if (kind === "quotes" && R.tools.includes("quotes")) {
 			if (m.stop) {
 				if (t.mm) {
@@ -7466,10 +7623,10 @@ var ArenaHost = class ArenaHost {
 				};
 			}
 			const biggest = this.like(50), gap = int(m.gap, 1, 25), size = this.units(m.size, 1, biggest), levels = int(m.levels, 1, 5), max = this.units(m.max, 5 * W.parts, R.maxLots);
-			if (gap == null) return no("Distance: 1 to 25 points from the price.");
-			if (size == null) return no(`Size: ${W.n(1)} to ${W.lots(biggest)} at each price.`);
-			if (levels == null) return no("1 to 5 prices on each side.");
-			if (max == null) return no(`Inventory limit: 5 to ${W.inr ? `${R.maxLots} lots` : W.lots(R.maxLots)}.`);
+			if (gap == null) return no$1("Distance: 1 to 25 points from the price.");
+			if (size == null) return no$1(`Size: ${W.n(1)} to ${W.lots(biggest)} at each price.`);
+			if (levels == null) return no$1("1 to 5 prices on each side.");
+			if (max == null) return no$1(`Inventory limit: 5 to ${W.inr ? `${R.maxLots} lots` : W.lots(R.maxLots)}.`);
 			t.mm = {
 				on: true,
 				gap,
@@ -7491,10 +7648,10 @@ var ArenaHost = class ArenaHost {
 			"lab"
 		].includes(kind) && R.tools.includes(kind)) {
 			const lock = this.asleep(A);
-			if (lock) return no(lock);
+			if (lock) return no$1(lock);
 			return kind === "vol" ? this.setVol(A, m) : kind === "event" ? this.setEvent(A, m) : this.setLab(A, m);
 		}
-		return no(`${an(A.role, true)} does not have this tool.`);
+		return no$1(`${an(A.role, true)} does not have this tool.`);
 	}
 	announce(p, note, steps = 40) {
 		const A = this.s.accts[p.by];
@@ -7507,9 +7664,9 @@ var ArenaHost = class ArenaHost {
 	}
 	setVol(A, m) {
 		const level = String(m.level);
-		if (!Object.prototype.hasOwnProperty.call(VOL_LEVELS, level)) return no("Choose Calm, Normal or Active.");
+		if (!Object.prototype.hasOwnProperty.call(VOL_LEVELS, level)) return no$1("Choose Calm, Normal or Active.");
 		const v = A.tool.vol, wait = v ? 300 - (this.step - v.at) : 0;
-		if (wait > 0) return no(`One change in 15 market minutes. The next one is possible in ${Math.ceil(wait / 20)}.`);
+		if (wait > 0) return no$1(`One change in 15 market minutes. The next one is possible in ${Math.ceil(wait / 20)}.`);
 		A.tool.vol = {
 			level,
 			at: this.step
@@ -7528,15 +7685,15 @@ var ArenaHost = class ArenaHost {
 	}
 	setEvent(A, m) {
 		const ev = String(m.ev);
-		if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev)) return no("Choose an event.");
+		if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev)) return no$1("Choose an event.");
 		const day = this.dayNo, e = A.tool.ev && A.tool.ev.day === day ? A.tool.ev : {
 			day,
 			n: 0,
 			at: -99999
 		};
-		if (e.n >= 3) return no(`3 events a day. You have used them.`);
+		if (e.n >= 3) return no$1(`3 events a day. You have used them.`);
 		const wait = 200 - (this.step - e.at);
-		if (wait > 0) return no(`Events need 10 market minutes between them. The next one is possible in ${Math.ceil(wait / 20)}.`);
+		if (wait > 0) return no$1(`Events need 10 market minutes between them. The next one is possible in ${Math.ceil(wait / 20)}.`);
 		A.tool.ev = {
 			day,
 			n: e.n + 1,
@@ -7596,7 +7753,7 @@ var ArenaHost = class ArenaHost {
 			};
 			for (const k of Object.keys(lim)) if (k in m.ctl) {
 				const v = num$1(m.ctl[k]);
-				if (v == null || v < lim[k][0] || v > lim[k][1]) return no(`${lim[k][2]}: ${lim[k][0] * 100}% to ${lim[k][1] * 100}%.`);
+				if (v == null || v < lim[k][0] || v > lim[k][1]) return no$1(`${lim[k][2]}: ${lim[k][0] * 100}% to ${lim[k][1] * 100}%.`);
 				if (k === "hfAgg") {
 					c.hfOn = v > 0;
 					c.hfAgg = Math.max(.1, v);
@@ -7608,7 +7765,7 @@ var ArenaHost = class ArenaHost {
 				said.length = 0;
 				said.push("everything back to normal");
 			}
-			if (!said.length) return no("Nothing to change.");
+			if (!said.length) return no$1("Nothing to change.");
 			this.announce({
 				kind: "ctl",
 				ctl: c,
@@ -7626,9 +7783,9 @@ var ArenaHost = class ArenaHost {
 			program: "A big institution starts to trade",
 			hunt: "A hedge fund goes after the stops"
 		};
-		if (!names[ev] || !dir) return no("Unknown Market Lab action.");
-		if (Object.keys(A.pos).length || A.orders.length) return no("Close your positions and orders first: you choose the direction of this event, so you cannot hold a position while it comes.");
-		if (this.s.plan.some((p) => p.by === A.uid && p.kind !== "ctl")) return no("One event at a time. The last one is still to come.");
+		if (!names[ev] || !dir) return no$1("Unknown Market Lab action.");
+		if (Object.keys(A.pos).length || A.orders.length) return no$1("Close your positions and orders first: you choose the direction of this event, so you cannot hold a position while it comes.");
+		if (this.s.plan.some((p) => p.by === A.uid && p.kind !== "ctl")) return no$1("One event at a time. The last one is still to come.");
 		A.tool.lab = { quiet: this.step + 40 + 20 };
 		A.ver++;
 		this.announce(ev === "program" || ev === "hunt" ? {
@@ -10354,7 +10511,7 @@ const PLACES = [
 	"3"
 ];
 const TICKET_MS = 12e4;
-const PASS_MS = 432e5;
+const PASS_MS$1 = 432e5;
 const HELLO_MS = 1e4;
 const SILENT_MS = 7e4;
 const SLOW_MS = 1e3;
@@ -10483,7 +10640,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 5,
+			version: 6,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10602,7 +10759,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 5
+				v: 6
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10618,7 +10775,7 @@ var Hall = class {
 			pass = this.g.hex(32);
 			this.g.store.put("pass/" + pass, JSON.stringify({
 				w,
-				x: this.g.now() + PASS_MS
+				x: this.g.now() + PASS_MS$1
 			}));
 		}
 		const cups = this.keeper.cups(w, this.g.now());
@@ -10630,9 +10787,12 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 5,
+			v: 6,
 			cups
 		});
+	}
+	async who(t) {
+		return this.ticket(t);
 	}
 	known(p) {
 		const v = /^[0-9a-f]{32}$/.test(p) ? this.g.store.get("pass/" + p) : null, x = v ? JSON.parse(v) : null;
@@ -10871,6 +11031,264 @@ var Hall = class {
 		if (!this.size && this.waiting()) this.g.alarm(Math.min(36e5, 6e4 * 2 ** Math.min(6, this.tries)));
 	}
 };
+// src/live/vault.ts
+const PASS_MS = 432e5;
+const STATE_MS = 9e5;
+const WAIT_MS = 3e5;
+const WIRE_MS = 3e4;
+const no = (code, msg) => ({
+	ok: false,
+	code,
+	msg
+});
+const read = (v) => {
+	try {
+		return v ? JSON.parse(v) : null;
+	} catch {
+		return null;
+	}
+};
+const LOCK = /^[A-Za-z0-9_-]{43}$/;
+function wordsOf(text) {
+	const a = read(text), m = a?.message ?? a?.errors?.[0]?.message;
+	return typeof m === "string" ? m.replace(/\s+/g, " ").slice(0, 200) : "";
+}
+var Vault = class {
+	g;
+	wires = new Map();
+	constructor(g) {
+		this.g = g;
+	}
+	async enter(who) {
+		if (!who?.uid) return no("ticket", "The ticket is not valid any more. Try again.");
+		if (who.admin !== true) return no("owner", "Only the owner of MAARG can connect a broker.");
+		this.sweep();
+		const pass = this.g.hex(48), x = this.g.now() + PASS_MS;
+		this.g.store.put("pass/" + await this.g.sha(pass), String(x));
+		return {
+			ok: true,
+			pass,
+			until: x
+		};
+	}
+	async known(pass) {
+		if (!/^[0-9a-f]{48}$/.test(pass)) return false;
+		const at = "pass/" + await this.g.sha(pass), x = Number(this.g.store.get(at));
+		if (x > this.g.now()) return true;
+		if (x) this.g.store.del(at);
+		return false;
+	}
+	sweep() {
+		const now = this.g.now(), S = this.g.store;
+		for (const k of S.keys("pass/")) if (!(Number(S.get(k)) > now)) S.del(k);
+		for (const k of [...S.keys("state/"), ...S.keys("wait/")]) if (!((read(S.get(k))?.x ?? 0) > now)) S.del(k);
+		for (const [k, w] of this.wires) if (w.x < now) this.wires.delete(k);
+	}
+	async open(key, name) {
+		const v = read(this.g.store.get(name));
+		if (!v || !LOCK.test(key)) return null;
+		return read(await this.g.unseal(key, name, v.c));
+	}
+	async keep(key, name, what, plain) {
+		this.g.store.put(name, JSON.stringify({
+			...plain,
+			c: await this.g.seal(key, name, JSON.stringify(what))
+		}));
+	}
+	async shown(b, key) {
+		const now = this.g.now(), k = read(this.g.store.get("keys/" + b));
+		if (!k) return { id: b };
+		const own = await this.open(key, "keys/" + b), out = {
+			id: b,
+			at: k.at,
+			...k.hint ? { hint: k.hint } : {},
+			...own ? {} : { locked: true }
+		};
+		const s = read(this.g.store.get("sess/" + b));
+		if (own && s && s.x > now) {
+			out.until = s.x;
+			if (s.u) out.user = s.u;
+			if (s.n) out.name = s.n;
+		}
+		if (own && (read(this.g.store.get("wait/" + b))?.x ?? 0) > now) out.back = true;
+		return out;
+	}
+	async all(key) {
+		return {
+			ok: true,
+			brokers: await Promise.all(Object.keys(SERVERS).map((b) => this.shown(b, key)))
+		};
+	}
+	async session(b, key) {
+		const s = await this.open(key, "sess/" + b), k = s && s.x > this.g.now() ? await this.open(key, "keys/" + b) : null;
+		return s && k ? {
+			k,
+			s
+		} : null;
+	}
+	async serve(pass, key, q) {
+		if (!await this.known(pass)) return no("pass", "This screen has to show its ticket again.");
+		const op = String(q?.op ?? "");
+		if (!LOCK.test(key)) return no("key", "The key from Google Drive is missing.");
+		if (op === "look") return this.all(key);
+		const b = String(q?.b ?? ""), S = SERVERS[b];
+		if (!S || !Object.hasOwn(SERVERS, b)) return no("broker", "MAARG does not know this broker.");
+		const now = this.g.now(), store = this.g.store;
+		if (op === "knock") try {
+			const a = await this.g.call(S.knock), w = read(a.text);
+			return {
+				ok: true,
+				here: w?.status === "error" || w?.status === "success",
+				status: a.status
+			};
+		} catch {
+			return {
+				ok: true,
+				here: false,
+				status: 0
+			};
+		}
+		if (op === "keys") {
+			const f = {};
+			for (const [n, r] of Object.entries(S.fields)) {
+				const v = String(q.f?.[n] ?? "").trim();
+				if (!r.test(v)) return no("field", n);
+				f[n] = v;
+			}
+			const once = S.lasting ? S.lasting(f, now) : null;
+			if (S.lasting && !once) return no("ended", "This token has expired, or it is not a token of this broker.");
+			await this.end(b, key);
+			await this.keep(key, "keys/" + b, f, {
+				at: now,
+				...S.shown ? { hint: f[S.shown].slice(0, 4) } : {}
+			});
+			if (once) await this.keep(key, "sess/" + b, once, {
+				x: once.x,
+				u: once.u,
+				n: once.n
+			});
+			return this.all(key);
+		}
+		if (op === "forget") {
+			await this.end(b, key);
+			store.del("keys/" + b);
+			return this.all(key);
+		}
+		if (op === "logout") {
+			await this.end(b, key);
+			return this.all(key);
+		}
+		const own = await this.open(key, "keys/" + b);
+		if (!own) return store.get("keys/" + b) ? no("locked", "The keys here cannot be opened any more. Type them in again.") : no("none", "There are no keys of this broker yet.");
+		if (op === "login") {
+			if (!S.login) return no("login", "This broker needs no login here.");
+			this.sweep();
+			const state = this.g.hex(32);
+			store.put("state/" + await this.g.sha(state), JSON.stringify({
+				b,
+				x: now + STATE_MS,
+				site: String(q.site ?? "").slice(0, 200)
+			}));
+			return {
+				ok: true,
+				url: S.login.page(own, state, String(q.back ?? ""))
+			};
+		}
+		if (op === "finish") {
+			const w = read(store.get("wait/" + b));
+			if (!S.login || !w || w.x < now) return {
+				ok: true,
+				waiting: true
+			};
+			store.del("wait/" + b);
+			let a;
+			try {
+				a = await this.g.call(await S.login.trade(own, w.code, String(q.back ?? ""), (t) => this.g.sha(t)));
+			} catch {
+				return no("offline", "The broker did not answer. Log in once more.");
+			}
+			const s = a.status === 200 ? S.login.opened(read(a.text), now) : null;
+			if (!s) return no("refused", wordsOf(a.text) || `The broker refused the login (${a.status}).`);
+			await this.keep(key, "sess/" + b, s, {
+				x: s.x,
+				u: s.u,
+				n: s.n
+			});
+			return this.all(key);
+		}
+		if (op === "over") {
+			store.del("sess/" + b);
+			return this.all(key);
+		}
+		const ses = await this.session(b, key);
+		if (!ses) return no("login", "Log in to your broker first.");
+		if (op === "wire") {
+			for (const [k, x] of this.wires) if (x.x < now) this.wires.delete(k);
+			const code = this.g.hex(48);
+			this.wires.set(code, {
+				b,
+				...ses,
+				x: now + WIRE_MS
+			});
+			return {
+				ok: true,
+				code
+			};
+		}
+		return no("op", "MAARG does not know this request.");
+	}
+	async give(pass, key, b) {
+		const bad = (code, msg) => ({
+			ok: false,
+			code,
+			msg
+		});
+		if (!await this.known(pass)) return bad("pass", "This screen has to show its ticket again.");
+		if (!Object.hasOwn(SERVERS, b)) return bad("broker", "MAARG does not know this broker.");
+		const x = await this.session(b, key);
+		return x ? {
+			ok: true,
+			...x
+		} : bad("login", "Log in to your broker first.");
+	}
+	async end(b, key) {
+		const x = await this.session(b, key), leave = SERVERS[b].login?.leave;
+		if (x && leave) await this.g.call(leave(x.k, x.s)).catch(() => void 0);
+		this.g.store.del("sess/" + b);
+		this.g.store.del("wait/" + b);
+		for (const [k, w] of this.wires) if (w.b === b) this.wires.delete(k);
+	}
+	take(code) {
+		const w = this.wires.get(code);
+		this.wires.delete(code);
+		return w && w.x > this.g.now() ? {
+			b: w.b,
+			k: w.k,
+			s: w.s
+		} : null;
+	}
+	async back(b, q) {
+		const S = Object.hasOwn(SERVERS, b) ? SERVERS[b] : null, at = "state/" + await this.g.sha(String(q.state ?? "")), st = read(this.g.store.get(at));
+		this.g.store.del(at);
+		if (!S?.login || !st || st.b !== b || st.x < this.g.now()) return {
+			ok: false,
+			site: ""
+		};
+		const code = String(q[S.login.code] ?? "");
+		if (!/^[\w.-]{6,400}$/.test(code)) return {
+			ok: false,
+			site: st.site
+		};
+		this.g.store.put("wait/" + b, JSON.stringify({
+			code,
+			x: this.g.now() + WAIT_MS
+		}));
+		return {
+			ok: true,
+			site: st.site
+		};
+	}
+};
 // src/live/worker.ts
 const PIECE = 5e5;
 const BEAT_MS = 200;
@@ -10939,6 +11357,7 @@ var Live = class extends DurableObject {
 		});
 	}
 	async fetch(req) {
+		if (new URL(req.url).pathname === "/who") return Response.json(await this.hall.who(await req.text()));
 		if (req.headers.get("Upgrade") !== "websocket") return Response.json(this.hall.status());
 		const [client, server] = Object.values(new globalThis.WebSocketPair()), sock = server;
 		server.accept();
@@ -10966,11 +11385,206 @@ var Live = class extends DurableObject {
 		await this.hall.wake();
 	}
 };
+const E = new TextEncoder();
+const b64 = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const bytes = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const lock = (key, use) => crypto.subtle.importKey("raw", bytes(key), "AES-GCM", false, [use]);
+const asked = (c, more = {}) => ({
+	method: c.method,
+	headers: {
+		...c.headers,
+		...more
+	},
+	...c.body == null ? {} : { body: c.body },
+	redirect: "manual",
+	signal: AbortSignal.timeout(25e3)
+});
+var Broker = class extends DurableObject {
+	vault;
+	constructor(ctx, env) {
+		super(ctx, env);
+		this.vault = new Vault({
+			now: () => Date.now(),
+			hex: (n) => hex(crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2)))).slice(0, n),
+			store: new SqlStore(ctx.storage.sql),
+			sha: async (t) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", E.encode(t)))),
+			seal: async (key, name, text) => {
+				const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await crypto.subtle.encrypt({
+					name: "AES-GCM",
+					iv,
+					additionalData: E.encode(name)
+				}, await lock(key, "encrypt"), E.encode(text))), all = new Uint8Array(12 + c.length);
+				all.set(iv);
+				all.set(c, 12);
+				return b64(all);
+			},
+			unseal: async (key, name, box) => {
+				try {
+					const all = bytes(box);
+					return new TextDecoder().decode(await crypto.subtle.decrypt({
+						name: "AES-GCM",
+						iv: all.slice(0, 12),
+						additionalData: E.encode(name)
+					}, await lock(key, "decrypt"), all.slice(12)));
+				} catch {
+					return null;
+				}
+			},
+			call: async (c) => {
+				const r = await fetch(c.url, asked(c));
+				return {
+					status: r.status,
+					text: await r.text()
+				};
+			}
+		});
+	}
+	async fetch(req) {
+		const m = await req.json(), V = this.vault, q = m.q ?? {}, pass = String(m.pass ?? ""), key = String(m.key ?? "");
+		switch (new URL(req.url).pathname) {
+			case "/enter": return Response.json(await V.enter(q));
+			case "/serve": return Response.json(await V.serve(pass, key, q));
+			case "/give": return Response.json(await V.give(pass, key, String(q.b ?? "")));
+			case "/take": return Response.json(V.take(String(q.code ?? "")));
+			case "/back": return Response.json(await V.back(String(q.b ?? ""), q.q ?? {}));
+		}
+		return new Response(null, { status: 404 });
+	}
+};
+function backPage(ok, name, site) {
+	const nonce = hex(crypto.getRandomValues(new Uint8Array(12))), to = /^https:\/\/[\w./-]+$/.test(site) ? site : "";
+	return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MAARG</title><style nonce="${nonce}">body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1319;color:#e8ecf3;font:16px/1.5 system-ui,sans-serif}main{max-width:26rem;padding:2rem}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:.4rem 0;color:#b6bfcd}a{display:inline-block;margin-top:1rem;padding:.7rem 1.2rem;border-radius:10px;background:#e8ecf3;color:#0f1319;text-decoration:none;font-weight:600}</style><main><h1>${ok ? `${name} let you in` : "This login did not work"}</h1><p>${ok ? "MAARG finishes it in the window you came from. You can close this one." : `It was too old, or ${name} said no. Go back to MAARG and press the login button again.`}</p>${to ? `<a href="${to}#broker">Back to MAARG</a>` : ""}</main>${ok && to ? `<script nonce="${nonce}">if(opener){opener.postMessage({maarg:'broker'},${JSON.stringify(new URL(to).origin)});setTimeout(function(){close()},1500)}<\/script>` : ""}</html>`, { headers: {
+		"Content-Type": "text/html; charset=utf-8",
+		"Cache-Control": "no-store",
+		"Referrer-Policy": "no-referrer",
+		"X-Content-Type-Options": "nosniff",
+		"Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+	} });
+}
+const NAMES = {
+	zerodha: "Zerodha",
+	upstox: "Upstox"
+};
+async function broker(req, env, url, mine, cors) {
+	const near = req.cf?.country === "IN" ? void 0 : { locationHint: "apac" }, path = url.pathname;
+	const vault = async (at, m) => (await env.BROKER.get(env.BROKER.idFromName("owner"), near).fetch(new Request("https://vault" + at, {
+		method: "POST",
+		body: JSON.stringify(m)
+	}))).json();
+	const say = (o, status = 200) => Response.json({
+		...o,
+		now: Date.now()
+	}, {
+		status,
+		headers: {
+			...cors,
+			"Cache-Control": "no-store",
+			"X-Maarg": "own"
+		}
+	}), no = (code, msg, status = 400) => say({
+		ok: false,
+		code,
+		msg
+	}, status);
+	if (path.startsWith("/broker/back/")) {
+		const b = path.slice(13), r = await vault("/back", { q: {
+			b,
+			q: Object.fromEntries([...url.searchParams].slice(0, 20))
+		} }), at = env.SITES.split(" ").some((x) => r.site === x || r.site.startsWith(x + "/")) ? r.site : "";
+		return backPage(r.ok, NAMES[b] ?? "The broker", at);
+	}
+	if (req.method === "OPTIONS") return new Response(null, {
+		status: mine ? 204 : 403,
+		headers: {
+			...cors,
+			"Access-Control-Allow-Methods": "POST",
+			"Access-Control-Allow-Headers": "authorization, content-type, x-maarg-key",
+			"Access-Control-Max-Age": "7200"
+		}
+	});
+	if (!mine) return no("site", "This website may not connect.", 403);
+	if (path === "/broker/stream") {
+		if (req.headers.get("Upgrade") !== "websocket") return no("stream", "This address is for live prices.", 426);
+		const w = await vault("/take", { q: { code: url.searchParams.get("c") } });
+		if (!w) return no("wire", "This door is closed.", 403);
+		const S = SERVERS[w.b];
+		let c = S.stream(w.k, w.s);
+		if (S.found) {
+			const r = await fetch(c.url, asked(c)), u = r.ok ? S.found(await r.json()) : null;
+			c = u ? {
+				url: u.replace(/^wss:/, "https:"),
+				method: "GET",
+				headers: {}
+			} : null;
+		}
+		if (!c) return no("stream", "The broker gave no stream.", 502);
+		const up = await fetch(c.url, { headers: {
+			...c.headers,
+			Upgrade: "websocket"
+		} });
+		return up.webSocket ? new Response(null, {
+			status: 101,
+			webSocket: up.webSocket
+		}) : no("stream", `The broker did not open its stream (${up.status}).`, 502);
+	}
+	if (path !== "/broker" || req.method !== "POST") return no("path", "MAARG live server", 404);
+	const text = await req.text();
+	let q;
+	try {
+		q = text.length > 2e4 ? null : JSON.parse(text);
+	} catch {
+		q = null;
+	}
+	if (!q || typeof q !== "object") return no("words", "MAARG does not understand this.");
+	const pass = (req.headers.get("Authorization") ?? "").replace(/^Bearer /, ""), key = req.headers.get("X-Maarg-Key") ?? "";
+	if (q.op === "enter") return say(await vault("/enter", { q: await (await env.LIVE.get(env.LIVE.idFromName("maarg"), near).fetch(new Request("https://hall/who", {
+		method: "POST",
+		body: String(q.t ?? "").slice(0, 2e3)
+	}))).json() }));
+	if (q.op !== "data") return say(await vault("/serve", {
+		pass,
+		key,
+		q: {
+			...q,
+			back: `${url.origin}/broker/back/${String(q.b ?? "")}`
+		}
+	}));
+	const a = await vault("/give", {
+		pass,
+		key,
+		q: { b: q.b }
+	});
+	if (!a.ok) return say(a);
+	const c = SERVERS[String(q.b)].ask(a.k, a.s, String(q.w ?? ""), q.q ?? {});
+	if (!c || c.method !== "GET") return no("ask", "This cannot be asked.");
+	let r;
+	try {
+		r = await fetch(c.url, asked(c));
+	} catch {
+		return no("offline", "The broker did not answer.", 504);
+	}
+	return new Response(r.body, {
+		status: r.status >= 300 && r.status < 400 ? 502 : r.status,
+		headers: {
+			...cors,
+			"Content-Type": r.headers.get("Content-Type") ?? "text/plain",
+			"Cache-Control": "no-store",
+			"X-Maarg": "broker"
+		}
+	});
+}
 var worker_default = { async fetch(req, env) {
-	const path = new URL(req.url).pathname, from = req.headers.get("Origin") ?? "", mine = env.SITES.split(" ").includes(from), cors = {
+	const url = new URL(req.url), path = url.pathname, from = req.headers.get("Origin") ?? "", mine = env.SITES.split(" ").includes(from), cors = {
 		"Access-Control-Allow-Origin": mine ? from : env.SITES.split(" ")[0],
 		Vary: "Origin"
 	};
+	if (path === "/broker" || path.startsWith("/broker/")) return env.BROKER ? broker(req, env, url, mine, {
+		...cors,
+		"Access-Control-Expose-Headers": "X-Maarg"
+	}) : new Response("MAARG live server", {
+		status: 404,
+		headers: cors
+	});
 	if (path !== "/live" && path !== "/status") return new Response("MAARG live server", { headers: cors });
 	const near = req.cf?.country === "IN" ? void 0 : { locationHint: "apac" }, hall = env.LIVE.get(env.LIVE.idFromName("maarg"), near);
 	if (path === "/status") {
@@ -10986,4 +11600,4 @@ var worker_default = { async fetch(req, env) {
 	});
 	return mine ? hall.fetch(req) : new Response("This website may not connect.", { status: 403 });
 } };
-export { Live, worker_default as default };
+export { Broker, Live, worker_default as default };

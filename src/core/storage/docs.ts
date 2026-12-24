@@ -3,7 +3,7 @@
 // Before any migration, the original is copied to backups/ so nothing is ever lost.
 import type { Envelope, Store } from './Store';
 
-export const APP_VERSION = '0.56.0';
+export const APP_VERSION = '0.57.0';
 
 export interface DocDef<T> {
   schema: string;
@@ -46,12 +46,13 @@ export async function keepDoc<T>(store: Store, def: DocDef<T>, path: string, dat
   await store.keep?.(path, { schema: def.schema, version: def.version, savedAt: now(), app: APP_VERSION, data });
 }
 
-/** One JSON file with every document: a manual backup the user can keep anywhere. */
+/** One JSON file with every document: a manual backup the user can keep anywhere. The key to the lock of his broker's keys stays out of it (0.57.0): such a file is passed on easily. */
+const PRIVATE = 'broker/';
 export interface BackupFile { kind: 'nifty-terminal-backup'; app: string; exportedAt: string; docs: Record<string, Envelope> }
 
 export async function exportAll(store: Store): Promise<BackupFile> {
   const docs: Record<string, Envelope> = {};
-  for (const p of await store.list('')) { const e = await store.get(p); if (e) docs[p] = e; }
+  for (const p of await store.list('')) { if (p.startsWith(PRIVATE)) continue; const e = await store.get(p); if (e) docs[p] = e; }
   return { kind: 'nifty-terminal-backup', app: APP_VERSION, exportedAt: new Date().toISOString(), docs };
 }
 
@@ -59,7 +60,7 @@ export async function importAll(store: Store, file: BackupFile): Promise<number>
   if (file.kind !== 'nifty-terminal-backup') throw new Error('This is not a MAARG backup file.');
   let n = 0; const at = new Date().toISOString();                     // a restore is a new save: with its old time every other copy would look later (0.33.0)
   for (const [p, e] of Object.entries(file.docs)) {
-    if (p.startsWith('backups/')) continue;
+    if (p.startsWith('backups/') || p.startsWith(PRIVATE)) continue;
     const cur = await store.get(p);
     if (cur) await store.put(`backups/${p}@before-import@${new Date().toISOString().replace(/[:.]/g, '-')}`, cur);
     await store.put(p, { ...e, savedAt: at }); n++;

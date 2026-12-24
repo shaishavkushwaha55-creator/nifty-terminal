@@ -43,7 +43,7 @@ interface Props {
   /** A break with a countdown between two sessions of SIM, or none (0.35.1). */
   timer: boolean; /** the time zone of all times on the screen (0.39.0) */ zone: string; /** changes when amounts are written another way (0.55.0) */ money: string; onZone: (zone: string) => void; onTimer: (on: boolean) => void;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
-  multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } | null;
+  multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string; /** the real market, through a broker (0.57.0): only to look at */ real?: true } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
   follow?: Following | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
@@ -57,7 +57,7 @@ interface Props {
   /** The shortcuts window, go to date, save the chart as an image (0.29.0). */
   onHelp: () => void; onGoTo: () => void; onSnapshot: () => void;
   /** Bar Replay (0.27.0): its controls, and the live market behind it. feed, src and ds are the replay's while it is on. */
-  replay: ReplayCtl; behind: { spot: number; open: number; pnl: number };
+  replay: ReplayCtl; /** false: real prices whose minutes are not here yet (0.57.0) */ canReplay: boolean; behind: { spot: number; open: number; pnl: number };
   /** Quick marks when the replay stops at a target or a stop (0.28.0). */
   marks?: MarkBook;
   chartRef: React.MutableRefObject<Chart | null>;
@@ -414,16 +414,16 @@ export function ChartPanel(p: Props) {
         </div>
         <TypeMenu flow={flow} value={viewOf(act).type} onPick={t => p.onChart(act === 1 ? { type2: t } : { type: t })} />
         <button className={'tb ind-btn' + (inds.length || p.chart.vwap || p.chart.volume ? ' on' : '')} aria-haspopup="dialog" onClick={() => setIndWin(true)} title="Indicators: averages, levels, volume profile, RSI, MACD…">{FX_ICON}<span>Indicators</span></button>
-        <button className={'tb rp-btn' + (p.replay.state !== 'off' ? ' on' : '')} aria-pressed={p.replay.state !== 'off'} onClick={p.replay.toggle} aria-label="Bar Replay"
-          title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
+        {p.canReplay && <button className={'tb rp-btn' + (p.replay.state !== 'off' ? ' on' : '')} aria-pressed={p.replay.state !== 'off'} onClick={p.replay.toggle} aria-label="Bar Replay"
+          title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : p.multi?.real ? 'Bar Replay: go back to any past candle of the last year and let it form again. To look and to plan, without an account' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5v14L2.5 12zM20.5 5v14L12 12z" /></svg><span className="rp-lbl">Replay</span>
-        </button>
+        </button>}
         </div>
         <div className="ct-sim">
         {p.replay.src ? null : p.multi ? (
-          <div className="sim-ctl" role="group" aria-label="Multiplayer market">
-            <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + ' multi'} role="status" aria-label={'Multiplayer ' + p.multi.text}>
-              <i aria-hidden="true" />MULTI {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} />{p.multi.extra && <b className="x-speed">{p.multi.extra}</b>}</> : p.multi.text}
+          <div className="sim-ctl" role="group" aria-label={p.multi.real ? 'Real market' : 'Multiplayer market'}>
+            <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + (p.multi.real ? ' real' : ' multi')} role="status" aria-label={(p.multi.real ? 'Real market ' : 'Multiplayer ') + p.multi.text}>
+              <i aria-hidden="true" />{p.multi.real ? 'REAL' : 'MULTI'} {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} />{p.multi.extra && <b className="x-speed">{p.multi.extra}</b>}</> : p.multi.text}
             </span>
           </div>
         ) : p.follow ? (
@@ -530,7 +530,7 @@ export function ChartPanel(p: Props) {
             Timeframe <b className="mono">{ivText}</b>
             <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : 'Minutes (3, 5, 75), hours (1H), D, W, M'}</span>
           </div>)}
-        {p.session.market === 'closed' && p.multi && !p.replay.src && (
+        {p.session.market === 'closed' && p.multi && !p.multi.real && !p.replay.src && (
           <div className="closed-chip" role="status"><b>{/^(MARKET )?CLOSED|^Starts/.test(p.multi.text) ? 'Market closed' : /^RECONN/.test(p.multi.text) ? 'No connection' : 'No trading now'}</b><span className="muted">{/^RECONN/.test(p.multi.text) ? 'trying again…' : opensWords(p.multi.text)}</span></div>
         )}
         {p.session.market === 'closed' && !p.multi && (
@@ -549,7 +549,7 @@ export function ChartPanel(p: Props) {
           <span className="db-sep v" /><button className="rb-go" onClick={p.onGoTo} aria-label="Go to date" title={`Go to date${keyText('goto') ? ` (${keyText('goto')})` : ''}`}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M9 15h6M12.5 12.5L15 15l-2.5 2.5" /></svg></button>
           <span className="spacer" />
           {lookOf(p.chart.look).quick && p.src.fx && (() => { const q = p.src.quote({ type: 'FUT' }); return <>{([['buyce', 'Buy', q.ask, 'up'], ['buype', 'Sell', q.bid, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: ${t.toLowerCase()} ${p.src.def.name} at market${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{t} <b className="mono">{v.toLocaleString('en-IN')}</b></button>)}</>; })()}
-          {lookOf(p.chart.look).quick && !p.src.fx && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}><span className="rb-w">Buy </span>{ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
+          {lookOf(p.chart.look).quick && !p.src.fx && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={p.multi?.real ? `Choose the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}: its bid, ask and Greeks, and the next patch plans with it. MAARG sends no order.` : `Fill the order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{!p.multi?.real && <span className="rb-w">Buy </span>}{ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
           <span className="spacer" />
           {([['percent', '%', 'Percent scale: change since the first candle on the screen'], ['log', 'log', 'Logarithmic scale']] as const).map(([m, l, t]) => <button key={m} className={'rb-sc' + (lookOf(p.chart.look).scale === m ? ' on' : '')} aria-pressed={lookOf(p.chart.look).scale === m} title={t} onClick={() => p.onChart({ look: { ...p.chart.look, scale: lookOf(p.chart.look).scale === m ? 'linear' : m } })}>{l}</button>)}
           <button className="rb-auto" aria-label="Automatic price scale" title="Automatic price scale: all candles on the screen are in sight (double-click the price axis)" onClick={() => charts.current[act]?.autoScale()}>auto</button>

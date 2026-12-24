@@ -9,6 +9,7 @@ export interface TradeFile {
   /** the moment it was read (ms) */ id: number; /** '': read before 0.55.0, which did not keep the name */ name: string; /** the portfolio it was read into */ pf: string;
   /** its fills: contract → day (yyyymmdd) → their numbers, joined by | */ fills: Record<string, Record<string, string>>;
   /** its trades, when each of its lines was a whole trade */ ids: number[];
+  /** 0.57.0: no file, but the trades of one day that came from his broker by themselves (core/real/today.ts) */ day?: true;
 }
 export const TRADE_FILE: DocDef<TradeFile> = { schema: 'trade-file', version: 1, defaults: () => ({ id: 0, name: '', pf: 'main', fills: {}, ids: [] }), migrations: {} };
 export const filesPrefix = 'journal/real-files/';

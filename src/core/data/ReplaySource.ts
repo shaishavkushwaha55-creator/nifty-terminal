@@ -28,7 +28,7 @@ export class ReplaySource extends SimSource {
 
   constructor(readonly parent: SimSource, capital: number) {
     super(parent.seed, undefined, null, makeReplay(parent.mk, { capital, lot: parent.mk.A.lot }) as unknown as Market);
-    this.rm = this.mk as unknown as ReplayMarket;
+    this.rm = this.mk as unknown as ReplayMarket; this.rm.onShift(n => { if (this.going) this.going.to += n; this.leg = null; });      // older real candles came in front (0.57.0)
   }
 
   // ----- the clock: a finished minute reads as the next minute's :00, one in progress as its own seconds -----

@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.56.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.57.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -8,7 +8,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 |---|---|---|
 | Trade / Journal | Keep | Do hi kaam: trade karna, trade se seekhna. |
 | NIFTY ka daam aur % | Keep | Sabse pehle yahi dekha jaata hai. |
-| REAL · SIM · MULTI | Keep | Kis market mein hoon, hamesha saamne. REAL Kite ke saath khulega. |
+| REAL · SIM · MULTI | Keep | Kis market mein hoon, hamesha saamne. REAL mein asli charts, aur broker judne par asli NIFTY. |
 | Paper balance | Improve ✓ | Ab charges ke baad ka paisa. Jiske paas account nahi (Master bina role), use dikhta nahi. |
 | Drive ka status | Keep | Batata hai ki kaam save hua ya nahi. |
 | Competition ka nishaan | Improve ✓ | Naya: chhota sa, sirf tab jab competition ho ya koi request baaki ho. |
@@ -63,7 +63,12 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 |---|---|---|
 | Search bar, Ctrl+K (0.53.0) | Naya ✓ | NIFTY, NAS100, competitions, "24100 pe" jaisa option aur real charts ek hi jagah se khulte hain. Option chunne par sirf ticket bharta hai, order nahi jaata. |
 | REAL: asli charts (0.53.0) | Naya ✓ | NAS100, gold, oil, forex, crypto live; US shares 15 minute purane; SENSEX aur Indian shares din ki candle. TradingView ka chart, sirf dekhne ke liye. |
-| REAL mein NIFTY | Intezaar | NSE free chart ko apne prices dikhane nahi deta. Broker ka data judte hi yahin khulega. |
+| REAL mein NIFTY (0.57.0) | Naya ✓ | Aapke broker (Zerodha ya Upstox) se asli NIFTY: MAARG ka hi chart, aapki drawings, patch asli premium ke saath. Sirf dekhne ke liye. |
+| REAL: Chain (0.57.0) | Naya ✓ | Exchange ki asli option chain: OI, Volume, IV, Greeks. Strike dabane par uska bid, ask aur quantity. |
+| REAL: Account (0.57.0) | Naya ✓ | Broker par khaali paisa, positions, aaj ke trades. Sirf padhta hai, order bhejne ka koi button nahi. |
+| Aaj ke trades khud Journal mein (0.57.0) | Naya ✓ | CSV lane ki zaroorat nahi. Baad mein wahi tradebook padho to kuch do baar nahi aata. Band bhi kar sakte ho. |
+| REAL mein "Buy" button | Remove ✓ | MAARG order nahi bhejta, to "Buy" likhna jhooth hota. Wahi button ab strike chunta hai; patch par "Copy the contract" hai. |
+| REAL mein Bar Replay (0.57.0) | Naya ✓ | Ek saal ki asli candles dobara banti hain. Account nahi hai (NSE mana karta hai), uski jagah "Patches" batata hai ki har patch ka kya hua: target ya stop, points, ₹. |
 | MULTI/SIM ka price jab REAL khula ho | Remove ✓ | Asli chart ke upar simulated price dikhna uljhan karta. |
 
 ## Journal

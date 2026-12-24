@@ -16,8 +16,9 @@ import { REPLAY, replayPrefix, type ReplayDoc } from '../core/storage/schemas';
 import { netOf } from '../core/journal';
 import { replayBook, type ReplayBook } from '../core/replayJournal';
 import { inr } from './format';
+import type { Kept } from '../core/real/kept';
 
-interface Session { id: string; created: string; startG: number; src: ReplaySource; ds: DrawingSet }
+interface Session { id: string; created: string; startG: number; src: ReplaySource; ds: DrawingSet; /** how its places in time are saved */ kept: Kept | null }
 export interface ReplayCtl {
   state: 'off' | 'pick' | 'on';
   src: ReplaySource | null; ds: DrawingSet | null; id: string;
@@ -52,7 +53,7 @@ export interface ReplayCtl {
 
 const hasNothing = (d: ReplayDoc) => { const p = d.paper as { orders?: unknown[]; trades?: unknown[] } | null; return !d.trades && !d.drawings.length && !(p?.orders?.length) && !(p?.trades?.length); };
 
-export function useReplay(o: { src: SimSource; store: Store; wk: string; capital: number; charges: boolean; onSwitch: () => void }): ReplayCtl {
+export function useReplay(o: { src: SimSource; store: Store; wk: string; capital: number; charges: boolean; onSwitch: () => void; /** real prices (0.57.0): their own kind of replay, and how its places in time are saved */ make?: (src: SimSource) => ReplaySource; kept?: Kept | null }): ReplayCtl {
   const [cur, setCur] = useState<Session | null>(null);
   const curRef = useRef(cur); curRef.current = cur;
   const [picking, setPicking] = useState(false);
@@ -69,12 +70,12 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   const tf = useRef<TF>(5);
   const opt = useRef(o); opt.current = o;
   /** Only for finding minutes (which candle, which day); it never moves. */
-  const probe = useMemo(() => makeReplay(o.src.mk, { capital: 1 }), [o.src]);
+  const probe = useMemo(() => makeReplay(o.src.mk, { capital: 1 }), [o.src]); useEffect(() => () => probe.leave(), [probe]);
 
   // ----- saving -----
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0);
-  const docOf = (s: Session): ReplayDoc => { const st = s.src.save(); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: s.startG, g: st.g, ...(st.k ? { k: st.k } : {}), lockG: st.lockG, capital: s.src.mk.A.cash0 as number, paper: st.paper,
-    drawings: s.ds.every(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
+  const docOf = (s: Session): ReplayDoc => { const st = s.src.save(), t = (g: number) => (s.kept ? s.kept.ms(g) : g); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: t(s.startG), g: t(st.g), ...(st.k ? { k: st.k } : {}), lockG: st.lockG == null ? null : t(st.lockG), capital: s.src.mk.A.cash0 as number, paper: st.paper,
+    drawings: s.kept ? s.ds.every().map(s.kept.out) : s.ds.every(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label() }; };
   const write = useCallback(async (s: Session | null = curRef.current) => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (!s) return;
@@ -107,16 +108,16 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
 
   // ----- a session -----
   const open = useCallback((j: number, doc?: ReplayDoc) => {
-    const last = curRef.current, { src, capital, store, wk } = opt.current; last?.src.pause();
+    const last = curRef.current, { src, capital, store, wk, make, kept = null } = opt.current, at = (t: number) => (kept ? kept.g(t) : t); last?.src.pause(); last?.src.rm.leave();
     const id = doc ? doc.id : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     void (async () => {
       if (last) await write(last);
       const old = allRef.current.filter(d => d.id !== id && hasNothing(d));      // earlier tries with no trade and no drawing are not worth keeping
       if (!doc && old.length) { setAll(allRef.current.filter(d => !old.includes(d))); for (const d of old) await store.remove(replayPrefix(wk) + d.id).catch(() => undefined); }
     })();
-    const rs = new ReplaySource(src, doc ? doc.capital : capital), ds = new DrawingSet();
-    if (doc) { ds.load(doc.drawings, doc.folders); rs.load({ g: doc.g, k: doc.k, lockG: doc.lockG, paper: doc.paper }); } else rs.rm.seek(j);
-    const s: Session = { id, created: doc ? doc.created : new Date().toISOString(), startG: doc ? doc.startG : rs.rm.S.cursor, src: rs, ds };
+    const rs = make ? make(src) : new ReplaySource(src, doc ? doc.capital : capital), ds = new DrawingSet();
+    if (doc) { ds.load(kept ? doc.drawings.map(kept.in) : doc.drawings, doc.folders); rs.load({ g: at(doc.g), k: doc.k, lockG: doc.lockG == null ? null : at(doc.lockG), paper: doc.paper }); } else rs.rm.seek(j);
+    const s: Session = { id, created: doc ? doc.created : new Date().toISOString(), startG: doc ? at(doc.startG) : rs.rm.S.cursor, src: rs, ds, kept };
     rs.tf = () => tf.current as ReplayTf;
     rs.onExit = (t: ClosedTrade[]) => {
       const net = t.reduce((a, x) => a + netOf(x, opt.current.charges), 0);
@@ -140,8 +141,8 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   }, [open, probe]);
 
   // another market (a new one, or this one opened again): its replay belongs to the old copy
-  useEffect(() => () => { const s = curRef.current; if (s) { s.src.pause(); void write(s); curRef.current = null; } }, [write]);
-  useEffect(() => { const s = curRef.current; if (s && s.src.parent !== o.src) { s.src.pause(); curRef.current = null; setCur(null); setPicking(false); } }, [o.src]);
+  useEffect(() => () => { const s = curRef.current; if (s) { s.src.pause(); s.src.rm.leave(); void write(s); curRef.current = null; } }, [write]);
+  useEffect(() => { const s = curRef.current; if (s && s.src.parent !== o.src) { s.src.pause(); s.src.rm.leave(); if (s.kept) void write(s); curRef.current = null; setCur(null); setPicking(false); } }, [o.src]);
 
   // ----- the journal, and other devices -----
   const closedNow = cur ? cur.src.closedTrades().length : 0;
@@ -159,7 +160,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     if (s?.id === id) {                                          // the same replay went on elsewhere: this screen takes it over, unless it is moving itself
       if (!d || s.src.playing || timer.current) return true;
       quiet.current = true;
-      try { s.src.load({ g: d.g, k: d.k, lockG: d.lockG, paper: d.paper }); s.ds.load(d.drawings, d.folders); bump(); } finally { quiet.current = false; }
+      try { const k = s.kept, t = (x: number) => (k ? k.g(x) : x); s.src.load({ g: t(d.g), k: d.k, lockG: d.lockG == null ? null : t(d.lockG), paper: d.paper }); s.ds.load(k ? d.drawings.map(k.in) : d.drawings, d.folders); bump(); } finally { quiet.current = false; }
       setNote({ good: true, text: 'Moved on from another device.' });
     }
     if (d) putDoc({ ...REPLAY.defaults(), ...d }); else setAll(allRef.current.filter(x => x.id !== id));
@@ -168,11 +169,11 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
 
   const candle = (j: number) => probe.candleEnd(tf.current as ReplayTf, Math.max(probe.FIRST, j));
   const close = () => {
-    const s = curRef.current; if (s) { s.src.pause(); void write(s); }
+    const s = curRef.current; if (s) { s.src.pause(); s.src.rm.leave(); void write(s); }
     curRef.current = null; setCur(null); setPicking(false); setNote(null); setAsk(null); if (s) o.onSwitch();
   };
   const mk = o.src.mk, L = probe.last();
-  const range = useMemo(() => ({ first: mk.dayOf(mk.M[probe.FIRST].g), last: mk.dayOf(mk.M[L].g), open: mk.clock(mk.M[L].d * mk.DAY), close: mk.clock(mk.M[L].d * mk.DAY + mk.DAY - 1, 60) }), [probe, mk.M[L].d, shownZone()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const range = useMemo(() => ({ first: mk.dayOf(mk.M[probe.FIRST].g), last: mk.dayOf(mk.M[L].g), open: mk.clock(mk.M[L].d * mk.DAY), close: mk.clock(mk.M[L].d * mk.DAY + mk.DAY - 1, 60) }), [probe, mk.M[0].g, mk.M[L].d, shownZone()]); // eslint-disable-line react-hooks/exhaustive-deps
   return {
     state: cur ? (picking ? 'pick' : 'on') : picking ? 'pick' : 'off',
     src: cur?.src ?? null, ds: cur?.ds ?? null, id: cur?.id ?? '', key,

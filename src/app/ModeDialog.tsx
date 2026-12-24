@@ -29,13 +29,14 @@ interface Props {
   onMaster: () => void;
   onClose: () => void;
   /** The search, and the real charts (0.53.0). */ onSearch: () => void; onReal: () => void; /** a real chart is on the screen */ real: boolean;
+  /** Real NIFTY through a broker (0.57.0): what it says now, and the window about the broker (the owner only). */ nifty: { state: string; on: boolean; open: () => void; broker?: () => void };
 }
 
 /** The new gatekeeper file, served next to the website, for the "Copy" button. */
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose, onSearch, onReal, real }: Props) {
+export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose, onSearch, onReal, real, nifty }: Props) {
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
@@ -89,10 +90,12 @@ export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaste
             </>)}
           </section>
           <section className={'mode-card' + (real ? ' on' : '')} aria-label="Real market">
-            <div className="mode-head"><b>REAL</b><span className="pill open">{real ? 'You are here' : 'Charts, to look at'}</span></div>
-            <p>Real prices of NAS100, gold, oil, forex, crypto and shares, as charts by TradingView. Orders, patches and drawings of MAARG work in SIM and MULTI.</p>
+            <div className="mode-head"><b>REAL</b><span className="pill open">{real ? 'You are here' : 'Only to look at'}</span></div>
+            <div className="mode-comp"><span><b>NIFTY 50</b><br /><small className="muted">{nifty.state}</small></span><span className="row-gap tight">{nifty.broker && <button className="btn" onClick={() => { onClose(); nifty.broker!(); }}>Broker</button>}<button className={'btn' + (nifty.on ? ' primary' : '')} onClick={() => { onClose(); nifty.open(); }}>Open</button></span></div>
+            <p className="muted small">With its option chain, your drawings, patches and alerts, and your own trades from the broker. MAARG only reads there: orders are sent at the broker. No paper trading on real prices: the exchange does not allow it.</p>
+            <p className="muted small"><b>Replay:</b> NIFTY’s real candles of the last year, to plan with patches.</p>
+            <p>NAS100, gold, oil, forex, crypto and shares: charts by TradingView, to look at.</p>
             {!real && <button className="btn primary" onClick={() => { onClose(); onReal(); }}>Open real charts</button>}
-            <p className="muted small"><b>NIFTY and your own orders: not connected yet.</b> NSE does not let free charts show its prices. Live NIFTY, its option chain, real orders and a Replay of real candles open here when a broker is connected, for example Zerodha's Kite Connect. Kite sends the 5 best bids and asks and no list of single trades, so order flow and heatmap will be marked as estimates.</p>
           </section>
         </div>
       </div>

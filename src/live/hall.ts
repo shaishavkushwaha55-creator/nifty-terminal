@@ -9,7 +9,7 @@
 import { Keeper, type Disk, type Meta } from '../core/arena/keeper';
 import type { ArenaHost, Cursor, Reply, Who } from '../core/arena/host';
 
-export const LIVE_VERSION = 5;
+export const LIVE_VERSION = 6;
 export interface Store { get(k: string): string | null; put(k: string, v: string): void; del(k: string): void; keys(prefix: string): string[] }
 export interface Sock { send(text: string): void; close(code?: number, reason?: string): void }
 /** What the hall needs from the place it stands on. */
@@ -82,6 +82,8 @@ export class Hall {
     s.w = w; let pass = m.p as string; if (typeof m.p !== 'string') { pass = this.g.hex(32); this.g.store.put('pass/' + pass, JSON.stringify({ w, x: this.g.now() + PASS_MS })); }
     const cups = this.keeper.cups(w, this.g.now()); s.cups = JSON.stringify(cups); this.say(s.sock, { in: { uid: w.uid, name: w.name, admin: w.admin }, pass, v: LIVE_VERSION, cups });
   }
+  /** Whose ticket this is, for the broker's part of this server (0.57.0). It is used up by the question. */
+  async who(t: string): Promise<Who | null> { return this.ticket(t); }
   private known(p: string): Who | null { const v = /^[0-9a-f]{32}$/.test(p) ? this.g.store.get('pass/' + p) : null, x = v ? JSON.parse(v) as { w: Who; x: number } : null; if (x && x.x < this.g.now()) { this.g.store.del('pass/' + p); return null; } return x?.w ?? null; }
   /** <what it says>.<signature>: only the gatekeeper can write one, and it opens the door once. */
   private async ticket(t: string): Promise<Who | null> {
