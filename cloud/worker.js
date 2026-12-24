@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build 07bb792211722110
+// build d7937e35f3c47ea0
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;
@@ -54,7 +54,8 @@ const zerodha = {
 				"X-Kite-Version": "3",
 				"User-Agent": AGENT
 			}
-		})
+		}),
+		plain: (w) => /checksum/i.test(w) ? "The API secret does not belong to this API key. Copy it once more from your app at Zerodha." : /api_key/i.test(w) ? "Zerodha does not know this API key. Copy it once more from your app there." : null
 	},
 	knock: {
 		url: KITE + "/user/profile",
@@ -103,13 +104,13 @@ const KEY = /^[A-Z]{2,4}_[A-Z]{2,6}\|[A-Za-z0-9 &.-]{1,40}$/;
 const SERVERS = {
 	zerodha,
 	upstox: {
-		fields: { token: /^[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}$/ },
+		fields: { token: /^[\w.~+/=-]{40,4000}$/ },
 		lasting: (k, now) => {
-			const a = inside(k.token), x = Number(a?.exp) * 1e3;
+			const a = inside(k.token), x = Number(a?.exp) * 1e3 || now + 365 * DAY$2;
 			return x > now ? {
 				t: k.token,
 				x,
-				u: String(a.sub ?? ""),
+				u: String(a?.sub ?? ""),
 				n: ""
 			} : null;
 		},
@@ -10640,7 +10641,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 6,
+			version: 7,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10759,7 +10760,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 6
+				v: 7
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10787,7 +10788,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 6,
+			v: 7,
 			cups
 		});
 	}
@@ -11208,7 +11209,10 @@ var Vault = class {
 				return no("offline", "The broker did not answer. Log in once more.");
 			}
 			const s = a.status === 200 ? S.login.opened(read(a.text), now) : null;
-			if (!s) return no("refused", wordsOf(a.text) || `The broker refused the login (${a.status}).`);
+			if (!s) {
+				const w = wordsOf(a.text);
+				return no("refused", S.login.plain?.(w) ?? (w || `The broker refused the login (${a.status}).`));
+			}
 			await this.keep(key, "sess/" + b, s, {
 				x: s.x,
 				u: s.u,
@@ -11465,6 +11469,15 @@ const NAMES = {
 	zerodha: "Zerodha",
 	upstox: "Upstox"
 };
+function shut(status) {
+	const [client, server] = Object.values(new globalThis.WebSocketPair());
+	server.accept();
+	server.close(4e3 + (status >= 400 && status < 600 ? status : 502), "no live prices");
+	return new Response(null, {
+		status: 101,
+		webSocket: client
+	});
+}
 async function broker(req, env, url, mine, cors) {
 	const near = req.cf?.country === "IN" ? void 0 : { locationHint: "apac" }, path = url.pathname;
 	const vault = async (at, m) => (await env.BROKER.get(env.BROKER.idFromName("owner"), near).fetch(new Request("https://vault" + at, {
@@ -11511,13 +11524,13 @@ async function broker(req, env, url, mine, cors) {
 		let c = S.stream(w.k, w.s);
 		if (S.found) {
 			const r = await fetch(c.url, asked(c)), u = r.ok ? S.found(await r.json()) : null;
-			c = u ? {
+			if (!u) return shut(r.status);
+			c = {
 				url: u.replace(/^wss:/, "https:"),
 				method: "GET",
 				headers: {}
-			} : null;
+			};
 		}
-		if (!c) return no("stream", "The broker gave no stream.", 502);
 		const up = await fetch(c.url, { headers: {
 			...c.headers,
 			Upgrade: "websocket"
@@ -11525,7 +11538,7 @@ async function broker(req, env, url, mine, cors) {
 		return up.webSocket ? new Response(null, {
 			status: 101,
 			webSocket: up.webSocket
-		}) : no("stream", `The broker did not open its stream (${up.status}).`, 502);
+		}) : shut(up.status);
 	}
 	if (path !== "/broker" || req.method !== "POST") return no("path", "MAARG live server", 404);
 	const text = await req.text();
@@ -11557,17 +11570,25 @@ async function broker(req, env, url, mine, cors) {
 	if (!a.ok) return say(a);
 	const c = SERVERS[String(q.b)].ask(a.k, a.s, String(q.w ?? ""), q.q ?? {});
 	if (!c || c.method !== "GET") return no("ask", "This cannot be asked.");
+	const stop = new AbortController(), late = setTimeout(() => stop.abort(), 25e3);
 	let r;
 	try {
-		r = await fetch(c.url, asked(c));
+		r = await fetch(c.url, {
+			...asked(c),
+			signal: stop.signal
+		});
 	} catch {
 		return no("offline", "The broker did not answer.", 504);
+	} finally {
+		clearTimeout(late);
 	}
+	const packed = r.headers.get("Content-Encoding");
 	return new Response(r.body, {
 		status: r.status >= 300 && r.status < 400 ? 502 : r.status,
 		headers: {
 			...cors,
-			"Content-Type": r.headers.get("Content-Type") ?? "text/plain",
+			"Content-Type": "text/plain; charset=utf-8",
+			...packed ? { "Content-Encoding": packed } : {},
 			"Cache-Control": "no-store",
 			"X-Maarg": "broker"
 		}

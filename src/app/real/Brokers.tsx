@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROKERS } from '../../core/broker/brokers';
 import type { BrokerError, Shown } from '../../core/broker/BrokerLink';
 import type { BrokerId } from '../../core/broker/types';
-import type { RealHub } from '../../core/real/RealHub';
+import { ASK_MS, type RealHub } from '../../core/real/RealHub';
 import { WD, clockText, dateText, shownZone, wallOf } from '../../core/time';
 
 /** Read on their own pages on 24 December 2026. */
@@ -14,20 +14,23 @@ const ABOUT: Record<BrokerId, { gives: ReactNode; steps: (back: string | null, c
     steps: (back, copy) => <ol className="bk-steps">
       <li>Open <a href="https://developers.kite.trade/" target="_blank" rel="noopener noreferrer">developers.kite.trade</a>, sign up there and press <b>Create new app</b>.</li>
       <li>Choose the kind (Connect or Personal), any name, and your Zerodha client ID. As <b>Redirect URL</b> write:{back ? <span className="bk-copy"><code>{back}</code><button type="button" className="btn small" onClick={() => copy(back)}>Copy</button></span> : ' (it stands here as soon as the live server has answered)'}</li>
-      <li>Open the app you made: its <b>API key</b> and <b>API secret</b> belong into the two fields here.</li>
+      <li>Open the app you made: its <b>API key</b> and <b>API secret</b> belong into the two fields here. If the page speaks of a static IP, leave it out: that is for sending orders, and MAARG sends none.</li>
       <li>After that, log in to Zerodha with the button here, once on every trading day. Zerodha ends each session at six in the morning.</li></ol>
   },
   upstox: {
     gives: <>Its <b>Analytics token</b> is free, can only read, and lasts a year: live NIFTY, candles since 2022 and the option chain. No daily login. Your trades at Upstox are not read.</>,
     steps: () => <ol className="bk-steps">
       <li>You need an account at Upstox. Open <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener noreferrer">account.upstox.com, Developer Apps</a>.</li>
-      <li>Choose <b>Analytics</b> and press <b>Generate Token</b>.</li>
-      <li>Copy the token into the field here. In a year you make a new one.</li></ol>
+      <li>Choose <b>Analytics</b>, press <b>Generate Token</b> and then <b>Confirm</b>.</li>
+      <li>Copy it with the copy sign beside it, because the page shows only its beginning, and put it into the field here. In a year you make a new one.</li></ol>
   }
 };
 /** "until Fri 06:00", "until 24 Dec 2027" */
 const until = (ms: number, now: number) => { const w = wallOf(shownZone(), ms); return ms - now < 7 * 86_400_000 ? `until ${WD[w.wd]} ${clockText(ms)}` : `until ${dateText(ms, true)}`; };
-const WRONG: Record<string, string> = { key: 'This does not look like an API key: letters and digits, 8 or more.', secret: 'This does not look like an API secret: letters and digits, 16 or more.', token: 'This does not look like a token: it has three long parts with dots between them.' };
+const WRONG: Record<string, string> = { key: 'This does not look like an API key: letters and digits, 8 or more.', secret: 'This does not look like an API secret: letters and digits, 16 or more.', token: 'This does not look like the Analytics token: that is much longer, and has no spaces.' };
+
+/** Why the prices come by asking, and what he can do about it. A browser is not told more than that the line did not open. */
+export function slowText(hub: RealHub): string { const i = hub.who ? BROKERS[hub.who] : null; return i ? `The live line to ${i.name} is not open, so MAARG asks every ${ASK_MS / 1000} seconds. ${i.name} opens ${i.lines} lines at the same time: MAARG on your other screens may have them.` : ''; }
 
 export function Brokers({ hub, onNote }: { hub: RealHub; onNote: (text: string) => void }) {
   const [open, setOpen] = useState<BrokerId | null>(null), [busy, setBusy] = useState<string | null>(null), [err, setErr] = useState<{ b: string; text: string } | null>(null), [wait, setWait] = useState<BrokerId | null>(null), [sure, setSure] = useState<string | null>(null), live = useRef(true);
@@ -46,6 +49,7 @@ export function Brokers({ hub, onNote }: { hub: RealHub; onNote: (text: string) 
     return (<section key={b} className={'bk-one' + (on ? ' on' : '')} aria-label={i.name}>
       <header><h3>{i.name}</h3>{on ? <span className="pill open">Connected {until(s.until!, now)}</span> : has ? <span className="pill closed">{i.daily ? 'Not logged in today' : 'Not connected'}</span> : null}{on && hub.who === b && hub.src && <span className="pill rv">Prices from here</span>}{on && i.trades && (hub.phase === 'trades' || (hub.who && hub.who !== b)) && <span className="pill rv">Trades from here</span>}{on && (s.name || s.user) && <span className="muted small">{s.name || s.user}</span>}</header>
       {!has && <p>{ABOUT[b].gives}</p>}
+      {on && hub.who === b && hub.slow && hub.src?.awake && <p className="note" role="status">{slowText(hub)}</p>}
       {s.locked && <p className="note">Its keys are on the live server, but the key to their lock is no longer in your Google Drive. Type them in once more.</p>}
       {!form && <div className="row-gap tight">
         {has && !on && i.daily && <button type="button" className="btn primary" disabled={!!busy || wait === b} onClick={() => login(b)}>{wait === b ? `Waiting for ${i.name}…` : `Log in to ${i.name}`}</button>}
@@ -53,11 +57,11 @@ export function Brokers({ hub, onNote }: { hub: RealHub; onNote: (text: string) 
         {on && ready.length > 1 && hub.who !== b && <button type="button" className="btn small" onClick={() => void run(b, () => hub.prefer(b))}>Take prices from here</button>}
         {!has && <button type="button" className={'btn' + (ready.length ? '' : ' primary')} onClick={() => { setOpen(b); setErr(null); }}>Connect {i.name}</button>}
         {on && i.daily && <button type="button" className="btn small" disabled={!!busy} onClick={() => void run(b, () => hub.logout(b))}>Log out</button>}
-        {has && <button type="button" className="btn small" disabled={!!busy} onClick={() => { setOpen(b); setErr(null); }}>{i.fields.length > 1 ? 'Change the keys' : 'Another token'}</button>}
+        {has && <button type="button" className={'btn' + (!on && !i.daily ? ' primary' : ' small')} disabled={!!busy} onClick={() => { setOpen(b); setErr(null); }}>{i.fields.length > 1 ? 'Change the keys' : 'Another token'}</button>}
         {has && (sure === b ? <><span className="small">Take {i.name} out of MAARG?</span><button type="button" className="btn small danger" disabled={!!busy} onClick={() => { setSure(null); void run(b, () => hub.forget(b)).then(ok => { if (ok) onNote(`${i.name} is disconnected. Its keys are deleted from your live server.`); }); }}>Yes, delete the keys</button><button type="button" className="btn small" onClick={() => setSure(null)}>No</button></> : <button type="button" className="btn small" disabled={!!busy} onClick={() => setSure(b)}>Disconnect…</button>)}
         {has && s.hint && <span className="muted small mono">key {s.hint}…</span>}</div>}
       {wait === b && <p className="note" role="status">{i.name}'s page is open in another tab. Log in there; this page goes on by itself.</p>}
-      {form && <KeyForm b={b} knock={() => hub.knock(b)} busy={busy === b} steps={ABOUT[b].steps(hub.link.back(b), copy)} onCancel={s.locked ? undefined : () => setOpen(null)} onSave={f => run(b, () => hub.save(b, f)).then(ok => { if (ok) { setOpen(null); onNote(`${i.name}: ${i.daily ? 'the keys are saved. Now log in.' : 'connected.'}`); } return ok; })} />}
+      {form && <KeyForm b={b} knock={() => hub.knock(b)} busy={busy === b} steps={ABOUT[b].steps(hub.link.back(b), copy)} onCancel={s.locked ? undefined : () => setOpen(null)} onSave={f => run(b, () => hub.save(b, f)).then(ok => { if (ok) { setOpen(null); if (i.daily) onNote(`${i.name}: the keys are saved. Now log in.`); else if ((hub.brokers.find(x => x.id === b)?.until ?? 0) > hub.link.now()) onNote(`${i.name}: connected.`); } return ok; })} />}
       {err?.b === b && <p className="note err" role="alert">{err.text}</p>}
     </section>); })}</div>);
 }

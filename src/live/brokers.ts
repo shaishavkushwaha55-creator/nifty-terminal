@@ -14,7 +14,7 @@ export interface Server {
   /** What he typed in is a session by itself: it lasts for months and needs no login. */
   lasting?(k: Keys, now: number): Session | null;
   /** Otherwise: the broker's own login page, what the answer is called that it sends back, and how that becomes a session. */
-  login?: { page(k: Keys, state: string, back: string): string; code: string; trade(k: Keys, code: string, back: string, sha: (text: string) => Promise<string>): Promise<Call>; opened(a: any, now: number): Session | null; leave(k: Keys, s: Session): Call };
+  login?: { page(k: Keys, state: string, back: string): string; code: string; trade(k: Keys, code: string, back: string, sha: (text: string) => Promise<string>): Promise<Call>; opened(a: any, now: number): Session | null; leave(k: Keys, s: Session): Call; /** what the broker's words mean for him, when they are not plain (0.57.1) */ plain?(words: string): string | null };
   /** A question without any key, only to see whether the broker answers this server at all: he should know that before he pays for anything. */
   knock: Call;
   /** A question for data. null: there is no such question, or its words are wrong. */
@@ -39,7 +39,8 @@ const zerodha: Server = {
     page: (k, state) => `https://kite.zerodha.com/connect/login?v=3&api_key=${enc(k.key)}&redirect_params=${enc('state=' + state)}`, code: 'request_token',
     trade: async (k, code, _back, sha) => ({ url: KITE + '/session/token', method: 'POST', headers: { 'X-Kite-Version': '3', 'User-Agent': AGENT, 'Content-Type': 'application/x-www-form-urlencoded' }, body: `api_key=${enc(k.key)}&request_token=${enc(code)}&checksum=${await sha(k.key + code + k.secret)}` }),
     opened: (a, now) => (a?.data?.access_token ? { t: String(a.data.access_token), x: nextHour(now, 6), u: String(a.data.user_id ?? ''), n: String(a.data.user_name ?? a.data.user_shortname ?? '') } : null),      // by regulation it ends at 6 in the morning
-    leave: (k, s) => ({ url: `${KITE}/session/token?api_key=${enc(k.key)}&access_token=${enc(s.t)}`, method: 'DELETE', headers: { 'X-Kite-Version': '3', 'User-Agent': AGENT } })
+    leave: (k, s) => ({ url: `${KITE}/session/token?api_key=${enc(k.key)}&access_token=${enc(s.t)}`, method: 'DELETE', headers: { 'X-Kite-Version': '3', 'User-Agent': AGENT } }),
+    plain: w => (/checksum/i.test(w) ? 'The API secret does not belong to this API key. Copy it once more from your app at Zerodha.' : /api_key/i.test(w) ? 'Zerodha does not know this API key. Copy it once more from your app there.' : null)
   },
   knock: { url: KITE + '/user/profile', method: 'GET', headers: { 'X-Kite-Version': '3', 'User-Agent': AGENT } },
   ask(k, s, what, q) {
@@ -59,8 +60,8 @@ const zerodha: Server = {
 // Its "Analytics token" is made for this: it can only read, lasts a year and costs nothing. MAARG asks for that one and for no other, so there is no login here.
 const UP = 'https://api.upstox.com', KEY = /^[A-Z]{2,4}_[A-Z]{2,6}\|[A-Za-z0-9 &.-]{1,40}$/;
 const upstox: Server = {
-  fields: { token: /^[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}$/ },
-  lasting: (k, now) => { const a = inside(k.token), x = Number(a?.exp) * 1000; return x > now ? { t: k.token, x, u: String(a.sub ?? ''), n: '' } : null; },
+  fields: { token: /^[\w.~+/=-]{40,4000}$/ },      // its page does not say what the token looks like: long, without spaces. The number of an app, 36 letters and digits, is none (0.57.1)
+  lasting: (k, now) => { const a = inside(k.token), x = Number(a?.exp) * 1000 || now + 365 * DAY; return x > now ? { t: k.token, x, u: String(a?.sub ?? ''), n: '' } : null; },      // it says itself when it ends, or it lasts the year that Upstox promises
   knock: { url: UP + '/v2/user/profile', method: 'GET', headers: { Accept: 'application/json', 'User-Agent': AGENT } },
   ask(_k, s, what, q) {
     const get = (path: string): Call => ({ url: UP + path, method: 'GET', headers: { Accept: 'application/json', 'User-Agent': AGENT, Authorization: 'Bearer ' + s.t } });

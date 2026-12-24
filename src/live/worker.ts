@@ -80,6 +80,8 @@ function backPage(ok: boolean, name: string, site: string): Response {
     { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
 }
 const NAMES: Record<string, string> = { zerodha: 'Zerodha', upstox: 'Upstox' };
+/** No live prices: a browser cannot see why a connection was refused, so it is opened and closed with the broker's answer (0.57.1). 4429: too many lines at once; 4403: the session is over. */
+function shut(status: number): Response { const [client, server] = Object.values(new (globalThis as unknown as { WebSocketPair: new () => Record<string, ServerSocket> }).WebSocketPair()); server.accept(); server.close(4000 + (status >= 400 && status < 600 ? status : 502), 'no live prices'); return new Response(null, { status: 101, webSocket: client } as ResponseInit); }
 /** Everything below /broker. mine: the question comes from one of the websites that may connect. */
 async function broker(req: Request, env: Env, url: URL, mine: boolean, cors: Record<string, string>): Promise<Response> {
   const near = (req as unknown as { cf?: { country?: string } }).cf?.country === 'IN' ? undefined : { locationHint: 'apac' }, path = url.pathname;
@@ -91,8 +93,8 @@ async function broker(req: Request, env: Env, url: URL, mine: boolean, cors: Rec
   if (path === '/broker/stream') {
     // the stream of the broker is joined to the screen as it is: this worker sees neither side of it, and the screen never sees the address, which has the session in it
     if (req.headers.get('Upgrade') !== 'websocket') return no('stream', 'This address is for live prices.', 426); const w = await vault<{ b: string; k: Keys; s: Session } | null>('/take', { q: { code: url.searchParams.get('c') } }); if (!w) return no('wire', 'This door is closed.', 403);
-    const S = SERVERS[w.b]; let c: Call | null = S.stream(w.k, w.s); if (S.found) { const r = await fetch(c.url, asked(c)), u = r.ok ? S.found(await r.json()) : null; c = u ? { url: u.replace(/^wss:/, 'https:'), method: 'GET', headers: {} } : null; } if (!c) return no('stream', 'The broker gave no stream.', 502);
-    const up = await fetch(c.url, { headers: { ...c.headers, Upgrade: 'websocket' } }) as Response & { webSocket?: unknown }; return up.webSocket ? new Response(null, { status: 101, webSocket: up.webSocket } as ResponseInit) : no('stream', `The broker did not open its stream (${up.status}).`, 502);
+    const S = SERVERS[w.b]; let c = S.stream(w.k, w.s); if (S.found) { const r = await fetch(c.url, asked(c)), u = r.ok ? S.found(await r.json()) : null; if (!u) return shut(r.status); c = { url: u.replace(/^wss:/, 'https:'), method: 'GET', headers: {} }; }
+    const up = await fetch(c.url, { headers: { ...c.headers, Upgrade: 'websocket' } }) as Response & { webSocket?: unknown }; return up.webSocket ? new Response(null, { status: 101, webSocket: up.webSocket } as ResponseInit) : shut(up.status);
   }
   if (path !== '/broker' || req.method !== 'POST') return no('path', 'MAARG live server', 404);
   const text = await req.text(); let q: Record<string, unknown>; try { q = text.length > 20_000 ? null! : JSON.parse(text) as Record<string, unknown>; } catch { q = null!; } if (!q || typeof q !== 'object') return no('words', 'MAARG does not understand this.');
@@ -100,8 +102,9 @@ async function broker(req: Request, env: Env, url: URL, mine: boolean, cors: Rec
   if (q.op === 'enter') return say(await vault('/enter', { q: await (await env.LIVE.get(env.LIVE.idFromName('maarg'), near).fetch(new Request('https://hall/who', { method: 'POST', body: String(q.t ?? '').slice(0, 2_000) }))).json() }));
   if (q.op !== 'data') return say(await vault('/serve', { pass, key, q: { ...q, back: `${url.origin}/broker/back/${String(q.b ?? '')}` } }));
   const a = await vault<{ ok: true; k: Keys; s: Session } | { ok: false }>('/give', { pass, key, q: { b: q.b } }); if (!a.ok) return say(a); const c = SERVERS[String(q.b)].ask(a.k, a.s, String(q.w ?? ''), (q.q ?? {}) as Record<string, unknown>); if (!c || c.method !== 'GET') return no('ask', 'This cannot be asked.');
-  let r: Response; try { r = await fetch(c.url, asked(c)); } catch { return no('offline', 'The broker did not answer.', 504); }
-  return new Response(r.body, { status: r.status >= 300 && r.status < 400 ? 502 : r.status, headers: { ...cors, 'Content-Type': r.headers.get('Content-Type') ?? 'text/plain', 'Cache-Control': 'no-store', 'X-Maarg': 'broker' } });
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), 25_000);
+  let r: Response; try { r = await fetch(c.url, { ...asked(c), signal: stop.signal }); } catch { return no('offline', 'The broker did not answer.', 504); } finally { clearTimeout(late); }      // only until it begins to answer: a list of several MB may take a phone longer
+  const packed = r.headers.get('Content-Encoding'); return new Response(r.body, { status: r.status >= 300 && r.status < 400 ? 502 : r.status, headers: { ...cors, 'Content-Type': 'text/plain; charset=utf-8', ...(packed ? { 'Content-Encoding': packed } : {}), 'Cache-Control': 'no-store', 'X-Maarg': 'broker' } });      // packed as it came: this worker neither opens it nor packs it again. As plain text, because Cloudflare sends a "text/csv" on unpacked
 }
 
 export default {

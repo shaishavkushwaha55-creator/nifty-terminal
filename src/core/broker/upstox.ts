@@ -59,4 +59,4 @@ export function upstox(p: Pipe): Broker {
     }, on)
   };
 }
-export const UPSTOX: BrokerInfo = { id: 'upstox', name: 'Upstox', daily: false, prices: true, trades: false, make: upstox, fields: [{ id: 'token', label: 'Analytics token', secret: true, hint: 'account.upstox.com, Developer Apps, Analytics, "Generate Token"' }] };
+export const UPSTOX: BrokerInfo = { id: 'upstox', name: 'Upstox', daily: false, prices: true, trades: false, lines: 2, make: upstox, fields: [{ id: 'token', label: 'Analytics token', secret: true, hint: 'account.upstox.com, Developer Apps, Analytics, "Generate Token"' }] };

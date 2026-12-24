@@ -21,6 +21,7 @@ describe('dates in India', () => {
 describe('Zerodha', () => {
   const CSV = ['instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange', '15150594,59182,NIFTY26DECFUT,"NIFTY",0,2026-12-29,0,0.1,65,FUT,NFO-FUT,NFO', '12000001,46875,NIFTY26DEC24500CE,"NIFTY",0,2026-12-29,24500,0.05,65,CE,NFO-OPT,NFO', '12000002,46876,NIFTY26DEC24500PE,NIFTY,0,2026-12-29,24500,0.05,65,PE,NFO-OPT,NFO', '12000003,46877,BANKNIFTY26DEC52000CE,"BANKNIFTY",0,2026-12-29,52000,0.05,30,CE,NFO-OPT,NFO', '12000004,46878,NIFTYNXT5026DECFUT,"NIFTYNXT50",0,2026-12-29,0,0.05,25,FUT,NFO-FUT,NFO', ''].join('\r\n');
   it('finds the futures and options of one index in the list of the day', () => { expect(readList(CSV, 'NIFTY')).toEqual([{ id: '15150594', name: 'NIFTY26DECFUT', kind: 'FUT', exp: '2026-12-29', K: 0, lot: 65 }, { id: '12000001', name: 'NIFTY26DEC24500CE', kind: 'CE', exp: '2026-12-29', K: 24500, lot: 65 }, { id: '12000002', name: 'NIFTY26DEC24500PE', kind: 'PE', exp: '2026-12-29', K: 24500, lot: 65 }]); expect(readList('<html>', 'NIFTY')).toEqual([]); });
+  it('reads the list also when the column with the name is empty, as in Zerodha’s own example', () => { const L = readList(CSV.replace(/,"?(NIFTY|BANKNIFTY|NIFTYNXT50)"?,/g, ',,'), 'NIFTY'); expect(L.map(c => c.name)).toEqual(['NIFTY26DECFUT', 'NIFTY26DEC24500CE', 'NIFTY26DEC24500PE']); });
   it('reads the stream: index, future and heartbeat', () => {
     const b = new ArrayBuffer(2 + 2 + 32 + 2 + 184 + 2 + 8), v = new DataView(b); let p = 0; const s = (x: number) => { v.setInt16(p, x); p += 2; }, i = (x: number) => { v.setInt32(p, x); p += 4; };
     s(3); s(32); for (const x of [256265, 2_412_035, 2_418_000, 2_401_005, 2_405_000, 2_400_000, 12_035, AT / 1000]) i(x);
@@ -41,7 +42,7 @@ describe('Zerodha', () => {
   });
   it('says what is wrong in words', () => {
     const no = (status: number, o: unknown) => { try { kiteData({ status, text: typeof o === 'string' ? o : JSON.stringify(o) }); return null; } catch (e) { return [(e as any).code, (e as Error).message]; } };
-    expect(no(403, { status: 'error', error_type: 'TokenException', message: 'Incorrect `api_key` or `access_token`.' })![0]).toBe('login'); expect(no(403, { status: 'error', error_type: 'PermissionException', message: 'Insufficient permission for that call.' })![0]).toBe('plan'); expect(no(429, { status: 'error', error_type: 'NetworkException', message: 'Too many requests' })![0]).toBe('busy'); expect(no(403, '<html>Attention Required! | Cloudflare</html>')![0]).toBe('blocked'); expect(no(400, { status: 'error', error_type: 'InputException', message: 'invalid token' })).toEqual(['broker', 'Zerodha says: invalid token']);
+    expect(no(403, { status: 'error', error_type: 'TokenException', message: 'Incorrect `api_key` or `access_token`.' })![0]).toBe('login'); expect(no(403, { status: 'error', error_type: 'PermissionException', message: 'Insufficient permission for that call.' })![0]).toBe('plan'); expect(no(403, { status: 'error', error_type: 'GeneralException', message: 'Insufficient permission for that call.' })![0]).toBe('plan'); expect(no(429, { status: 'error', error_type: 'NetworkException', message: 'Too many requests' })![0]).toBe('busy'); expect(no(403, '<html>Attention Required! | Cloudflare</html>')![0]).toBe('blocked'); expect(no(400, { status: 'error', error_type: 'InputException', message: 'invalid token' })).toEqual(['broker', 'Zerodha says: invalid token']);
   });
 });
 
@@ -77,7 +78,14 @@ describe('a line of live prices', () => {
   }
   it('asks for what is looked at, only for the difference, and for all of it again after a break', async () => {
     const r = rig(); r.l.watch([C('1'), C('2')]); await r.go(0); expect(r.S.sent).toEqual([]); const a = r.up(); expect(r.S.sent).toEqual(['+1,2']); r.l.watch([C('2'), C('3')]); expect(r.S.sent.slice(1)).toEqual(['-1', '+3']); r.l.watch([C('2'), C('3')]); expect(r.S.sent.length).toBe(3);
-    a.onmessage?.({ data: 'order' }); a.onclose?.(); expect(r.S.log).toEqual(['on', 'order', 'off']); await r.go(600); expect(r.S.dials).toBe(2); r.up(); expect(r.S.sent[3]).toBe('+2,3'); expect(r.S.log).toEqual(['on', 'order', 'off', 'on']);
+    a.onmessage?.({ data: 'order' }); a.onclose?.(); expect(r.S.log).toEqual(['on', 'order', 'off']); await r.go(600); expect(r.S.dials).toBe(2); r.up(); expect(r.S.sent[3]).toBe('+2,3'); await r.go(450); expect(r.S.log).toEqual(['on', 'order', 'off', 'on']);
+  });
+  it('a door that is closed at once was never open; when there are too many lines it waits half a minute', async () => {
+    const r = rig(); await r.go(0); r.up().onclose?.({ code: 4403 }); await r.go(400); expect(r.S.log).toEqual([]); expect(r.S.dials).toBe(1); await r.go(200); expect(r.S.dials).toBe(2); r.up().onclose?.({ code: 4429 }); await r.go(29_000); expect(r.S.dials).toBe(2); await r.go(1_100); expect(r.S.dials).toBe(3); r.up(); await r.go(450); expect(r.S.log).toEqual(['on']);
+  });
+  it('two screens do not take a line from each other for ever: only a line that lasted begins with the shortest wait again', async () => {
+    const r = rig(), at: number[] = []; await r.go(0); for (let n = 0; n < 8; n++) { r.up().onmessage?.({ data: 'x' }); const had = r.S.dials; r.S.socks[r.S.socks.length - 1].onclose?.({ code: 1000 }); const t = r.S.t; while (r.S.dials === had) await r.go(100); at.push(r.S.t - t); }
+    expect(at).toEqual([500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]); r.S.open = false; const a = r.up(); await r.go(31_000); a.onclose?.(); const had = r.S.dials; await r.go(550); expect(r.S.dials).toBe(had + 1);
   });
   it('notices silence while the market is open, and leaves it alone when it is closed', async () => { const r = rig(); await r.go(0); r.up(); r.S.open = false; await r.go(60_000); expect(r.S.dials).toBe(1); r.S.open = true; await r.go(1_600); expect(r.S.log).toEqual(['on', 'off']); expect(r.S.dials).toBe(2); });
   it('stops when the broker wants a login, and when it is closed', async () => {

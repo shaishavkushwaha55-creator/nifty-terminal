@@ -75,8 +75,9 @@ describe('the login at Zerodha', () => {
   });
   it('says what the broker says when it refuses, and what to do when it is away', async () => {
     const r = rig(), k = newLock(), pass = await inside(r), a = await login(r, k, pass); await r.v.back('zerodha', { state: a.state, request_token: 'reqtoken123456' }); r.S.reply = () => ({ status: 403, text: '{"status":"error","message":"Invalid `checksum`.","error_type":"TokenException"}' });
-    expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toEqual({ ok: false, code: 'refused', msg: 'Invalid `checksum`.' }); expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toEqual({ ok: true, waiting: true });
-    const b = await login(r, k, pass); await r.v.back('zerodha', { state: b.state, request_token: 'reqtoken654321' }); r.S.up = false; expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toMatchObject({ ok: false, code: 'offline' }); expect(wordsOf('<html>')).toBe('');
+    expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toEqual({ ok: false, code: 'refused', msg: 'The API secret does not belong to this API key. Copy it once more from your app at Zerodha.' }); expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toEqual({ ok: true, waiting: true });
+    const b = await login(r, k, pass); await r.v.back('zerodha', { state: b.state, request_token: 'reqtoken654321' }); r.S.up = false; expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toMatchObject({ ok: false, code: 'offline' });
+    r.S.up = true; r.S.reply = () => ({ status: 403, text: '{"status":"error","message":"Token is invalid or has expired.","error_type":"TokenException"}' }); const c = await login(r, k, pass); await r.v.back('zerodha', { state: c.state, request_token: 'reqtoken777777' }); expect(await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' })).toEqual({ ok: false, code: 'refused', msg: 'Token is invalid or has expired.' }); expect(wordsOf('<html>')).toBe('');
   });
   it('a stream has a door that opens once, for half a minute; logging out closes everything, there too', async () => {
     const r = rig(), k = newLock(), pass = await inside(r), a = await login(r, k, pass); await r.v.back('zerodha', { state: a.state, request_token: 'reqtoken123456' }); expect(await r.v.serve(pass, k, { op: 'wire', b: 'zerodha' })).toMatchObject({ ok: false, code: 'login' }); r.S.reply = () => good; await r.v.serve(pass, k, { op: 'finish', b: 'zerodha' });
@@ -92,6 +93,8 @@ describe('Upstox', () => {
   it('needs no login: its token reads for a year', async () => {
     const r = rig(), k = newLock(), pass = await inside(r), exp = Date.UTC(2027, 11, 20) / 1000, t = jwt({ sub: '7PB3XX', exp }); expect(await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: 'abc' } })).toMatchObject({ ok: false, code: 'field', msg: 'token' });
     expect(await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: jwt({ sub: 'x', exp: T0 / 1000 - 5 }) } })).toMatchObject({ ok: false, code: 'ended' }); expect(one(await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: t } }), 'upstox')).toEqual({ id: 'upstox', at: T0, until: exp * 1000, user: '7PB3XX' });
+    for (const f of ['a'.repeat(36), '0f9a1b2c-3d4e-5f60-7182-93a4b5c6d7e8', 'two words of a token that is long enough to be one']) expect(await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: f } })).toMatchObject({ ok: false, code: 'field', msg: 'token' }); expect(one(await r.v.serve(pass, k, { op: 'look' }), 'upstox').until).toBe(exp * 1000);
+    const plain = 'Zk3'.repeat(20); expect(one(await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: plain } }), 'upstox')).toEqual({ id: 'upstox', at: T0, until: T0 + 365 * 864e5 }); await r.v.serve(pass, k, { op: 'keys', b: 'upstox', f: { token: t } });      // whatever it looks like: its page does not say
     expect(await r.v.serve(pass, k, { op: 'login', b: 'upstox' })).toMatchObject({ ok: false, code: 'login' }); expect(await r.v.give(pass, k, 'upstox')).toMatchObject({ ok: true, s: { t } }); expect([...r.store.values()].join(' ')).not.toContain(t);
   });
 });

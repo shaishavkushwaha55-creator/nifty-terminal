@@ -73,7 +73,7 @@ export class Vault {
     if (op === 'finish') {
       const w = read<{ code: string; x: number }>(store.get('wait/' + b)); if (!S.login || !w || w.x < now) return { ok: true, waiting: true }; store.del('wait/' + b);      // a code is good for one try
       let a: { status: number; text: string }; try { a = await this.g.call(await S.login.trade(own, w.code, String(q.back ?? ''), t => this.g.sha(t))); } catch { return no('offline', 'The broker did not answer. Log in once more.'); }
-      const s = a.status === 200 ? S.login.opened(read(a.text), now) : null; if (!s) return no('refused', wordsOf(a.text) || `The broker refused the login (${a.status}).`);
+      const s = a.status === 200 ? S.login.opened(read(a.text), now) : null; if (!s) { const w = wordsOf(a.text); return no('refused', S.login.plain?.(w) ?? (w || `The broker refused the login (${a.status}).`)); }
       await this.keep(key, 'sess/' + b, s, { x: s.x, u: s.u, n: s.n }); return this.all(key);
     }
     if (op === 'over') { store.del('sess/' + b); return this.all(key); }      // the broker said so: somebody logged in with the same keys elsewhere, or it ended early

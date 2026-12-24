@@ -8,14 +8,15 @@ import { dateIn, istText, istTime, pieces, type Broker, type BrokerInfo, type Ca
 export function kiteData(r: { status: number; text: string }): any {
   let a: any; try { a = JSON.parse(r.text); } catch { a = null; } if (r.status === 200 && a?.status === 'success') return a.data; const t = String(a?.error_type ?? ''), m = String(a?.message ?? '');
   if (t === 'TokenException') throw new BrokerError('login', 'Zerodha wants a new login: it ends every session at six in the morning.');
-  if (t === 'PermissionException') throw new BrokerError('plan', 'This Kite Connect app may not read prices. The free Personal plan has none; the Connect plan has them.');
+  if (t === 'PermissionException' || /permission/i.test(m)) throw new BrokerError('plan', 'This Kite Connect app may not read prices. The free Personal plan has none; the Connect plan has them.');
   if (r.status === 429) throw new BrokerError('busy', 'Zerodha says: too many questions at once.'); if (!a) throw new BrokerError(r.status === 403 ? 'blocked' : 'broker', r.status === 403 ? 'Zerodha did not let the live server in.' : `Zerodha did not answer (${r.status}).`);
   throw new BrokerError('broker', m ? 'Zerodha says: ' + m : `Zerodha did not answer (${r.status}).`);
 }
 /** The futures and options of one index from Zerodha's list of the day, which has all of the exchange. */
 export function readList(csv: string, root: string): Contract[] {
-  const L = csv.split('\n'), H = L[0].trim().split(','), at = (n: string) => H.indexOf(n), [id, name, of, exp, K, lot, type] = ['instrument_token', 'tradingsymbol', 'name', 'expiry', 'strike', 'lot_size', 'instrument_type'].map(at), out: Contract[] = []; if (id < 0 || type < 0) return out;
-  for (let i = 1; i < L.length; i++) { if (!L[i].includes(root)) continue; const f = L[i].trim().split(',').map(x => x.replace(/^"|"$/g, '')); if (f[of] !== root) continue; const k = f[type]; if (k !== 'CE' && k !== 'PE' && k !== 'FUT') continue; out.push({ id: f[id], name: f[name], kind: k, exp: f[exp].slice(0, 10), K: Number(f[K]) || 0, lot: Number(f[lot]) || 1 }); }
+  const L = csv.split('\n'), H = L[0].trim().split(','), at = (n: string) => H.indexOf(n), [id, name, of, exp, K, lot, type] = ['instrument_token', 'tradingsymbol', 'name', 'expiry', 'strike', 'lot_size', 'instrument_type'].map(at), out: Contract[] = [], own = new RegExp(`^${root}\\d`); if (id < 0 || type < 0) return out;
+  for (let i = 1; i < L.length; i++) { if (!L[i].includes(root)) continue; const f = L[i].trim().split(',').map(x => x.replace(/^"|"$/g, '')); if (f[of] ? f[of] !== root : !own.test(f[name])) continue; const k = f[type];      // Zerodha's own example leaves the name out: then the symbol says it
+    if (k !== 'CE' && k !== 'PE' && k !== 'FUT') continue; out.push({ id: f[id], name: f[name], kind: k, exp: f[exp].slice(0, 10), K: Number(f[K]) || 0, lot: Number(f[lot]) || 1 }); }
   return out;
 }
 /** One message of the stream: a number of packets, each with its length before it (big endian, prices in paise). */
@@ -61,4 +62,4 @@ export function zerodha(p: Pipe): Broker {
     }
   };
 }
-export const ZERODHA: BrokerInfo = { id: 'zerodha', name: 'Zerodha', daily: true, prices: true, trades: true, make: zerodha, fields: [{ id: 'key', label: 'API key', secret: false, hint: 'from your app on developers.kite.trade' }, { id: 'secret', label: 'API secret', secret: true, hint: 'from the same page, "Show API secret"' }] };
+export const ZERODHA: BrokerInfo = { id: 'zerodha', name: 'Zerodha', daily: true, prices: true, trades: true, lines: 3, make: zerodha, fields: [{ id: 'key', label: 'API key', secret: false, hint: 'from your app on developers.kite.trade' }, { id: 'secret', label: 'API secret', secret: true, hint: 'from the same page, "Show API secret"' }] };

@@ -58,13 +58,16 @@ describe('live prices', () => {
   it('make the candle in progress, and the broker’s own candle takes its place', async () => {
     R = rig('2026-12-24 10:30'); const { hub, X, go } = R; void hub.start(); await go(6_000); const mk = hub.src!.rk; let i = mk.bars(1).n - 1; const g = mk.M[i].g; await go(70_000); expect(mk.S.cursor).toBeGreaterThan(g); i = mk.idxOfG(g); const [o, h, l, c] = X.minute('2026-12-24', g % mk.DAY); expect(mk.M[i]).toMatchObject({ o, h, l, c, hist: true }); expect(hub.lag!).toBeLessThan(1_600);
   });
-  it('a broken line: MAARG asks every second or so, and the line comes back', async () => {
+  it('a broken line comes back by itself', async () => {
     R = rig('2026-12-24 10:30'); const { hub, X, go, K, S } = R; void hub.start(); await go(8_000); expect(hub.line).toBe(true); S.up = false; R.cut(); await go(500); expect(hub.line).toBe(false); S.up = true; const s0 = S.sockets.length; S.sockets.forEach(s => { s.open = false; }); K.asked.length = 0;
     await go(5_000); expect(hub.line).toBe(true); expect(S.sockets.length).toBeGreaterThan(s0); expect(hub.src!.rk.spot()).toBeCloseTo(X.spot(), 0);
   });
   it('a line that never opens is given up after 15 seconds, and prices are asked for meanwhile', async () => {
-    R = rig('2026-12-24 10:30'); const { hub, go, S, K, X } = R; S.mute = true; void hub.start(); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.line).toBe(false); expect(S.sockets).toHaveLength(1); K.asked.length = 0; await go(6_000); expect(K.asked.filter(a => a === '/quote').length).toBeGreaterThan(3); expect(hub.src!.rk.spot()).toBeCloseTo(X.spot(), -1);
-    S.mute = false; await go(6_000); expect(S.sockets.length).toBeGreaterThan(1); expect(hub.line).toBe(true);
+    R = rig('2026-12-24 10:30'); const { hub, go, S, K, X } = R; S.mute = true; void hub.start(); await go(5_000); expect(hub.phase).toBe('on'); expect(hub.line).toBe(false); expect(hub.slow).toBe(false); expect(S.sockets).toHaveLength(1); await go(3_000); expect(hub.slow).toBe(true); K.asked.length = 0; await go(6_000); expect(hub.src!.rk.spot()).toBeCloseTo(X.spot(), -1);
+    S.mute = false; await go(6_000); expect(S.sockets.length).toBeGreaterThan(1); expect(hub.line).toBe(true); expect(hub.slow).toBe(false);
+  });
+  it('without a line it asks every three seconds: three screens together stay within what a broker allows', async () => {
+    R = rig('2026-12-24 10:30'); const { hub, go, S, K } = R; S.mute = true; void hub.start(); await go(10_000); K.asked.length = 0; await go(60_000); const n = K.asked.filter(a => a === '/quote').length; expect(n).toBeGreaterThanOrEqual(18); expect(n).toBeLessThanOrEqual(20);
   });
   it('the session ends: he is told to log in, and after that it goes on', async () => {
     R = rig('2026-12-24 10:30'); const { hub, go, K } = R; void hub.start(); await go(6_000); K.token = 'another'; await go(65_000); expect(hub.phase).toBe('login'); expect(hub.text).toMatch(/ended the session/); expect(hub.src).not.toBeNull(); K.token = 'tok'; expect(await hub.finish('zerodha')).toBe(true); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.line).toBe(true);
@@ -86,6 +89,11 @@ describe('his own trades', () => {
     void hub.start(); await go(4_000); expect(hub.phase).toBe('trades'); expect(hub.fills).toHaveLength(2); expect(hub.positions).toHaveLength(2); expect(hub.money).toBe(184_250.75); expect(K.asked).not.toContain('/instruments/NFO'); expect(hub.src).toBeNull();
     void hub.save('upstox', { token: TOKEN }); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.who).toBe('upstox'); await go(3_000); expect(hub.src!.rk.vixAt(hub.src!.rk.dayIndex('2026-12-17')!)).toBe(X.vix('2026-12-17')); const p = Object.values(hub.src!.rk.A.pos) as any[]; expect(p.map(x => [x.inst.type, x.inst.K, hub.src!.rk.keys[x.inst.exp]]).sort()).toEqual([['CE', c.K, '2027-01-05'], ['PE', c.K, '2026-12-29']]);
     K.token = 'another'; await go(130_000); expect(hub.phase).toBe('on'); expect(hub.brokers.find(b => b.id === 'zerodha')!.until).toBeUndefined();      // Zerodha's session has ended, the prices go on
+  });
+  it('a token that Upstox does not take: he is told so in plain words, and his trades from Zerodha go on', async () => {
+    R = rig('2026-12-24 10:30', { key: true }); (R.U as any).token = 'another'; void R.hub.start(); await R.go(100); expect(R.hub.phase).toBe('keys'); void R.hub.save('upstox', { token: TOKEN }); await R.go(3_000); expect(R.hub.phase).toBe('login'); expect(R.hub.text).toBe('Upstox does not take this token. Make a new one there and type it in.'); expect(R.hub.can).toBe(false); R.stop();
+    R = rig('2026-12-24 10:30'); const { hub, go, X, K, U } = R; K.plan = 'personal'; (U as any).token = 'another'; trade(R, X.contracts[10].name, 1, 65, 50, '2026-12-24 09:40'); void hub.start(); await go(4_000); expect(hub.phase).toBe('trades'); expect(hub.text).toBe(''); void hub.save('upstox', { token: TOKEN }); await go(3_000); expect(hub.phase).toBe('trades'); expect(hub.text).toMatch(/^Upstox does not take this token/); expect(hub.fills).toHaveLength(1);
+    (U as any).token = TOKEN; void hub.save('upstox', { token: TOKEN }); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.who).toBe('upstox'); expect(hub.text).not.toMatch(/token/);
   });
   it('quietly, when MAARG opens: no question without a broker; his trades are read with one; the market waits until somebody needs it', async () => {
     R = rig('2026-12-24 10:30', {}); await R.hub.peek(); expect(R.S.said).toEqual([]); expect(R.hub.phase).toBe('off'); R.stop();

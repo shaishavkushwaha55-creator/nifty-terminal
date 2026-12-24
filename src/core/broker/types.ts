@@ -39,7 +39,7 @@ export interface Broker {
   own?: { fills(): Promise<Fill[]>; positions(): Promise<RealPosition[]>; /** free for new trades, ₹ */ free(): Promise<number | null> };
 }
 /** What the window about brokers says and asks. */
-export interface BrokerInfo { id: BrokerId; name: string; /** what he types in, once */ fields: { id: string; label: string; secret: boolean; hint: string }[]; /** he logs in on the broker's page every trading day */ daily: boolean; /** what it gives */ prices: boolean; trades: boolean; make: (p: Pipe) => Broker }
+export interface BrokerInfo { id: BrokerId; name: string; /** what he types in, once */ fields: { id: string; label: string; secret: boolean; hint: string }[]; /** he logs in on the broker's page every trading day */ daily: boolean; /** what it gives */ prices: boolean; trades: boolean; /** how many lines of live prices it opens at the same time (0.57.1) */ lines: number; make: (p: Pipe) => Broker }
 export const DAY_MS = 86_400_000, IST = 330 * 60_000;
 /** The date in India at a moment, and the moment a date begins there. */
 export const dateIn = (ms: number) => new Date(ms + IST).toISOString().slice(0, 10), startOf = (day: string) => Date.parse(day + 'T00:00:00Z') - IST, addDays = (day: string, n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * DAY_MS).toISOString().slice(0, 10);

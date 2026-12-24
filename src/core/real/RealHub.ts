@@ -17,6 +17,8 @@ interface Google { call<T>(op: string, body?: Record<string, unknown>, limit?: n
 interface Clock { set(f: () => void, ms: number): unknown; every(f: () => void, ms: number): unknown; clear(t: unknown): void }
 const BROWSER: Clock = { set: (f, ms) => setTimeout(f, ms), every: (f, ms) => setInterval(f, ms), clear: t => { clearTimeout(t as number); clearInterval(t as number); } };
 const FIRST_DAYS = 58, DAYS_FROM = '2015-01-01', SAY_MS = 120, WIDTH = 15;
+/** Without a live line MAARG asks so often. Upstox answers 2,000 such questions in half an hour, Zerodha one a second, and that for all his screens together (0.57.1). */
+const AWAY_MS = 6_000; export const ASK_MS = 3_000;
 /** The exchange's list of contracts is new once a day, at about half past eight in the morning. It is several MB, so this device keeps NIFTY's part of it until then. */
 const LIST_AT = (8 * 60 + 35) * 60_000, LIST = 'maarg-real-list';
 type Box = { get(k: string): string | null; set(k: string, v: string | null): void };
@@ -28,10 +30,13 @@ export class RealHub {
   fills: Fill[] = []; positions: RealPosition[] = []; /** free at his broker for new trades, ₹ */ money: number | null = null; /** when his own trades were read last */ readAt = 0;
   readonly link: BrokerLink; /** something is different */ onChange: () => void = () => undefined; /** his trades of today were read */ onFills: (l: Fill[]) => void = () => undefined;
   private store: Store | null = null; private key: string | null = null; private keying: Promise<string> | null = null; private api: Broker | null = null; private wire: Line | null = null; private index: Contract | null = null; private run = 0; private timers: unknown[] = []; private said = 0; private saying: unknown = null;
-  private done = 0; private freshMin = 0; private day = ''; private center = new Map<number, number>(); private extra: { exp: number | null; keys: string[] } = { exp: null, keys: [] }; private watched = ''; private busy = false; private offSince = 0; private own: { id: BrokerId; own: NonNullable<Broker['own']> } | null = null; /** logged in, but without prices: Zerodha's free plan */ private poor = new Set<string>();
+  private done = 0; private freshMin = 0; private day = ''; private center = new Map<number, number>(); private extra: { exp: number | null; keys: string[] } = { exp: null, keys: [] }; private watched = ''; private busy = false; private offSince = 0; private askedAt = 0; private own: { id: BrokerId; own: NonNullable<Broker['own']> } | null = null; /** logged in, but without prices: Zerodha's free plan */ private poor = new Set<string>();
   constructor(google: Google, private clock: Clock = BROWSER, link?: BrokerLink, private box: Box = DEVICE) { this.link = link ?? new BrokerLink(google, () => this.lock()); }
   /** The documents of this person: every market that opens brings its own copy of them. */
   attach(s: Store) { this.store = s; }
+
+  /** The live line has been away for a while, and the prices come by asking. */
+  get slow(): boolean { return this.phase === 'on' && !this.line && !!this.offSince && this.link.now() - this.offSince > AWAY_MS; }
 
   // ---------------------------------------------------------------- the key in Google Drive
   private lock(): Promise<string> {
@@ -79,8 +84,11 @@ export class RealHub {
   async login(b: string, site: string): Promise<string> { this.poor.delete(b); return (await this.link.say<{ url: string }>('login', { b, site })).url; }
   /** He came back from there: true when he is logged in now. */
   async finish(b: string): Promise<boolean> { const a = await this.link.say<{ waiting?: boolean; brokers?: Shown[] }>('finish', { b }); if (!a.brokers) return false; this.brokers = a.brokers; const ok = (a.brokers.find(x => x.id === b)?.until ?? 0) > this.link.now(); if (ok && this.phase !== 'ask') void this.settle(); return ok; }
-  /** The broker says that the session is over. */
-  private async ended(b: string) { if (this.who && b !== this.who) { try { this.brokers = (await this.link.say('over', { b })).brokers; } catch { /* the next look says it */ } this.onChange(); return; } this.close(); this.set('login', `${BROKERS[b as BrokerId].name} ended the session.`, 'login'); try { this.brokers = (await this.link.say('over', { b })).brokers; } catch { /* the next look says it */ } this.onChange(); }
+  /** The broker says that the session is over, or that it does not take this token. His trades may still come from another one. */
+  private async ended(b: string) {
+    const over = async () => { try { this.brokers = (await this.link.say('over', { b })).brokers; } catch { this.brokers = this.brokers.map(x => (x.id === b ? { ...x, until: undefined } : x)); } }; if (this.who && b !== this.who) { await over(); this.onChange(); return; }
+    const i = BROKERS[b as BrokerId], text = i.daily ? `${i.name} ended the session.` : `${i.name} does not take this token. Make a new one there and type it in.`; this.close(); this.set('login', text, 'login'); const run = this.run; await over(); if (run !== this.run) return; if (this.mineBy()) { this.set('trades', text, 'login'); this.rest(); } else this.onChange();
+  }
 
   // ---------------------------------------------------------------- the market
   /** Stops the line and all timers; what is on the chart stays. */
@@ -122,7 +130,7 @@ export class RealHub {
   // ---------------------------------------------------------------- once a second
   private beat(run: number) {
     if (run !== this.run || !this.src) return; const now = this.link.now(), s = Math.floor(now / 1000) % 60, src = this.src, on = src.awake; if (dateIn(now) !== this.day && now % 86_400_000 > 3 * 3600_000) { void this.start(); return; }      // a new day: after half past eight in India everything is read again
-    const min = Math.floor(now / 60_000); this.watch(); if (on && s >= 4 && this.freshMin !== min) { this.freshMin = min; void this.fresh(run); } if (on && !this.line && this.offSince && now - this.offSince > 6_000 && !this.busy) void this.ask(run); if (now - this.readAt > (on ? 60_000 : 600_000)) void this.mine();      // counted by the clock and not by the beat: in a tab in the background it comes once a minute
+    const min = Math.floor(now / 60_000); this.watch(); if (on && s >= 4 && this.freshMin !== min) { this.freshMin = min; void this.fresh(run); } if (on && this.slow && !this.busy && now - this.askedAt >= ASK_MS) void this.ask(run); if (now - this.readAt > (on ? 60_000 : 600_000)) void this.mine();      // counted by the clock and not by the beat: in a tab in the background it comes once a minute
     const b = this.brokers.find(x => x.id === this.who); if (b?.until && b.until <= now) { void this.ended(b.id); return; }
     if (on) this.say();      // the clock on the screen
   }
@@ -131,8 +139,8 @@ export class RealHub {
     const mk = this.src?.rk, api = this.api, i = this.index; if (!mk || !api || !i || run !== this.run) return; const from = Math.max(startOf(dateIn(this.link.now())), this.done - 60_000);
     try { const [a, v] = await Promise.all([api.fresh(i, from), mk.fut ? api.fresh(mk.fut, from).catch(() => []) : []]); if (run !== this.run) return; if (v.length) mk.putVolume(v); mk.put(a); const over = a.filter(c => c.t + 60_000 <= this.link.now()); if (over.length) this.done = over[over.length - 1].t; this.say(); } catch (e) { if (run === this.run && (e as BrokerError).code === 'login' && this.who) void this.ended(this.who); }
   }
-  /** Without a line: one look every second or two. */
-  private async ask(run: number) { const mk = this.src?.rk, api = this.api; if (!mk || !api) return; this.busy = true; try { const l = await api.look(this.wanted(mk)); if (run === this.run) { this.take(mk, l); this.say(); } } catch (e) { if (run === this.run && (e as BrokerError).code === 'login' && this.who) void this.ended(this.who); } finally { this.busy = false; } }
+  /** Without a line: one look every three seconds. */
+  private async ask(run: number) { const mk = this.src?.rk, api = this.api; if (!mk || !api) return; this.busy = true; this.askedAt = this.link.now(); try { const l = await api.look(this.wanted(mk)); if (run === this.run) { this.take(mk, l); this.say(); } } catch (e) { if (run === this.run && (e as BrokerError).code === 'login' && this.who) void this.ended(this.who); } finally { this.busy = false; } }
   /** The year before, piece by piece, while he looks at the last weeks already; and the volume of the futures. */
   private async older(run: number, mk: RealMarket, index: Contract) {
     const api = this.api!, today = this.day, ok = () => run === this.run; try { if (mk.fut) { const v = await api.candles(mk.fut, 'minute', addDays(today, -FIRST_DAYS), today); if (!ok()) return; mk.putVolume(v); this.say(); } } catch { /* the chart is right without it */ }

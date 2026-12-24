@@ -8,7 +8,7 @@ export type { Shown } from '../../live/vault';
 /** What went wrong, in one word: 'login' (the broker wants him to log in), 'busy' (too many questions), 'offline', 'none' (no live server), 'old' (the server is from before 0.57.0), 'broker' (the broker's own words)… */
 export class BrokerError extends Error { constructor(readonly code: string, message: string) { super(message); } }
 interface Google { call<T>(op: string, body?: Record<string, unknown>, limit?: number): Promise<T> }
-export interface Socket { binaryType: string; readyState: number; send(d: string | ArrayBufferView): void; close(): void; onopen: (() => void) | null; onmessage: ((e: { data: unknown }) => void) | null; onclose: (() => void) | null; onerror: (() => void) | null }
+export interface Socket { binaryType: string; readyState: number; send(d: string | ArrayBufferView): void; close(): void; onopen: (() => void) | null; onmessage: ((e: { data: unknown }) => void) | null; onclose: ((e?: { code?: number }) => void) | null; onerror: (() => void) | null }
 /** What the file of a broker gets to work with. */
 export interface Pipe { /** a question for data; the broker's answer as it came */ ask(what: string, q?: Record<string, unknown>, limit?: number): Promise<{ status: number; text: string }>; /** a new line of live prices */ dial(): Promise<Socket>; now(): number }
 type Http = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<{ status: number; headers: { get(n: string): string | null }; text(): Promise<string> }>;
