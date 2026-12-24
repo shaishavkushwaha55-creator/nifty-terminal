@@ -40,6 +40,9 @@ export interface ChartFeed {
   stops(): { trig: number; s: number; q: number }[] | null;
   /** the order book of this moment (0.36.0) */
   book?(): Heat | null;
+  /** The market of a file (0.59.0): of its minutes only some months are here. edge: the first or the last of them is about to be seen, more may come. still: nothing goes on in it, so what
+   *  comes at its end does not pull the view along. */
+  edge?(side: 'old' | 'new'): void; still?: boolean; /** its candles have no volume: neither bars nor the VWAP can be drawn */ dry?(): boolean;
   label: string;
 }
 /** A price label on the axis, 18 pixels high. */
@@ -242,11 +245,12 @@ export class Chart {
   private fmtP = (p: number) => p.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   private fmt0 = (p: number) => Math.round(p).toLocaleString('en-IN');
   private isMobile = () => this.W < 560;
-  /** The first candle of each timeframe when it was drawn last. */ private front: Record<string, number> = {};
-  /** Older candles have come in front of the others (real prices arrive piece by piece, 0.57.0): what he looks at stays where it is. */
+  /** Of each timeframe when it was drawn last: its first and last candle, and one that was on the screen, with its place in the list. */ private front: Record<string, { g0: number; g1: number; g: number; i: number }> = {};
+  /** Candles have come in front of the others, or left there (real prices arrive piece by piece, 0.57.0; the months of a file come and go, 0.59.0): what he looks at stays where it is. */
   private inFront(v: View) {
-    if (!this.NB) return; const k = this.viewKey(), was = this.front[k], g0 = this.front[k] = this.B[0].g; if (was === undefined || g0 >= was || v.end == null) return; let lo = 0, hi = this.NB; while (lo < hi) { const m = (lo + hi) >> 1; if (this.B[m].g < was) lo = m + 1; else hi = m; }
-    v.end += lo; const d = this.drag; if (d?.k === 'pan') { d.end0 += lo; for (const t of d.trail) t[1] += lo; }
+    const was = this.front[this.viewKey()], B = this.B, NB = this.NB; if (!NB || !was || v.end == null) return; const more = !!this.feed.still && B[NB - 1].g > was.g1; if (B[0].g === was.g0 && !more) return;
+    if (was.g < B[0].g || was.g > B[NB - 1].g) { v.end = null; return; } let lo = 0, hi = NB; while (lo < hi) { const m = (lo + hi) >> 1; if (B[m].g < was.g) lo = m + 1; else hi = m; }
+    const by = lo - was.i; if (more) v.follow = false; if (!by) return; v.end += by; const d = this.drag; if (d?.k === 'pan') { d.end0 += by; for (const t of d.trail) t[1] += by; }
   }
   private viewKey = () => this.st.tf + '|' + (this.st.type === 'flow' ? 'flow' : 'candle');       // the other types are the same candles in another dress: the view stays
   private getView(): View {
@@ -356,7 +360,8 @@ export class Chart {
     const G = this.G = { pw, ph, ax, axisW, axisH, top: 0, bot: 0, ymin: 0, ymax: 1 };
     const K = st.look; ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
     const i0 = Math.max(0, Math.floor(this.iOfX(0)) - 1), i1 = Math.min(NB - 1, Math.ceil(this.iOfX(pw)) + 1);
-    const showVol = st.vol && st.type !== 'flow', flowFoot = st.type === 'flow' ? 34 : 0;
+    if (NB) { const i = Math.max(0, Math.min(NB - 1, Math.round(view.end as number))); this.front[this.viewKey()] = { g0: B[0].g, g1: B[NB - 1].g, g: B[i].g, i }; if (feed.edge && typeof st.tf === 'number') { if (i0 < Math.max(60, i1 - i0) / 2) feed.edge('old'); if (feed.still && i1 >= NB - 1) feed.edge('new'); } }
+    const dry = !!feed.dry?.(), showVol = st.vol && st.type !== 'flow' && !dry, flowFoot = st.type === 'flow' ? 34 : 0;
     G.top = 28 + (st.topPad ?? 0); G.bot = ph - (showVol ? ph * 0.2 : 10) - flowFoot;
     this.trades = K.positions && this.cb.trades ? this.cb.trades() : []; this.switches = [];
     if (view.autoY) {
@@ -407,7 +412,7 @@ export class Chart {
     const over = shown.filter(x => !INDS[x.kind].lower); drawOnPrice(E, over, true);
     if (st.type === 'flow') this.drawFlow(i0, i1, !!heat); else this.drawCandles(i0, i1);
     drawOnPrice(E, over, false);
-    if (st.vwap && typeof st.tf === 'number') {
+    if (st.vwap && !dry && typeof st.tf === 'number') {
       ctx.strokeStyle = C.vwap; ctx.lineWidth = 1.5; ctx.beginPath(); let started = false, lastD: number | null = null;
       for (let i = i0; i <= i1; i++) {
         const b = B[i], idx = st.tf === 1 ? i : b.i1; if (idx == null) continue;
@@ -582,7 +587,7 @@ export class Chart {
     ctx.font = '12px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle';
     let x = 8; const y = 12;
     const put = (t: string, c: string) => { ctx.fillStyle = c; ctx.fillText(t, x, y); x += ctx.measureText(t).width + 6; };
-    const K = st.look; if (K.sTitle) put(this.feed.label + ' · ' + name + (this.feed.isLive() ? '' : ' · REPLAY'), C.text);
+    const K = st.look; if (K.sTitle) put(this.feed.label + ' · ' + name + (this.feed.isLive() || this.feed.still ? '' : ' · REPLAY'), C.text);
     const wide = !this.isMobile() || this.W > 420, d2 = this.fmt0;
     if (K.sOhlc && wide) { put('O', C.text); put(d2(b.o), col); put('H', C.text); put(d2(b.h), col); put('L', C.text); put(d2(b.l), col); put('C', C.text); put(d2(b.c), col); } else if (K.sOhlc) put('C ' + d2(b.c), col);
     if (K.sChange && wide) put(`${ch >= 0 ? '+' : ''}${d2(ch)}${prev && prev.c ? ` (${ch >= 0 ? '+' : '−'}${Math.abs(ch / prev.c * 100).toFixed(2)}%)` : ''}`, ch >= 0 ? C.up : C.dn);
@@ -790,7 +795,7 @@ export class Chart {
     const names = [...st.inds.filter(x => !INDS[x.kind].lower && (x.hidden || showsOn(x, st.tf))).map(ind => ({ ind, y: 0, low: false })), ...this.panes.map(q => ({ ind: q.ind, y: q.top + 13, low: true }))];
     for (const r of names) {
       const at = r.low ? r.y : y; if (!r.low) { y += 18; if (at > G.ph - 12) continue; } rows.push({ id: r.ind.id, y: at }); const off = r.ind.hidden || !shown.includes(r.ind);
-      ctx.font = '600 11.5px Manrope, Inter, sans-serif'; ctx.fillStyle = C.text; ctx.globalAlpha = off ? 0.45 : 0.95; const t = titleOf(r.ind); ctx.fillText(t, 8, at); let x = 8 + ctx.measureText(t).width + 8; ctx.globalAlpha = 1; if (off || r.ind.kind === 'levels' || r.ind.kind === 'cpr') continue;
+      ctx.font = '600 11.5px Manrope, Inter, sans-serif'; ctx.fillStyle = C.text; ctx.globalAlpha = off ? 0.45 : 0.95; const t = titleOf(r.ind) + (E.feed.dry?.() && (r.ind.kind === 'vpvr' || r.ind.kind === 'vwapb') ? ' by time (no volume)' : ''); ctx.fillText(t, 8, at); let x = 8 + ctx.measureText(t).width + 8; ctx.globalAlpha = 1; if (off || r.ind.kind === 'levels' || r.ind.kind === 'cpr') continue;
       ctx.font = '11.5px "JetBrains Mono", Consolas, monospace'; for (const v of valuesAt(E, r.ind, ci)) { const w = ctx.measureText(v.text).width; if (x + w > G.pw - 6) break; ctx.fillStyle = v.color; ctx.fillText(v.text, x, at); x += w + 9; }
     }
     ctx.restore(); const say = JSON.stringify(rows); if (say !== this.indSaid) { this.indSaid = say; this.cb.onIndRows?.(rows); }
@@ -812,7 +817,7 @@ export class Chart {
   private sayData(E: IndEnv, shown: Indicator[], ci: number) {
     if (!this.cb.onData || !this.cb.wantsData?.()) return; const { B, NB, feed, st } = this, i = Math.max(0, Math.min(NB - 1, ci)), b = B[i]; if (!b) { this.cb.onData({ when: '', bar: null, rows: [] }); return; }
     const pc = i > 0 ? B[i - 1].c : b.o, rows = shown.map(x => ({ id: x.id, title: titleOf(x), vals: valuesAt(E, x, i).map(v => ({ label: v.label, text: v.text, color: v.color })) }));
-    if (st.vwap && typeof st.tf === 'number') { const k = st.tf === 1 ? i : b.i1; if (k != null) rows.unshift({ id: 'vwap', title: 'VWAP', vals: [{ label: 'VWAP', text: this.fmtP(feed.vwapAt(k)), color: this.C.vwap }] }); }
+    if (st.vwap && !feed.dry?.() && typeof st.tf === 'number') { const k = st.tf === 1 ? i : b.i1; if (k != null) rows.unshift({ id: 'vwap', title: 'VWAP', vals: [{ label: 'VWAP', text: this.fmtP(feed.vwapAt(k)), color: this.C.vwap }] }); }
     this.cb.onData({ when: this.whenOf(b, ' '), bar: { o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, ch: b.c - pc, pct: pc ? (b.c / pc - 1) * 100 : 0, delta: b.fp && b.buyV != null && b.sellV != null ? b.buyV - b.sellV : null }, rows });
   }
   private env(d: Drawing): FigEnv {

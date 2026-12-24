@@ -4,9 +4,11 @@
 import type { PatchContract, PatchGeo, PatchMarket } from '../core/patch';
 import { whenText } from '../core/patch';
 
+/** An option trades until 15:30 on its last day, however many places a day has on this chart (real NIFTY: 390, 0.58.0; a file: 480, 0.59.0). */
+const lastMin = (m: PatchMarket, d: number) => (m.dayLen?.(d) ?? 375) - 1;
 const W = 300, H = 112, PAD = { l: 38, r: 8, t: 8, b: 18 };
 export function PremiumCurve({ m, c, geo }: { m: PatchMarket; c: PatchContract; geo: PatchGeo }) {
-  const g0 = geo.g0, end = Math.min(geo.g1, c.exp * 375 + 374);
+  const g0 = geo.g0, end = Math.min(geo.g1, c.exp * m.day + lastMin(m, c.exp));
   if (!(end > g0)) return <p className="muted small">The patch starts after this expiry.</p>;
   const N = 36, xs = Array.from({ length: N + 1 }, (_, i) => g0 + (end - g0) * i / N);
   const lines = [

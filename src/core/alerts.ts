@@ -64,6 +64,8 @@ export interface AlertPatch {
   closed?: boolean;
   /** The order that closed it (0.30.0): a target or stop filled inside one minute rings even when the minute's candle does not show it. */
   closedBy?: 'tp' | 'sl';
+  /** The minute it was closed in: what was over before this device began to watch rang then, and not again after a reload (0.58.0). */
+  out?: number;
   /** The fill minute of its paper position. A patch made for a fill can reach this device a little later (made after
    *  the drawings loaded, or sent from the device that runs the market); what happened since the fill still rings,
    *  as long as it happened after this device started watching. */
@@ -135,7 +137,8 @@ export class AlertEngine {
           return { armed: !touchedNow && Math.abs(px - L) > H, lastTouch: touchedNow ? at : -1 };
         };
         const rung = p.closed ? s?.decided ?? null : null;      // the patch of a closed trade takes its last shape a moment after the order that closed it rang: that is no second hit (0.42.0)
-        s = { sig, started: ref.started, decided: ref.decided ?? rung, gEntry: ref.gEntry, nearDone: ref.favPct * 100 >= prefs.nearTpPct, timeDone: at >= geo.g1,
+        const before = !s && p.closed && p.out != null && p.out <= this.startG! ? p.closedBy ?? 'both' : null;
+        s = { sig, started: ref.started, decided: ref.decided ?? rung ?? before, gEntry: ref.gEntry, nearDone: ref.favPct * 100 >= prefs.nearTpPct, timeDone: at >= geo.g1,
           lv: { en: lvState(lv.en), gann: lvState(lv.gann), half: lvState(lv.half) }, prevClose: px, nextG: at };
         if (ref.gEntry != null && !p.linked) s.lv.en = { armed: false, lastTouch: Math.max(s.lv.en.lastTouch, ref.gEntry) };
         this.st.set(p.id, s);

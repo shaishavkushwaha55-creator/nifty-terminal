@@ -47,7 +47,7 @@ function GoTo({ r, label, primary }: { r: ReplayCtl; label: string; primary?: bo
 const I = (d: string) => <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={d} /></svg>;
 
 /** narrow: a phone; two rows, shorter words, and the live market only when it holds a position. */
-export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number }; narrow?: boolean; marks?: MarkBook }) {
+export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF; live: { spot: number; open: number; pnl: number } | null; narrow?: boolean; marks?: MarkBook }) {
   const s = r.src, tfText = tfName(tf);
   const done = (e: { currentTarget: HTMLElement }) => e.currentTarget.blur();     // the replay keys work again right after a choice
   if (r.state === 'pick') return (
@@ -64,7 +64,7 @@ export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF
   return (
     <div className="replay-bar" role="region" aria-label="Bar Replay">
       <span className="rp-tag">REPLAY</span>
-      <span className="mono rp-when" role="status" aria-label="Replay time">{s.label()}{s.atClose ? ' · day over' : ''}</span>
+      <span className="mono rp-when" role="status" aria-label="Replay time">{s.label()}{(s as { waiting?: boolean }).waiting ? ' · loading' : s.atClose ? ' · day over' : ''}</span>
       <span className="rp-ctl" role="group" aria-label="Replay controls">
         <button className="icon-btn" onClick={r.back} aria-label={`Back one ${s.unit === 'minute' ? 'minute' : 'candle'}`} title="Back (Shift+←); not past your last trade">{I('M7 5h2v14H7zM19 5v14L10 12z')}</button>
         <button className={'icon-btn' + (s.playing ? ' on' : ' rp-play')} onClick={r.playPause} aria-label={s.playing ? 'Pause the replay' : 'Play the replay'} title={(s.playing ? 'Pause' : 'Play') + ' (Shift+↓)'}>{s.playing ? I('M7 5h4v14H7zM13 5h4v14h-4z') : I('M7 4.5v15l12-7.5z')}</button>
@@ -80,8 +80,8 @@ export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF
       {r.ask
         ? <span className="rp-ask" role="alertdialog" aria-label="Start a new replay?">{r.ask.text} <button className="btn small primary" onClick={() => { const f = r.ask!.run; r.clearAsk(); f(); }}>{r.ask.yes}</button> <button className="btn small" onClick={r.clearAsk}>Stay</button></span>
         : r.note && <span className={'rp-note' + (r.note.good ? ' good' : '')} role="status"><span>{r.note.text}</span>{marks && r.note.trade != null && <TradeMarks compact id={replayTradeId(r.created, r.note.trade)} book={marks} />}</span>}
-      {(!narrow || live.open > 0) && <span className="rp-live muted" title="The live market goes on behind the replay">{narrow ? 'Live' : <>Live <b className="mono">{f2(live.spot)}</b></>}{live.open > 0 && <>{narrow ? ' ' : ` · ${live.open} open `}<b className={'mono ' + (live.pnl >= 0 ? 'up' : 'down')}>{inr(live.pnl)}</b></>}</span>}
-      <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title="Back to the live market. This replay is saved.">{narrow ? 'Exit' : 'Exit replay'}</button>
+      {live && (!narrow || live.open > 0) && <span className="rp-live muted" title="The live market goes on behind the replay">{narrow ? 'Live' : <>Live <b className="mono">{f2(live.spot)}</b></>}{live.open > 0 && <>{narrow ? ' ' : ` · ${live.open} open `}<b className={'mono ' + (live.pnl >= 0 ? 'up' : 'down')}>{inr(live.pnl)}</b></>}</span>}
+      <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title={live ? 'Back to the live market. This replay is saved.' : 'Back to all candles. This backtest is saved.'}>{narrow ? 'Exit' : 'Exit replay'}</button>
     </div>
   );
 }

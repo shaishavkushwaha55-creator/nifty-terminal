@@ -179,6 +179,12 @@ describe('the terminal opened before its drawings arrived (0.15.0)', () => {
     const eng = new AlertEngine(5);                               // opened at minute 5; drawings (and the fill's patch) arrive at minute 16
     expect(eng.check([patch({ linked: true, from: 10, closed: true })], bars, 17, 16, 65, DEFAULT_ALERTS).map(e => `${e.g}:${e.kind}`)).toEqual(['12:half-sl', '15:sl']);
   });
+  it('a trade that was closed before this device began to watch does not ring again after a reload (0.58.0)', () => {
+    const bars = market(100, [...flat(100, 11), 90, 85, 80, 75, 70, 65, 60]), gone = (out: number, closedBy: 'tp' | 'sl' | undefined = 'sl') => patch({ linked: true, trade: true, from: 10, closed: true, closedBy, out });
+    for (const by of ['sl', 'tp', undefined] as const) expect(new AlertEngine(16).check([gone(15, by)], bars, 17, 16, 65, DEFAULT_ALERTS)).toEqual([]);
+    expect(new AlertEngine(16).check([gone(16)], bars, 17, 16, 65, DEFAULT_ALERTS)).toEqual([]);
+    const eng = new AlertEngine(14); expect(eng.check([gone(15)], bars, 17, 16, 65, DEFAULT_ALERTS).filter(e => e.kind === 'sl')).toHaveLength(1); expect(eng.check([gone(15)], bars, 18, 17, 60, DEFAULT_ALERTS)).toEqual([]);      // it was open and closed while the drawings were loading
+  });
   it('a stop filled inside one minute rings although the candle ended above it; a trade closed by hand rings nothing (0.30.0)', () => {
     const bars = [{ g: 10, h: 101, l: 99, c: 100 }, { g: 11, h: 101, l: 99, c: 100 }];
     for (const [by, want] of [['sl', ['11:sl']], ['tp', ['11:tp']], [undefined, []]] as const) { const eng = new AlertEngine(9); eng.check([patch({ linked: true })], bars, 1, 10, 100, DEFAULT_ALERTS); expect(eng.check([patch({ linked: true, closed: true, closedBy: by })], bars, 2, 11, 100, DEFAULT_ALERTS).map(e => `${e.g}:${e.kind}`)).toEqual(want); expect(eng.check([patch({ linked: true, closed: true, closedBy: by })], bars, 2, 11, 100, DEFAULT_ALERTS)).toEqual([]); }

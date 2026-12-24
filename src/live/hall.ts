@@ -9,7 +9,7 @@
 import { Keeper, type Disk, type Meta } from '../core/arena/keeper';
 import type { ArenaHost, Cursor, Reply, Who } from '../core/arena/host';
 
-export const LIVE_VERSION = 7;
+export const LIVE_VERSION = 8;
 export interface Store { get(k: string): string | null; put(k: string, v: string): void; del(k: string): void; keys(prefix: string): string[] }
 export interface Sock { send(text: string): void; close(code?: number, reason?: string): void }
 /** What the hall needs from the place it stands on. */

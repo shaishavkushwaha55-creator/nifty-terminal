@@ -21,6 +21,8 @@ import { shownMoney } from '../../core/money';
 import { MAIN, pfOf, type Portfolio } from '../../core/portfolio';
 import { TRADE_FILE, filesPrefix, mergeFile, unlisted, type TradeFile } from '../../core/tradeFiles';
 import type { Notes } from '../useJournal';
+import { PAPER_DOC, paperBook, paperPath } from '../../core/real/RealPaper';
+import { REAL_PAPER, REAL_WK } from '../real/useRealMarket';
 
 const readAll = async <T,>(store: Store, def: DocDef<T>, prefix: string): Promise<Record<string, T>> => { const out: Record<string, T> = {}; for (const p of await store.list(prefix)) out[p] = (await loadDoc(store, def, p)).data; return out; };
 /** Something that is kept in documents under one prefix: read when it is first needed, then the newest is always here. The prefix may grow (from this market's documents to all of
@@ -106,7 +108,7 @@ export function usePicks(store: Store, here: Source[], notes: Notes, open: boole
   const applyRemote = useCallback((path: string, data: unknown) => { if (!path.startsWith(picksPrefix)) return false; if (D.ready(path)) { const { [path]: _, ...rest } = D.now.current; D.put(data ? { ...rest, [path]: { ...SIM_PICKS.defaults(), ...(data as SimPicks) } } : rest); } return true; }, [D]);
   return useMemo(() => ({ docs: D.docs, loaded: D.loaded, msg: D.msg, has, set, applyRemote }), [D.docs, D.loaded, D.msg, has, set, applyRemote]);
 }
-/** What can be picked beside what is on the screen: the saved SIM markets of this person and their replays. */
+/** What can be picked beside what is on the screen: the saved SIM markets of this person and their replays, and the paper account on real prices. */
 export async function otherSources(store: Store, here: string[]): Promise<Source[]> {
   const out: Source[] = [];
   for (const m of Object.keys(MARKETS) as MarketId[]) {
@@ -114,6 +116,8 @@ export async function otherSources(store: Store, here: string[]): Promise<Source
     const patches = Object.values(await readRaw<{ patch?: object }>(store, drawingsPrefix(wk))), name = `${MARKETS[m].name} SIM`; if (closed.length) out.push({ wk, src: 'paper', name, market: m, trades: closed, stops: plannedStops(closed, patches), exp: {} });
     const docs = []; for (const p of await store.list(replayPrefix(wk))) docs.push((await loadDoc(store, REPLAY, p)).data); const b = replayBook(docs); if (b.trades.length) out.push({ wk, src: 'replay', name, market: m, trades: b.trades, stops: b.stops, exp: {}, no: b.no });
   }
+  // paper trading on real prices (0.58.0) while its market is not open here: as it was saved, with dates instead of the numbers of days
+  if (!here.includes(REAL_WK)) { const closed = ((await loadDoc(store, PAPER_DOC, paperPath)).data.state?.closed ?? []) as ClosedTrade[]; if (closed.length) out.push({ wk: REAL_WK, src: 'paper', name: REAL_PAPER, market: 'nifty', ...paperBook(closed, String), stops: plannedStops(closed, Object.values(await readRaw<{ patch?: object }>(store, drawingsPrefix(REAL_WK)))) }); }
   return out;
 }
 const readRaw = async <T,>(store: Store, prefix: string) => { const out: Record<string, T> = {}; for (const p of await store.list(prefix)) { const e = await store.get<T>(p); if (e) out[p] = e.data; } return out; };
@@ -159,7 +163,7 @@ export function useCups(store: Store, gate: Gateway | null, uid: string, open: b
 }
 
 // ---------------------------------------------------------------- rows
-const numbered = (rows: Row[]) => { [...rows].sort((a, b) => a.at1 - b.at1 || a.at0 - b.at0 || a.id - b.id).forEach((r, i) => { r.no = i + 1; }); return rows; };
+export const numbered = (rows: Row[]) => { [...rows].sort((a, b) => a.at1 - b.at1 || a.at0 - b.at0 || a.id - b.id).forEach((r, i) => { r.no = i + 1; }); return rows; };
 /** Amounts are kept in ₹; what is written is ₹ ÷ rate. A trade that was made in the money he reads in is turned so that its own amount comes out. */
 export function asRead(rows: Row[]): Row[] { const { c, rate } = shownMoney(); return c.id === 'INR' ? rows : rows.map(x => (x.cur === c.sign && x.rate > 0 && x.rate !== rate ? { ...x, gross: x.gross * rate / x.rate, fees: x.fees * rate / x.rate } : x)); }
 /** The portfolio that a trade stands in; one that was deleted on another device meanwhile: the first. */

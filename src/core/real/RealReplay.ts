@@ -1,6 +1,6 @@
-// Bar Replay on real candles (0.57.0): the chart goes back to a past minute of real NIFTY and forms its candles again, tick by tick. To look and to plan with patches only: the exchange
-// does not allow its prices for virtual trading, so there is no practice account here, unlike in SIM. What an option cost then is not to be had; a patch works it out from India VIX of
-// that day and says so.
+// Bar Replay on real candles (0.57.0): the chart goes back to a past minute of real NIFTY and forms its candles again, tick by tick. To look and to plan with patches only: what an
+// option cost then is not to be had, so there is no practice account here, unlike in SIM and on live prices (RealPaper.ts). A patch works the premium out from India VIX of that day
+// and says so.
 import type { ChartFeed } from '../../chart/Chart';
 import type { Balance, OrderResult } from '../data/DataSource';
 import { ReplaySource } from '../data/ReplaySource';

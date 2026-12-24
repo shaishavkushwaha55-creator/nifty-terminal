@@ -70,7 +70,8 @@ export interface SettingsV2 {
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
   layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
   /** Real charts (0.53.0): the one that was opened last, and those he keeps at hand. */
-  real?: { last?: string; favs?: string[]; /** 0.57.0: his trades at the broker go into the Journal by themselves (absent: yes), and into which portfolio */ noJournal?: true; pf?: string };
+  real?: { last?: string; favs?: string[]; /** 0.57.0: his trades at the broker go into the Journal by themselves (absent: yes), and into which portfolio */ noJournal?: true; pf?: string; /** 0.58.0: patches on real prices count with his money at the broker, not with the paper account's */ purse?: 'own' };
+  /** 0.59.0, BACKTEST: the market that was open last, and the practice money of a new backtest (absent: as much as in SIM) */ past?: { last?: 'nifty' | 'nas100' | 'nas100us'; capital?: number };
   /** The clocks at the bottom (0.55.0); absent: New York and London beside his own. */
   clocks?: ClockPrefs;
   /** How amounts are written (0.55.0): the currency he reads in, in full or in words, his own rates. Accounts stay in ₹. */

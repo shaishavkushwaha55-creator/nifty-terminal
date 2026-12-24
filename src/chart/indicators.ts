@@ -45,7 +45,7 @@ export const INDS: Record<IndKind, IndDef> = {
       const n = Number(p.len), x = sourceOf(B[i], p.src), V = L[0], A = L[1], t = p.type;
       if (t === 'sma') { if (i > first) A[i] = A[i - 1] + x - (i >= n ? sourceOf(B[i - n], p.src) : 0); else { let s = 0; for (let k = Math.max(0, i - n + 1); k <= i; k++) s += sourceOf(B[k], p.src); A[i] = s; } V[i] = i >= n - 1 ? A[i] / n : NaN; }
       else if (t === 'rma') V[i] = rma(A, i, x, i + 1, n);
-      else if (t === 'wma' || t === 'vwma') { if (i < n - 1) { V[i] = NaN; return; } let s = 0, w = 0; for (let k = 0; k < n; k++) { const b = B[i - k], q = t === 'wma' ? n - k : b.v; s += sourceOf(b, p.src) * q; w += q; } V[i] = w ? s / w : x; }
+      else if (t === 'wma' || t === 'vwma') { if (i < n - 1) { V[i] = NaN; return; } let s = 0, w = 0, e = 0; for (let k = 0; k < n; k++) { const b = B[i - k], q = t === 'wma' ? n - k : b.v, y = sourceOf(b, p.src); s += y * q; w += q; e += y; } V[i] = w ? s / w : e / n; }
       else { A[i] = i ? A[i - 1] + 2 / (n + 1) * (x - A[i - 1]) : x; V[i] = i >= n - 1 ? A[i] : NaN; }
     }
   },

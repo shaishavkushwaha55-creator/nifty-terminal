@@ -25,6 +25,8 @@ export class ReplaySource extends SimSource {
   onExit: (t: ClosedTrade[]) => void = () => undefined;
   /** The last finished candle of the market was reached. */
   onEnd: () => void = () => undefined;
+  /** What comes next did not arrive (the months of a file, 0.59.0). */
+  onStuck: () => void = () => undefined;
 
   constructor(readonly parent: SimSource, capital: number) {
     super(parent.seed, undefined, null, makeReplay(parent.mk, { capital, lot: parent.mk.A.lot }) as unknown as Market);
@@ -60,7 +62,10 @@ export class ReplaySource extends SimSource {
   onFrame(f: () => void) { this.frames.add(f); return () => { this.frames.delete(f); }; }
   protected emit() { super.emit(); for (const f of this.frames) f(); }
 
-  get atEnd() { return this.rm.curIdx() >= this.rm.last() && this.secs === 60; }
+  /** The last minute that is here is finished. */
+  get atLast() { return this.rm.curIdx() >= this.rm.last() && this.secs === 60; }
+  /** … and nothing comes after it. */
+  get atEnd() { return this.atLast; }
   private moved(before: number) {
     this.paperChanged();
     const own = (this.closedTrades()).slice(0, Math.max(0, this.closedTrades().length - before)).filter(t => t.exitWhy !== 'Manual exit');
@@ -115,7 +120,7 @@ export class ReplaySource extends SimSource {
   run(dt: number) {
     if (!this.timer) return;
     const g = this.going, n = this.closedTrades().length, ver = this.mk.A.ver; let any = false, stop = false, over = false; this.owed += dt;
-    while (!this.atEnd) {
+    while (!this.atLast) {
       const f = g ? null : this.forming(), per = g ? g.perMs : this.rate * f!.ticks / 1000, left = ((g ? g.to : f!.end) - this.rm.curIdx()) * TICKS + TICKS - this.rm.shown();
       const want = Math.min(left, Math.floor(this.owed * per + 1e-6)); if (want < 1) break;
       this.owed = Math.max(0, this.owed - want / per); const done = this.rm.ticks(want, true); any = true;

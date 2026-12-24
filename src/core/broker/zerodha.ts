@@ -62,4 +62,4 @@ export function zerodha(p: Pipe): Broker {
     }
   };
 }
-export const ZERODHA: BrokerInfo = { id: 'zerodha', name: 'Zerodha', daily: true, prices: true, trades: true, lines: 3, make: zerodha, fields: [{ id: 'key', label: 'API key', secret: false, hint: 'from your app on developers.kite.trade' }, { id: 'secret', label: 'API secret', secret: true, hint: 'from the same page, "Show API secret"' }] };
+export const ZERODHA: BrokerInfo = { id: 'zerodha', name: 'Zerodha', daily: true, prices: true, trades: true, lines: 3, paper: false, make: zerodha, fields: [{ id: 'key', label: 'API key', secret: false, hint: 'from your app on developers.kite.trade' }, { id: 'secret', label: 'API secret', secret: true, hint: 'from the same page, "Show API secret"' }] };

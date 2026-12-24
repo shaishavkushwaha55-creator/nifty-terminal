@@ -78,6 +78,10 @@ describe('volume profile', () => {
     let v = 0; for (let k = r.va0; k <= r.va1; k++) v += r.up[k] + r.dn[k]; expect(v).toBeGreaterThanOrEqual(r.total * 0.7);
   });
   it('uses bought and sold volume where the market knows it', () => { const r = volumeProfile([bar(0, 100, 102, 100, 102, 90, 30)], 0, 0, 4, 0.7)!; expect(r.up.reduce((a, v) => a + v, 0)).toBeCloseTo(30, 6); expect(r.dn.reduce((a, v) => a + v, 0)).toBeCloseTo(60, 6); });
+  it('candles without volume: the time at each price counts, and that is said (0.59.0)', () => {
+    const b = [bar(0, 100, 101, 100, 101, 0), bar(1, 105, 106, 105, 105, 0), bar(2, 105, 106, 105, 106, 0), bar(3, 109, 110, 109, 110, 0)], r = volumeProfile(b, 0, 3, 10, 0.7)!; expect(r.time).toBe(true); expect(r.total).toBeCloseTo(4, 6); expect([r.lo + r.poc * r.step, r.lo + (r.poc + 1) * r.step]).toEqual([105, 106]);
+    expect(volumeProfile([bar(0, 100, 101, 100, 101, 0), bar(1, 105, 106, 105, 105, 5)], 0, 1, 10, 0.7)!.time).toBeUndefined(); const v = anchoredVwap(b, 0, 3); expect(v.time).toBe(true); expect(v.v[3]).toBeCloseTo((302 / 3 + 316 / 3 + 317 / 3 + 329 / 3) / 4, 6); expect(anchoredVwap([bar(0, 0, 12, 6, 9, 1)], 0, 0).time).toBeUndefined();
+  });
   it('one flat candle is one row', () => { const r = volumeProfile([bar(0, 100, 100, 100, 100, 7)], 0, 0, 24, 0.7)!; expect(r.total).toBe(7); expect(r.poc).toBe(0); });
 });
 describe('anchored VWAP and regression', () => {

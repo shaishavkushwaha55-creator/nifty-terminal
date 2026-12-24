@@ -67,6 +67,11 @@ Sab ho chuka hai (23 aur 24 Dec); yahan isliye likha hai ki dobara karna pade to
 
 **December Cup Google par hi khatam hoga.** Chalta hua competition kabhi shift nahi karenge. Dono server ek saath chalte hain: Google par 3 aur live server par 3 competition tak, sab ek hi list mein, live server wale par "live server" likha hai.
 
+## Is server par ab teen alag dabbe hain
+- **Live**: competitions ka market (0.49.0 se).
+- **Broker** (0.57.0): aapke broker ki keys, taala laga kar. Taale ki chaabi aapke Google Drive mein hai.
+- **Books** (0.59.0): BACKTEST ki candles jo aap daalte ho. Sirf login kiye hue log padh sakte hain, sirf Master badal sakta hai. 18 saal NIFTY 5.5 MB, 16 saal NAS100 17.5 MB; free plan mein iske liye bahut jagah hai. Ek hisse se dusre ka kuch nahi khulta.
+
 ## Kya galat ho sakta hai
 - Ek aur service par nirbhar rahenge. Cloudflare band to live market band; SIM, Journal aur Drive chalte rahenge.
 - Free limit badal sakti hai. Tab paid plan ya wapas Google.

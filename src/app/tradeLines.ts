@@ -19,6 +19,10 @@ const asked = new Map<string, { n: number; tp?: number | null; sl?: number | nul
 /** A patch must be put back where the account says (a change was refused). usePatchSync looks at it. */
 export const again = { n: 0 };
 const patchesOf = (l: Drawing[], x: { key: string; n: number | null }) => l.find(d => d.patch?.pos?.key === x.key && !d.patch.closed && (!x.n || !d.patch.pos.n || d.patch.pos.n === x.n));
+/** What he holds at his broker (real prices, 0.58.0): only to look at. */
+export const heldOf = (src: SimSource): Pos[] => ('held' in src ? (src as unknown as { held(): Pos[] }).held() : []);
+/** Every open trade that this chart shows: those of the account, then those at his broker. */
+export const allOf = (src: SimSource): Pos[] => [...src.positionsDetailed(), ...heldOf(src)];
 /** The patch of a trade that is on the chart. */
 export const patchOf = (ds: DrawingSet, x: { key: string; n: number | null }) => patchesOf(ds.list(), x);
 /** A change of this side is on its way to the server: the patch stays where the player left it (0.40.0). */
@@ -60,13 +64,13 @@ function suggest(t: Trades, kind: ExitKind, x: Pos): number {
 }
 
 export function tradeMarks(t: Trades): TradeMark[] {
-  const { src } = t, step = src.priceStep, out: TradeMark[] = [], can = t.can && src.canSetExits;
-  for (const x of src.positionsDetailed()) {
-    if (!x.qty || x.spotIn == null) continue; const q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, N = lots1(n), of = more ? ` of ${lots1(n + more)}` : '', out2 = x.leaving ? ` · exiting ${lots1(x.leaving.done)} of ${lots1(x.leaving.all)}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
+  const { src } = t, step = src.priceStep, out: TradeMark[] = [], can = t.can && src.canSetExits, held = heldOf(src), where = held.length ? (src as unknown as { ownAt: string }).ownAt : '', tag = 'paper' in src ? 'PAPER ' : '';      // real prices: what is only on paper says so
+  for (const x of [...src.positionsDetailed(), ...held]) {
+    if (!x.qty || x.spotIn == null) continue; const only = held.includes(x), q = asked.get(x.key), fut = isFut(x), now = nowOf(t, x), move = (now - x.spotIn) * (x.up ? 1 : -1), rs = fut ? x.pnl : openPnl(x, t.risk.charges), n = Math.abs(x.lots), more = x.coming ? x.coming.all - x.coming.done : 0, N = lots1(n), of = more ? ` of ${lots1(n + more)}` : '', out2 = x.leaving ? ` · exiting ${lots1(x.leaving.done)} of ${lots1(x.leaving.all)}` : '', name = fut ? '' : `${(x.K as number).toLocaleString('en-IN')} ${x.type}`;
     const show = (kind: ExitKind) => { const mine = x[kind], level = q && q[kind] !== undefined ? q[kind]! : levelOf(t, x, mine); return level == null ? null : exitMark(t, x, kind, level, mine?.prem && q?.[kind] === undefined ? `₹${mine.v.toFixed(2)}` : kind === 'sl' && x.trail != null ? `${f(level)} (follows ${x.trail})` : undefined); };
     out.push({
-      key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can, ...(q ? { busy: true } : {}), ...(patchOf(t.ds, x) ? {} : { bare: true }), ...(t.m.place ? { fixed: true } : {}), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
-      title: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${N}${of} lots` : lotsWord(n)}${out2}` : `${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${N}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${N}${of}` : `${name} ×${N}${of}`,
+      key: x.key, kind: 'pos', dir: x.up ? 1 : -1, level: x.spotIn, g0: x.g0, step, can: can && !only, ...(q ? { busy: true } : {}), ...(patchOf(t.ds, x) ? {} : { bare: true }), ...(only ? { fixed: true } : {}), tp: show('tp'), sl: show('sl'), up: rs > 0 ? true : rs < 0 ? false : null,
+      title: only ? `${where.toUpperCase()} ${x.qty > 0 ? '' : 'SOLD '}${name || 'FUTURES'} ×${N} @${x.avg.toFixed(2)}` : fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${more ? `${N}${of} lots` : lotsWord(n)}${out2}` : `${tag}${x.qty > 0 ? 'BUY' : 'SELL'} ${name} ×${N}${of} @${x.avg.toFixed(2)}${out2}`, short: fut ? `${x.qty > 0 ? 'LONG' : 'SHORT'} ${N}${of}` : `${name} ×${N}${of}`,
       pnl: `${fut ? '' : 'NIFTY '}${sgn(move)}${fut ? ' pts' : ''} · ${signedMoney(rs, t.m)}`, pnlShort: signedRupees(rs),
       at: (kind, level) => ({ ...exitMark(t, x, kind, level), bad: crossed(kind, level, now, x.up, f) })
     });
@@ -85,7 +89,7 @@ export function tradeMarks(t: Trades): TradeMark[] {
 
 /** Does what the player did with a line, a button or a box. say: a refusal or a confirmation for the player; redraw: the picture has changed. */
 export async function tradeAct(t: Trades, a: TradeAction, say: (text: string, bad: boolean) => void, redraw: () => void): Promise<void> {
-  if (a.op === 'patch') { const x = t.src.positionsDetailed().find(p => p.key === a.key); if (x && !showPatch(t, x, a.on) && a.on) say('This trade has no entry on the chart, so it cannot have a patch.', true); redraw(); return; }      // only a drawing: the trade does not change
+  if (a.op === 'patch') { const x = allOf(t.src).find(p => p.key === a.key); if (x && !showPatch(t, x, a.on) && a.on) say('This trade has no entry on the chart, so it cannot have a patch.', true); redraw(); return; }      // only a drawing: the trade does not change
   if (a.op === 'live') { const x = t.src.positionsDetailed().find(p => p.key === a.key); if (x) await switchExit(t, x, a.kind, a.on, say, redraw); return; }
   const { src } = t, order = /^o\d+$/.test(a.key), adv = /^a\d+$/.test(a.key) ? Number(a.key.slice(1)) : 0; if (!t.can) { again.n++; say('Another device runs this market. Trade there, or take the market over here.', true); return; }
   if (adv) {

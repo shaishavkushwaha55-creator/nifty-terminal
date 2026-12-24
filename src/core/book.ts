@@ -8,7 +8,8 @@ import { MARKETS, USD_INR, type MarketId } from './markets';
 import { pfOf, type Portfolio } from './portfolio';
 import { MON, momentOf, utcOf, wallOf, two } from './time';
 
-export type BookId = 'real' | 'sim' | 'multi';
+/** test: the backtests on market data from files (0.59.0) */
+export type BookId = 'real' | 'sim' | 'multi' | 'test';
 export type Kind = 'option' | 'future' | 'stock' | 'forex' | 'crypto' | 'commodity' | 'other';
 /** What can be traded, and how it is usually counted. unit: what one point is worth for a quantity of 1, in the trade's own money. */
 export const KINDS: { id: Kind; name: string; many: string; symbol: string; money: string; qty: string; unit: number; hint: string }[] = [
@@ -122,7 +123,7 @@ export function rowOfReal(t: RealTrade, e: JournalEntryV1 | undefined, no: numbe
 }
 
 /** A closed trade of the simulator (SIM, Bar Replay or a competition). near: a moment close to its own, for the years its stamps leave out. */
-export function rowOfSim(t: ClosedTrade, o: { book: 'sim' | 'multi'; key: string; note: string; from: string; market: MarketId; e: JournalEntryV1 | undefined; stop?: number; no?: number; near?: number; exp?: Expiries }): Row {
+export function rowOfSim(t: ClosedTrade, o: { book: 'sim' | 'multi' | 'test'; key: string; note: string; from: string; market: MarketId; e: JournalEntryV1 | undefined; stop?: number; no?: number; near?: number; exp?: Expiries }): Row {
   const def = MARKETS[o.market] ?? MARKETS.nifty, fut = t.inst?.type === 'FUT' || !t.inst && !/ [CP]E$/.test(t.name), type = t.inst?.type === 'CE' || t.inst?.type === 'PE' ? t.inst.type : / PE$/.test(t.name) ? 'PE' : / CE$/.test(t.name) ? 'CE' : undefined, near = o.near ?? Date.now() + 366 * DAY;
   const at0 = t.at0 ?? momentOf(t.openedAt, def.zone, near) ?? 0, at1 = t.at1 ?? momentOf(t.closedAt, def.zone, near) ?? at0, stop = o.e?.plannedSlPts ?? o.stop ?? null, gain = rPts(t), exp = !fut && t.inst?.exp != null ? o.exp?.[t.inst.exp] : undefined;
   return { key: o.key, book: o.book, id: t.id, no: o.no ?? t.id, note: o.note, from: o.from, kind: def.money === '$' ? 'other' : fut ? 'future' : 'option', symbol: def.name, name: t.name, opt: fut ? undefined : type, strike: t.inst?.K, dte: exp ? Math.max(0, Math.round((Date.parse(exp) - Date.parse(dayOf(at0, def.zone))) / DAY)) : null,

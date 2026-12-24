@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.57.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.59.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -68,8 +68,23 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | REAL: Account (0.57.0) | Naya ✓ | Broker par khaali paisa, positions, aaj ke trades. Sirf padhta hai, order bhejne ka koi button nahi. |
 | Aaj ke trades khud Journal mein (0.57.0) | Naya ✓ | CSV lane ki zaroorat nahi. Baad mein wahi tradebook padho to kuch do baar nahi aata. Band bhi kar sakte ho. |
 | REAL mein "Buy" button | Remove ✓ | MAARG order nahi bhejta, to "Buy" likhna jhooth hota. Wahi button ab strike chunta hai; patch par "Copy the contract" hai. |
-| REAL mein Bar Replay (0.57.0) | Naya ✓ | Ek saal ki asli candles dobara banti hain. Account nahi hai (NSE mana karta hai), uski jagah "Patches" batata hai ki har patch ka kya hua: target ya stop, points, ₹. |
+| REAL: Paper (0.58.0) | Naya ✓ | Asli NIFTY ke bid aur ask par paper trading, ₹5 lakh ka alag account. Target, stop, exit sab SIM jaisa. MAARG band ho tab bhi stop chalta hai: khulne par exchange ki candles se hisaab hota hai. Sirf Upstox ke daam par, sirf aapke account mein. |
+| Patch: "Counts with" (0.58.0) | Naya ✓ | Lots paper ke paise se ginne hain ya Zerodha ke asli paise se, patch ke panel mein chuno. |
+| REAL mein Bar Replay (0.57.0) | Naya ✓ | Ek saal ki asli candles dobara banti hain. Account nahi hai (us din option kitne ka tha, yeh milta nahi), uski jagah "Patches" batata hai ki har patch ka kya hua: target ya stop, points, ₹. |
 | MULTI/SIM ka price jab REAL khula ho | Remove ✓ | Asli chart ke upar simulated price dikhna uljhan karta. |
+
+## BACKTEST (0.59.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| BACKTEST, chautha market | Naya ✓ | Download ki hui candles ka chart. Kisi bhi din par jao, aage ka chhupa rehta hai, candle by candle banne do aur practice money se trade karo. API ki zaroorat nahi. |
+| Add data | Naya ✓ | CSV ya ZIP daalo; market, time zone aur din MAARG khud pehchaanta hai aur pehle dikhata hai. Galat file saaf shabdon mein mana hoti hai. Ek baar daalo, "Everybody who signs in" chuno, phir sabke paas hai. |
+| Saalon ki line | Naya ✓ | Ek nazar mein saara data. Line par jis din click karo, chart wahin khulta hai. |
+| Random day | Naya ✓ | Imaandaar test: aapko pata nahi hota aage kya hua. |
+| Option ka daam | Naya ✓ | Us din ka asli premium kisi candle file mein nahi hota. NIFTY kitna hila tha us se nikaalte hain, us samay ki expiry ke saath, aur har jagah likha hai ki nikaala hua hai. Points bilkul sahi, option ke ₹ andaza. |
+| Your backtests | Naya ✓ | Har backtest apne trades aur drawings ke saath save, har device par. Wahin se aage badho ya delete karo. |
+| Journal: Backtest | Naya ✓ | Chautha journal. Backtest ke numbers Sim ya Real mein kabhi nahi milte. |
+| Volume profile bina volume ke | Improve ✓ | Aapki file mein volume nahi hai, to profile "time" ginta hai aur chart par yahi likhta hai. Pehle POC line galat jagah aati. |
 
 ## Journal
 

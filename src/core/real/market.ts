@@ -4,10 +4,12 @@
 //  - Only what a price implies is worked out here: the forward from calls and puts of one strike, volatility from the premium, the Greeks, and for a patch what a premium would be
 //    at another level of the index and at another time (at the volatility it has now).
 //  - The minute in progress is built from the live prices. When it is over, the broker's own candle takes its place (put): what a live line has missed is right a few seconds later.
-//  - There is an account in the same form as everywhere, so that the chart can show his real positions. No order of it is ever filled here.
+//  - Two accounts in the same form as everywhere: `own` is what he holds at his broker, only to look at; `A` is a paper account on these prices (0.58.0), which fills at the bid and
+//    the ask of the exchange. It is there only when the broker allows paper trading with its prices (core/real/RealPaper.ts). No order ever leaves MAARG.
 import { NSE_HOLIDAYS } from '../sim/nseHolidays';
 import type { Bar, Instrument, Quote } from '../sim/market';
-import { ikey, newAccount } from '../sim/paper';
+import { cancelOrder, check, closePos, ikey, moveOrder, mtm, newAccount, place as order, setExits, setState, stateOf, type PaperMarket } from '../sim/paper';
+import type { ExitChange } from '../exits';
 import { SIM_VOL, bsFull, modelOf, r05 } from '../sim/pricing';
 import { MARKETS } from '../markets';
 import { MON, WD, clockText, dateText, shownZone, two, utcOf, wallOf } from '../time';
@@ -27,6 +29,8 @@ export function ivOf(p: number, F: number, K: number, T: number, type: 'CE' | 'P
   if (!(T > 0) || !(p > 0) || p <= (type === 'CE' ? Math.max(0, F - K) : Math.max(0, K - F)) + 0.02) return null; let lo = 0.005, hi = 6; if (bsFull(F, K, T, hi, type).p < p) return null;
   for (let i = 0; i < 48 && hi - lo > 1e-6; i++) { const m = (lo + hi) / 2; if (bsFull(F, K, T, m, type).p < p) lo = m; else hi = m; } return (lo + hi) / 2;
 }
+/** What a paper account on real prices begins with, ₹. */
+export const PAPER_CASH = 500_000;
 export interface RealQuote extends Quote { /** open interest, in lots; bid and ask in lots; where it closed yesterday */ oi?: number; bidQ?: number; askQ?: number; prev?: number; /** volatility as others write it: a year of 365 days, nights and weekends too */ ivCal?: number; /** no price has come for it yet: this one is worked out */ made?: boolean }
 
 export function makeReal(o: { name: string; /** the candles of its days, oldest first */ daily: Candle[]; contracts: Contract[]; now: () => number; /** a chart of futures or options: its day is longer than that of the index */ fo?: boolean }) {
@@ -51,7 +55,7 @@ export function makeReal(o: { name: string; /** the candles of its days, oldest 
   // ---------------------------------------------------------------- candles
   const bar = (d: number, m: number, c: Candle, hist = true): Bar => ({ g: d * DAY + m, d, m, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, hist });
   const hDaily: Bar[] = o.daily.filter(c => at.has(dateIn(c.t))).map(c => bar(at.get(dateIn(c.t))!, 0, c)), M: Bar[] = [], S = { cursor: 0, gen: 0 }, vol = new Map<number, number>(), LOT = o.contracts.find(c => c.kind === 'FUT')?.lot ?? o.contracts.find(c => c.kind !== 'IDX')?.lot ?? 65;
-  let last = hDaily.length ? hDaily[hDaily.length - 1].c : 0, prev: number | null = null, running = false, heard = false, ver = 0, vFrom = -1, vCum: number | null = null;
+  let last = hDaily.length ? hDaily[hDaily.length - 1].c : 0, prev: number | null = null, running = false, heard = false, ver = 0, vFrom = -1, vCum: number | null = null, hiS = 0, loS = 0;
   const lastG = () => (M.length ? M[M.length - 1].g : hDaily.length ? hDaily[hDaily.length - 1].d * DAY + lenOf(hDaily[hDaily.length - 1].d) - 1 : 0), follow = () => { S.cursor = lastG(); };
   /** Where a list of minutes belongs. A normal session begins at 9:15 (what comes before it is the opening auction); an evening session with its own first minute. */
   function place(l: Candle[]): Bar[] {
@@ -75,7 +79,7 @@ export function makeReal(o: { name: string; /** the candles of its days, oldest 
   /** The price of this moment. ms: the exchange's time for it. */
   function tick(px: number, ms: number | undefined, cum?: number, close?: number): void {
     if (!(px > 0)) return; last = px; heard = true; ver++; if (close) prev = close; if (ms == null) return; const d = at.get(dateIn(ms)); if (d === undefined) return; const m = Math.floor((ms - openAt(d)) / 60_000), z = M[M.length - 1]; if (m < 0 || m >= lenOf(d)) { running = false; return; }
-    const g = d * DAY + m, more = cum == null ? 0 : vCum == null || cum < vCum || vFrom !== d ? 0 : Math.round((cum - vCum) / LOT); if (cum != null) { vCum = cum; vFrom = d; } if (z && g < z.g) return; running = true;
+    const g = d * DAY + m, more = cum == null ? 0 : vCum == null || cum < vCum || vFrom !== d ? 0 : Math.round((cum - vCum) / LOT); if (cum != null) { vCum = cum; vFrom = d; } if (z && g < z.g) return; running = true; hiS = hiS ? Math.max(hiS, px) : px; loS = loS ? Math.min(loS, px) : px;
     if (z && g === z.g) { z.h = Math.max(z.h, px); z.l = Math.min(z.l, px); z.c = px; z.v += more; delete z.hist; touched(M.length - 1); } else { M.push({ g, d, m, o: px, h: px, l: px, c: px, v: more }); follow(); }
   }
   /** The futures' traded quantity, live: it stands below the index. */
@@ -110,8 +114,10 @@ export function makeReal(o: { name: string; /** the candles of its days, oldest 
   const exps = expDates.filter(e => at.has(e)).map((e, i, l) => ({ d: at.get(e)!, monthly: monthly(e), week: i < 5 || l.length < 9 })).filter((x, i) => x.week || (x.monthly && i < 40)).slice(0, 9).map(x => ({ d: x.d, monthly: x.monthly, label: dlabel(x.d) + (x.monthly ? ' (M)' : ' (W)') }));
   /** Those that can still be traded: on its last day an option trades until 15:30. */
   const expiries = () => { const n = o.now(), l = exps.filter(e => openAt(e.d) + INDEX_DAY * 60_000 > n); return l.length ? l : exps.slice(-1); };
+  /** The lowest and the highest price each of them traded at since the paper account looked last. */
+  const span = new Map<string, [number, number]>();
   /** New quotes. */
-  function live(l: Live[]) { for (const q of l) quotes.set(q.id, { ...quotes.get(q.id), ...q }); beat++; }
+  function live(l: Live[]) { for (const q of l) { quotes.set(q.id, { ...quotes.get(q.id), ...q }); if (q.px > 0) { const s = span.get(q.id); if (s) { s[0] = Math.min(s[0], q.px); s[1] = Math.max(s[1], q.px); } else span.set(q.id, [q.px, q.px]); } } beat++; }
   const model = modelOf(SIM_VOL), timeAt = (e: number, g: number) => { const d = Math.floor(g / DAY); return model.time(e, d, Math.min(INDEX_DAY - 1, g - d * DAY)); }, T = (e: number) => timeAt(e, S.cursor);
   /** What it is worth now: the middle of bid and ask when both are there and close together, else the last trade. */
   const worth = (q: Live | undefined): number | null => (!q ? null : q.bid && q.ask && q.ask >= q.bid && q.ask - q.bid <= Math.max(1, 0.12 * q.ask) ? (q.bid + q.ask) / 2 : q.px > 0 ? q.px : null);
@@ -152,16 +158,28 @@ export function makeReal(o: { name: string; /** the candles of its days, oldest 
   const past = { vol: (g0: number) => (vixAt(Math.floor(g0 / DAY)) ?? ivAtm() * 100) / 100, sure: (g0: number) => vixAt(Math.floor(g0 / DAY)) != null,
     prem(c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, g: number, g0: number) { const t = calTo(c.exp, g), v = past.vol(g0); return { ...bsFull(Sp * (1 + 0.06 * t), c.K, t, v, c.type), iv: v, T: t }; } };
 
-  // ---------------------------------------------------------------- the account: his real positions, only to look at
-  const A: any = newAccount(LOT, 0), iname = (i: any) => (i.type === 'FUT' ? fut?.name ?? 'NIFTY FUT' : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`), busy = () => Object.values(A.pos).some((p: any) => p.q), no = () => 'MAARG does not send orders to your broker.', nothing = () => undefined;
+  // ---------------------------------------------------------------- two accounts: what he holds at his broker (only to look at), and paper on these prices
+  const own: any = newAccount(LOT, 0), A: any = newAccount(LOT, PAPER_CASH), iname = (i: any) => (i.type === 'FUT' ? fut?.name ?? 'NIFTY FUT' : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`), busy = () => Object.values(A.pos).some((p: any) => p.q), no = () => 'MAARG does not send orders to your broker.', nothing = () => undefined;
+  const quoteOf = (i: Instrument) => { const c = i.type === 'FUT' ? fut : book.get(`${i.exp}|${i.K}|${i.type}`); return c ? quotes.get(c.id) : undefined; };
+  /** The five best prices of both sides, in lots, as the exchange has them. */
+  function depth(i: Instrument): { b: number[][]; a: number[][] } | null { const q = quoteOf(i), l = (x?: number[][]) => (x ?? []).map(([p, n]) => [p, Math.round(n / LOT)]); return q?.b?.length || q?.a?.length ? { b: l(q.b), a: l(q.a) } : null; }
+  /** What a market order of so many units pays on average: it takes the best prices one after the other; what is more than stands there pays the last of them. */
+  function dealAt(i: Instrument, side: number, qty: number, best: number): number { const q = quoteOf(i), l = (side > 0 ? q?.a : q?.b) ?? []; let left = qty, sum = 0; for (const [p, n] of l) { const k = Math.min(left, n); sum += k * p; left -= k; if (!(left > 0)) break; } return !l.length || !(qty > 0) ? best : Math.round((sum + left * l[l.length - 1][0]) / qty * 100) / 100; }
+  /** The exchange's clock in this session: where it stands on the chart's calendar, also after the index has closed. */
+  const clockNow = (): [number, number] => { const t = o.now(), d = at.get(dateIn(t)); if (d === undefined) return [now().d, now().m]; const m = Math.floor((t - openAt(d)) / 60_000); return m < 0 ? [now().d, now().m] : [d, Math.min(m, DAY - 1)]; };
+  /** An option's last trade is over: at 15:30 of its last day. */
+  const over = (e: number) => o.now() >= openAt(e) + INDEX_DAY * 60_000;
+  const pm: PaperMarket = { spot, quote: i => { const q = quote(i); return { ltp: q.ltp, bid: q.bid > 0 ? q.bid : 0.05, ask: q.ask > 0 ? q.ask : q.ltp }; }, T: e => (over(e) ? 0 : Math.max(1e-9, T(e))), over, stamp: () => { const [d, m] = clockNow(); return `${dlabel(d)} ${hhmm(m)}`; }, utc: () => o.now(), cursor: () => S.cursor, iname, deal: dealAt, strict: true, range: i => { const c = quoteOf(i); return (c && span.get(c.id)) ?? [c?.px ?? 0, c?.px ?? 0]; } };
+  /** Every order is held against what has been traded since the last look. */
+  function look() { check(A, pm, Math.max(hiS, last), loS ? Math.min(loS, last) : last); hiS = loS = 0; span.clear(); for (const p of [...Object.values(A.pos), ...A.orders] as any[]) { const c = quoteOf(p.inst); if (c && c.px > 0) span.set(c.id, [c.px, c.px]); } }
   // what the panels read from the simulator's engine: there is none here
   const eng: any = { get step() { return running ? 1 : 20; }, SPC: 20, ctl: {}, candles: [], cur: null, log: [], stops: null, touch: null, get last() { return last; }, get hiStep() { return last; }, get loStep() { return last; }, fn: { toClose: () => 1, step: nothing, cmd: no, bestBid: () => last, bestAsk: () => last } };
   follow();
   return { def: { ...MARKETS.nifty, minutes: DAY }, fx: null, lenOf, before, histInfo: [], S, M, days, keys, DAY, OPEN, ZONE: 'Asia/Kolkata', utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, get HD() { return M.length ? M[0].d : hDaily.length; }, get INTRA0() { return M.length ? M[0].d : hDaily.length; }, get LIVE0() { return at.get(today()) ?? now().d; }, get FIRST_INTRA_G() { return M.length ? M[0].g : 0; }, eng,
     sync: nothing, isLive: () => true, frontierG: lastG, curIdx, idxOfG, liveSteps: nothing, fwdMinute: nothing, backMinute: () => false, setCursor: nothing, goLive: nothing, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, timeAt, volIn: () => 0.13, baseOf: () => SIM_VOL, base: () => SIM_VOL, minsLeft: (e: number) => (e - now().d) * INDEX_DAY + INDEX_DAY - 1 - now().m, iv, ivAtm, quote, chain, turnover: () => null, contracts: () => null, depth: () => null, dealAt: (_i: any, _s: number, _q: number, best: number) => best, within: nothing, prints: nothing, moves: () => false, spread: () => false, hear: nothing, optionsFrom: nothing, optSet: nothing, historyFor: nothing, historyPer: nothing, setMoney: no, options: null,
-    A, ikey, iname, place: no, check: nothing, cancelOrder: nothing, closePos: nothing, setExits: no, moveOrder: no, mtm: () => 0, busy, paperState: () => null, setPaperState: nothing, tidyPaper: nothing,
+    bsFull, expiries, T, timeAt, volIn: () => 0.13, baseOf: () => SIM_VOL, base: () => SIM_VOL, minsLeft: (e: number) => (e - now().d) * INDEX_DAY + INDEX_DAY - 1 - now().m, iv, ivAtm, quote, chain, turnover: () => null, contracts: () => null, depth, dealAt, within: nothing, prints: nothing, moves: () => false, spread: () => false, hear: nothing, optionsFrom: nothing, optSet: nothing, historyFor: nothing, historyPer: nothing, setMoney: no, options: null,
+    A, ikey, iname, place: (x: any) => order(A, pm, x), check: look, cancelOrder: (id: number) => cancelOrder(A, id), closePos: (k: string, qty?: number) => closePos(A, pm, k, qty), setExits: (k: string, e: ExitChange) => setExits(A, pm, k, e), moveOrder: (id: number, e: ExitChange & { price?: number }) => moveOrder(A, pm, id, e), mtm: () => mtm(A, pm), busy, paperState: () => stateOf(A), setPaperState: (s: any) => setState(A, s), tidyPaper: nothing,
     // ----- only the real market has these -----
-    put, putVolume, tick, tickVolume, live, premAt, standing, past, setVix, vixAt, /** the last minute of the first day that has minutes: a replay begins after it */ get firstEnd() { return M.length ? idxOfG(M[0].d * DAY + DAY - 1) : 0; }, lead, worthOf: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => worth(of(i.exp, i.K, i.type)), contractOf: (i: Instrument): Contract | null => (i.type === 'FUT' ? fut : book.get(`${i.exp}|${i.K}|${i.type}`) ?? null), strikesOf: (d: number) => strikesOf.get(d) ?? [], /** every contract that can be held here, with its place on the chart's calendar */ held: (): { c: Contract; i: Instrument }[] => [...(fut ? [{ c: fut, i: { type: 'FUT' } as Instrument }] : []), ...[...book].map(([k, c]) => { const [d, K, t] = k.split('|'); return { c, i: { type: t as 'CE' | 'PE', K: Number(K), exp: Number(d) } as Instrument }; })], fut, /** the contract that a broker's name means, also when another broker wrote it, and its place on the calendar */ find: (name: string): { c: Contract; i: Instrument } | null => { let f = named.get(name); if (f === undefined) { const c = findContract(name, o.contracts, NIFTY50.root); f = !c || c.kind === 'IDX' ? null : c.kind === 'FUT' ? (c === fut ? { c, i: { type: 'FUT' } as Instrument } : null) : at.has(c.exp!) ? { c, i: { type: c.kind, K: c.K, exp: at.get(c.exp!)! } as Instrument } : null; named.set(name, f); } return f; }, openAt, dayIndex: (k: string) => at.get(k), /** the place of a date, also one that the calendar has not reached yet; null: nothing trades on it */ dayOn: (k: string): number | null => { if (!/^\d{4}-\d\d-\d\d$/.test(k)) return null; if (!at.has(k) && keys.length && k > keys[keys.length - 1]) grow(x => x <= k); return at.get(k) ?? null; }, today, lot: LOT, /** a price has come in this session */ get running() { return running; } };
+    /** what he holds at his broker */ own, look, over, quoteOf, put, putVolume, tick, tickVolume, live, premAt, standing, past, setVix, vixAt, /** the last minute of the first day that has minutes: a replay begins after it */ get firstEnd() { return M.length ? idxOfG(M[0].d * DAY + DAY - 1) : 0; }, lead, worthOf: (i: { type: 'CE' | 'PE'; K: number; exp: number }) => worth(of(i.exp, i.K, i.type)), contractOf: (i: Instrument): Contract | null => (i.type === 'FUT' ? fut : book.get(`${i.exp}|${i.K}|${i.type}`) ?? null), strikesOf: (d: number) => strikesOf.get(d) ?? [], /** every contract that can be held here, with its place on the chart's calendar */ held: (): { c: Contract; i: Instrument }[] => [...(fut ? [{ c: fut, i: { type: 'FUT' } as Instrument }] : []), ...[...book].map(([k, c]) => { const [d, K, t] = k.split('|'); return { c, i: { type: t as 'CE' | 'PE', K: Number(K), exp: Number(d) } as Instrument }; })], fut, /** the contract that a broker's name means, also when another broker wrote it, and its place on the calendar */ find: (name: string): { c: Contract; i: Instrument } | null => { let f = named.get(name); if (f === undefined) { const c = findContract(name, o.contracts, NIFTY50.root); f = !c || c.kind === 'IDX' ? null : c.kind === 'FUT' ? (c === fut ? { c, i: { type: 'FUT' } as Instrument } : null) : at.has(c.exp!) ? { c, i: { type: c.kind, K: c.K, exp: at.get(c.exp!)! } as Instrument } : null; named.set(name, f); } return f; }, openAt, dayIndex: (k: string) => at.get(k), /** the place of a date, also one that the calendar has not reached yet; null: nothing trades on it */ dayOn: (k: string): number | null => { if (!/^\d{4}-\d\d-\d\d$/.test(k)) return null; if (!at.has(k) && keys.length && k > keys[keys.length - 1]) grow(x => x <= k); return at.get(k) ?? null; }, today, lot: LOT, /** a price has come in this session */ get running() { return running; } };
 }
 export type RealMarket = ReturnType<typeof makeReal>;

@@ -28,7 +28,7 @@ interface Props {
   /** Opens Master Control on its Competition tab (the organizer only). */
   onMaster: () => void;
   onClose: () => void;
-  /** The search, and the real charts (0.53.0). */ onSearch: () => void; onReal: () => void; /** a real chart is on the screen */ real: boolean;
+  /** The search, and the real charts (0.53.0). */ onSearch: () => void; onReal: () => void; /** a real chart is on the screen */ real: boolean; /** BACKTEST (0.59.0): it is on the screen, what there is, and the way there */ past: { here: boolean; text: string; open: () => void };
   /** Real NIFTY through a broker (0.57.0): what it says now, and the window about the broker (the owner only). */ nifty: { state: string; on: boolean; open: () => void; broker?: () => void };
 }
 
@@ -36,7 +36,8 @@ interface Props {
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose, onSearch, onReal, real, nifty }: Props) {
+export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose, onSearch, onReal, real: real0, nifty, past }: Props) {
+  const real = real0 || past.here;      // neither SIM nor a competition is on the screen
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
@@ -89,13 +90,18 @@ export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaste
               </ol>
             </>)}
           </section>
-          <section className={'mode-card' + (real ? ' on' : '')} aria-label="Real market">
-            <div className="mode-head"><b>REAL</b><span className="pill open">{real ? 'You are here' : 'Only to look at'}</span></div>
+          <section className={'mode-card' + (past.here ? ' on' : '')} aria-label="Backtest">
+            <div className="mode-head"><b>BACKTEST</b><span className={'pill ' + (past.here ? 'open' : 'past')}>{past.here ? 'You are here' : 'Bar Replay'}</span></div>
+            <p>Real candles of the past, from files. Go to any day, let it form again, and trade it with practice money.</p>
+            <div className="mode-comp"><span><small className="muted">{past.text}</small></span>{!past.here && <button className="btn primary" onClick={() => { onClose(); past.open(); }}>Open BACKTEST</button>}</div>
+          </section>
+          <section className={'mode-card' + (real0 ? ' on' : '')} aria-label="Real market">
+            <div className="mode-head"><b>REAL</b><span className="pill open">{real0 ? 'You are here' : 'Only to look at'}</span></div>
             <div className="mode-comp"><span><b>NIFTY 50</b><br /><small className="muted">{nifty.state}</small></span><span className="row-gap tight">{nifty.broker && <button className="btn" onClick={() => { onClose(); nifty.broker!(); }}>Broker</button>}<button className={'btn' + (nifty.on ? ' primary' : '')} onClick={() => { onClose(); nifty.open(); }}>Open</button></span></div>
-            <p className="muted small">With its option chain, your drawings, patches and alerts, and your own trades from the broker. MAARG only reads there: orders are sent at the broker. No paper trading on real prices: the exchange does not allow it.</p>
+            <p className="muted small">With its option chain, your drawings, patches and alerts, and your own trades from the broker. MAARG only reads there: real orders are sent at the broker. Paper trading on the exchange’s prices comes with Upstox, which allows it for your own use.</p>
             <p className="muted small"><b>Replay:</b> NIFTY’s real candles of the last year, to plan with patches.</p>
             <p>NAS100, gold, oil, forex, crypto and shares: charts by TradingView, to look at.</p>
-            {!real && <button className="btn primary" onClick={() => { onClose(); onReal(); }}>Open real charts</button>}
+            {!real0 && <button className="btn primary" onClick={() => { onClose(); onReal(); }}>Open real charts</button>}
           </section>
         </div>
       </div>

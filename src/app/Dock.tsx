@@ -58,7 +58,7 @@ interface Props {
   /** This device only follows the market (0.27.1): the Market Lab is read only. */
   following?: boolean;
   /** Bar Replay (0.27.0): where the replay stands; the panel shows its prices, account and drawings. No Market Lab there. */
-  replay?: { when: string; started: string; drawings: number } | null;
+  replay?: { when: string; started: string; drawings: number; /** on candles from a file (0.59.0) */ test?: boolean } | null;
   /** Quick marks for the journal next to each closed trade (0.28.0). */
   marks?: MarkBook;
   /** Open this tab now (Object tree… in a drawing's menu, 0.29.0). */
@@ -131,7 +131,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
               </tbody>
             </table>
           </div>
-          <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. Prices come from the simulator's option model. The exchange’s own chain, with open interest, is in REAL → NIFTY 50.</p>
+          <p className="note">Click a CE or PE price to open a paper order for it; a new Long (CE) or Short (PE) patch uses that strike. {replay?.test ? 'What these options cost on that day is not in a file of candles: MAARG works the prices out from how much NIFTY moved until this moment, with the expiries of that time.' : 'Prices come from the simulator\'s option model. The exchange’s own chain, with open interest, is in REAL → NIFTY 50.'}</p>
         </section>
       )}
       {tab === 'trade' && src.fx && <FxPanel src={src} ds={ds} onTraded={onTraded} tickKey={tickKey} canTrade={canTrade} chargesInPnl={chargesInPnl} onCharges={onCharges} preset={preset} risk={risk}
@@ -153,7 +153,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <dt>Closed trades</dt><dd className="mono">{src.closedTrades().length}</dd>
             <dt>Drawings</dt><dd className="mono">{replay.drawings}</dd>
           </dl>
-          <p className="note">{chainOf ? 'Candles, option prices and IV are' : 'Candles are'} those of the replay's moment; nothing after it is used. Inside a minute the path is not recorded: price is taken to go from the open to the nearer extreme, then to the other one, then to the close, so that decides whether a target or a stop came first. {multi ? 'A replay never touches your competition account.' : ''}</p>
+          <p className="note">{replay.test ? `The candles are real, from a file. ${chainOf ? 'Option prices are worked out from them, and charges and lot size are those of today. ' : ''}Nothing` : <>{chainOf ? 'Candles, option prices and IV are' : 'Candles are'} those of the replay's moment; nothing</>} after this moment is used. Inside a minute the path is not recorded: price is taken to go from the open to the nearer extreme, then to the other one, then to the close, so that decides whether a target or a stop came first. {multi ? 'A replay never touches your competition account.' : ''}</p>
         </section>
       )}
       {tab === 'sim' && multi && !replay && (

@@ -30,7 +30,7 @@ export function OpenOrders({ src, t }: { src: SimSource; t: Trades }) {
     </section>);
 }
 
-export function ClosedTrades({ src, charges, onCharges, replay, marks }: { src: SimSource; charges: boolean; onCharges: (on: boolean) => void; replay?: boolean; marks?: MarkBook }) {
+export function ClosedTrades({ src, charges, onCharges, replay, marks, real }: { src: SimSource; charges: boolean; onCharges: (on: boolean) => void; replay?: boolean; marks?: MarkBook; /** paper on real prices (0.58.0) */ real?: boolean }) {
   const [markId, setMarkId] = useState<number | null>(null);         // the closed trade whose marks are open (else the newest one not marked yet)
   const closed = src.closedTrades(), net = (c: ClosedTrade) => c.gross - (charges && c.charges != null ? c.charges : 0), total = closed.reduce((a, c) => a + net(c), 0), wins = closed.filter(c => net(c) > 0).length, anyFut = closed.some(c => c.charges == null);
   const dollars = (c: ClosedTrade) => (c.usd == null ? null : c.usd - (charges && c.charges && c.rate ? c.charges / c.rate : 0)), fx = src.fx;
@@ -56,6 +56,6 @@ export function ClosedTrades({ src, charges, onCharges, replay, marks }: { src: 
           </div>); })}
         {anyFut && charges && <p className="note">Older futures trades are listed without charges: they are counted since version 0.30.0.</p>}
       </>)}
-      <p className="note">{replay ? 'Trades of this replay.' : 'Paper trading in the simulated market.'} {fx ? (fx.fee ? `Commission: ${usd(fx.fee)} for one lot, each way.` : 'No commission and no Indian charges.') : src.rates.off ? 'This competition has no charges.' : src.rates === NSE_RATES ? 'Charges follow Zerodha’s rates (December 2026).' : 'Charges follow the rates of this competition.'} Results here do not prove an edge in the real market.</p>
+      <p className="note">{replay ? 'Trades of this replay.' : real ? 'Paper trades on real prices.' : 'Paper trading in the simulated market.'} {fx ? (fx.fee ? `Commission: ${usd(fx.fee)} for one lot, each way.` : 'No commission and no Indian charges.') : src.rates.off ? 'This competition has no charges.' : src.rates === NSE_RATES ? 'Charges follow Zerodha’s rates (December 2026).' : 'Charges follow the rates of this competition.'} {real ? 'A few trades prove no edge; real fills are often a little worse.' : 'Results here do not prove an edge in the real market.'}</p>
     </section>);
 }

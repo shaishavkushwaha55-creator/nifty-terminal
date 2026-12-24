@@ -1,13 +1,15 @@
 // The live server on Cloudflare (0.49.0): the hall in a Durable Object, one for all competitions. Built into cloud/worker.js by scripts/build-live.mjs; wrangler.jsonc says how it is put online.
 // It has no secret of its own in any file: the key that it shares with the gatekeeper on Google comes when the Master pairs the two, and stays in its private storage.
 // Since 0.57.0 a second object beside it keeps the keys of the owner's broker (vault.ts), and this worker carries his questions there and back. Prices and candles go through it as they are.
+// Since 0.59.0 a third one is the library (library.ts): market data that the Master loaded from his files, for whoever signs in.
 import { DurableObject, type DurableState } from 'cloudflare:workers';
 import { SERVERS, type Call, type Keys, type Session } from './brokers';
 import { Hall, type Sock, type Store } from './hall';
+import { Library, PART_MAX, type Shelves } from './library';
 import { Vault } from './vault';
 
 interface Space { idFromName(n: string): unknown; get(id: unknown, o?: { locationHint?: string }): { fetch(r: Request): Promise<Response> } }
-interface Env { LIVE: Space; /** the keys of the owner's broker (0.57.0) */ BROKER: Space; /** the gatekeeper's web address */ GATE: string; /** the websites that may connect, with a space between them */ SITES: string }
+interface Env { LIVE: Space; /** the keys of the owner's broker (0.57.0) */ BROKER: Space; /** market data from files (0.59.0) */ LIBRARY: Space; /** the gatekeeper's web address */ GATE: string; /** the websites that may connect, with a space between them */ SITES: string }
 type ServerSocket = WebSocket & { accept(): void };
 const PIECE = 500_000, BEAT_MS = 200;
 
@@ -107,10 +109,46 @@ async function broker(req: Request, env: Env, url: URL, mine: boolean, cors: Rec
   const packed = r.headers.get('Content-Encoding'); return new Response(r.body, { status: r.status >= 300 && r.status < 400 ? 502 : r.status, headers: { ...cors, 'Content-Type': 'text/plain; charset=utf-8', ...(packed ? { 'Content-Encoding': packed } : {}), 'Cache-Control': 'no-store', 'X-Maarg': 'broker' } });      // packed as it came: this worker neither opens it nor packs it again. As plain text, because Cloudflare sends a "text/csv" on unpacked
 }
 
+// ---------------------------------------------------------------- the library of market data (0.59.0)
+/** Bytes by name, in the object's own SQLite. */
+class SqlShelves implements Shelves {
+  constructor(private q: DurableState['storage']['sql']) { q.exec('CREATE TABLE IF NOT EXISTS parts (k TEXT NOT NULL, i INTEGER NOT NULL, b BLOB NOT NULL, PRIMARY KEY (k, i)) WITHOUT ROWID'); }
+  get(k: string) { const l = [...this.q.exec('SELECT b FROM parts WHERE k = ? ORDER BY i', k)].map(x => new Uint8Array(x.b as ArrayBuffer)); if (!l.length) return null; const r = new Uint8Array(l.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of l) { r.set(x, at); at += x.length; } return r; }
+  put(k: string, v: Uint8Array) { this.del(k); for (let i = 0; i * PIECE < v.length || !i; i++) this.q.exec('INSERT INTO parts (k, i, b) VALUES (?, ?, ?)', k, i, v.slice(i * PIECE, (i + 1) * PIECE).buffer); }
+  del(k: string) { this.q.exec('DELETE FROM parts WHERE k = ?', k); }
+  list(prefix: string) { return [...this.q.exec('SELECT k, SUM(LENGTH(b)) AS n FROM parts WHERE k >= ? AND k < ? GROUP BY k', prefix, prefix + '\uffff')].map(x => ({ k: String(x.k), b: Number(x.n) })); }
+}
+/** It is reached only through the worker below. */
+export class Books extends DurableObject<Env> {
+  private lib: Library;
+  constructor(ctx: DurableState, env: Env) { super(ctx, env); this.lib = new Library({ now: () => Date.now(), hex: n => hex(crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2)))).slice(0, n), sha: async t => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', E.encode(t)))), store: new SqlStore(ctx.storage.sql), shelves: new SqlShelves(ctx.storage.sql) }); }
+  async fetch(req: Request): Promise<Response> {
+    const L = this.lib, path = new URL(req.url).pathname, pass = (req.headers.get('Authorization') ?? '').slice(7), at = path.split('/').slice(2).map(decodeURIComponent);
+    if (path === '/enter') return Response.json(await L.enter(await req.json() as { uid?: string; admin?: boolean } | null)); if (path === '/serve') return Response.json(await L.serve(pass, await req.json() as { op?: unknown }));
+    if (path.startsWith('/part/')) { if (req.method === 'POST') return Response.json(await L.take(pass, at[0], at[1], at[2], new Uint8Array(await req.arrayBuffer()))); const b = await L.part(pass, at[0], at[1], at[2]); return b instanceof Uint8Array ? new Response(b as unknown as BodyInit, { headers: { 'Content-Type': BYTES } }) : Response.json(b); }
+    return new Response(null, { status: 404 });
+  }
+}
+const BYTES = 'application/octet-stream';
+/** Everything below /data. */
+async function data(req: Request, env: Env, url: URL, mine: boolean, cors: Record<string, string>): Promise<Response> {
+  const near = (req as unknown as { cf?: { country?: string } }).cf?.country === 'IN' ? undefined : { locationHint: 'apac' }, say = (o: unknown, status = 200) => Response.json(o, { status, headers: { ...cors, 'Cache-Control': 'no-store' } }), no = (code: string, msg: string, status = 400) => say({ ok: false, code, msg }, status);
+  if (req.method === 'OPTIONS') return new Response(null, { status: mine ? 204 : 403, headers: { ...cors, 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'authorization, content-type', 'Access-Control-Max-Age': '7200' } });
+  if (!mine) return no('site', 'This website may not connect.', 403); const auth = { Authorization: (req.headers.get('Authorization') ?? '').slice(0, 200) }, books = (at: string, init: RequestInit) => env.LIBRARY.get(env.LIBRARY.idFromName('maarg'), near).fetch(new Request('https://books' + at, { ...init, headers: auth }));
+  const m = /^\/data\/([a-z0-9]{2,12})\/([\w-]{4,40})\/([\w-]{4,20})$/.exec(url.pathname);
+  if (m && req.method === 'GET') { const r = await books(`/part/${m[1]}/${m[2]}/${m[3]}`, { method: 'GET' }); return r.headers.get('Content-Type') === BYTES ? new Response(r.body, { headers: { ...cors, 'Content-Type': BYTES, 'Cache-Control': 'private, max-age=31536000, immutable' } }) : say(await r.json()); }
+  if (m && req.method === 'POST') { if (Number(req.headers.get('Content-Length') ?? 0) > PART_MAX) return no('size', 'This part is too large.', 413); const b = await req.arrayBuffer(); return b.byteLength > PART_MAX ? no('size', 'This part is too large.', 413) : say(await (await books(`/part/${m[1]}/${m[2]}/${m[3]}`, { method: 'POST', body: b })).json()); }
+  if (url.pathname !== '/data' || req.method !== 'POST') return no('path', 'MAARG live server', 404);
+  const text = await req.text(); let q: Record<string, unknown>; try { q = text.length > 200_000 ? null! : JSON.parse(text) as Record<string, unknown>; } catch { q = null!; } if (!q || typeof q !== 'object') return no('words', 'MAARG does not understand this.');
+  if (q.op === 'enter') return say(await (await books('/enter', { method: 'POST', body: JSON.stringify(await (await env.LIVE.get(env.LIVE.idFromName('maarg'), near).fetch(new Request('https://hall/who', { method: 'POST', body: String(q.t ?? '').slice(0, 2_000) }))).json()) })).json());
+  return say(await (await books('/serve', { method: 'POST', body: JSON.stringify(q) })).json());
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url), path = url.pathname, from = req.headers.get('Origin') ?? '', mine = env.SITES.split(' ').includes(from), cors = { 'Access-Control-Allow-Origin': mine ? from : env.SITES.split(' ')[0], Vary: 'Origin' };
     if (path === '/broker' || path.startsWith('/broker/')) return env.BROKER ? broker(req, env, url, mine, { ...cors, 'Access-Control-Expose-Headers': 'X-Maarg' }) : new Response('MAARG live server', { status: 404, headers: cors });
+    if (path === '/data' || path.startsWith('/data/')) return env.LIBRARY ? data(req, env, url, mine, cors) : new Response('MAARG live server', { status: 404, headers: cors });
     if (path !== '/live' && path !== '/status') return new Response('MAARG live server', { headers: cors });
     // the object is made once, near whoever asks first: from India as near as possible, from anywhere else in Asia
     const near = (req as unknown as { cf?: { country?: string } }).cf?.country === 'IN' ? undefined : { locationHint: 'apac' }, hall = env.LIVE.get(env.LIVE.idFromName('maarg'), near);

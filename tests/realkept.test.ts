@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { contractName, findContract } from '../src/core/broker/names';
 import { istTime, type Candle, type Contract, type Fill } from '../src/core/broker/types';
-import { keptBy, waits } from '../src/core/real/kept';
+import { isOwn, keptBy, waits } from '../src/core/real/kept';
 import { makeReal } from '../src/core/real/market';
 import { dayName, intoJournal, tradebookOf } from '../src/core/real/today';
 import type { Drawing } from '../src/chart/drawings';
@@ -34,6 +34,8 @@ describe('drawings on real prices', () => {
   it('a place between two minutes, and one far ahead', () => { const g = one.gAt(T('2026-12-22 11:00')) + 0.25, a = d({ pts: [{ g, p: 1 }, { g: 300 * one.DAY + 7, p: 2 }] }), t = JSON.parse(JSON.stringify(keptBy(one).out(a))); expect(keptBy(one).in(t).pts.map(x => x.g)).toEqual([g, 300 * one.DAY + 7]); const three = mk(['2026-12-23', '2026-12-24']), x = keptBy(three).in(t); expect(three.utc(x.pts[1].g)).toBe(t.pts[1].t); });
   it('the option of a patch keeps its date, a future needs none', () => {
     const p = { pid: 'x', contract: { type: 'CE', K: 24_100, exp: one.dayIndex('2027-01-05')!, side: 'buy' }, lots: null, inTrade: false } as any, t = JSON.parse(JSON.stringify(keptBy(one).out(d({ kind: 'long', patch: p })))); expect(t.patch.contract.exp).toBe('2027-01-05'); expect(keptBy(one).in(t).patch).toEqual(p); expect(two.keys[keptBy(two).in(t).patch!.contract!.exp]).toBe('2027-01-05');
+    const q = { ...p, inTrade: true, closed: true, pos: { key: `${p.contract.exp}|24100|CE`, g0: one.gAt(T('2026-12-22 11:00')), in: 24_090, n: 3, out: one.gAt(T('2026-12-24 10:15')), res: [650, 60] } }, u = JSON.parse(JSON.stringify(keptBy(one).out(d({ kind: 'long', patch: q })))); expect(u.patch.pos).toMatchObject({ key: '2027-01-05|24100|CE', g0: T('2026-12-22 11:00'), out: T('2026-12-24 10:15'), in: 24_090, n: 3 }); expect(keptBy(one).in(u).patch).toEqual(q); const w = keptBy(two).in(u).patch!; expect(w.pos!.key).toBe(`${two.dayIndex('2027-01-05')}|24100|CE`); expect(two.utc(w.pos!.g0)).toBe(T('2026-12-22 11:00'));      // the paper trade it belongs to
+    const b = { ...q, pos: { ...q.pos, key: 'b:' + q.pos.key } }, v = JSON.parse(JSON.stringify(keptBy(one).out(d({ kind: 'long', patch: b })))); expect(v.patch.pos.key).toBe('b:2027-01-05|24100|CE'); expect(keptBy(one).in(v).patch).toEqual(b); expect(isOwn(keptBy(two).in(v).patch!.pos!.key)).toBe(true); expect(keptBy(two).in(v).patch!.pos!.key.slice(2)).toBe(keptBy(two).in(u).patch!.pos!.key);      // one on a position at his broker (0.58.0)
     const f = { ...p, contract: { type: 'FUT', K: 0, exp: 0, side: 'buy' } }; expect(keptBy(two).in(JSON.parse(JSON.stringify(keptBy(one).out(d({ kind: 'long', patch: f }))))).patch).toEqual(f); expect(keptBy(one).in({ ...t, patch: { ...t.patch, contract: { ...t.patch.contract, exp: '2026-12-25' } } }).patch!.contract).toBeNull();      // Christmas: nothing trades, so nothing expires
   });
   it('what can still ring', () => {

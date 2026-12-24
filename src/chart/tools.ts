@@ -49,28 +49,30 @@ export function simplify(p: Pt[], tol: number): number[] {
 }
 
 // ---------- volume profile, anchored VWAP, regression ----------
-export interface Profile { lo: number; step: number; up: Float64Array; dn: Float64Array; max: number; total: number; poc: number; va0: number; va1: number }
+/** Said on the chart where a tool that weighs with volume finds none. */
+export const BY_TIME = 'By time: these candles have no volume';
+export interface Profile { lo: number; step: number; up: Float64Array; dn: Float64Array; max: number; total: number; poc: number; va0: number; va1: number; /** these candles have no volume (a file of an index, 0.59.0): each of them counts the same, so this is time at each price */ time?: true }
 /** Volume at price: each candle's volume is spread evenly over its range. up/dn: bought and sold volume where the market knows it, else
  *  by the candle's direction. The value area grows from the row with the most volume to the richer neighbour until it holds `share`. */
 export function volumeProfile(b: Bar[], i0: number, i1: number, rows: number, share: number): Profile | null {
-  let lo = Infinity, hi = -Infinity; for (let i = i0; i <= i1; i++) { if (b[i].l < lo) lo = b[i].l; if (b[i].h > hi) hi = b[i].h; }
+  let lo = Infinity, hi = -Infinity, dry = true; for (let i = i0; i <= i1; i++) { if (b[i].l < lo) lo = b[i].l; if (b[i].h > hi) hi = b[i].h; if (b[i].v > 0) dry = false; }
   if (!(hi >= lo)) return null;
   const n = Math.max(1, Math.round(rows)), step = Math.max(0.05, (hi - lo) / n), up = new Float64Array(n), dn = new Float64Array(n), at = (p: number) => Math.max(0, Math.min(n - 1, Math.floor((p - lo) / step)));
   for (let i = i0; i <= i1; i++) {
-    const x = b[i], buy = x.buyV != null && x.sellV != null && x.buyV + x.sellV > 0 ? x.v * x.buyV / (x.buyV + x.sellV) : x.c >= x.o ? x.v : 0, sell = x.v - buy, r0 = at(x.l), r1 = at(x.h), range = x.h - x.l;
+    const x = b[i], v = dry ? 1 : x.v, buy = x.buyV != null && x.sellV != null && x.buyV + x.sellV > 0 ? v * x.buyV / (x.buyV + x.sellV) : x.c >= x.o ? v : 0, sell = v - buy, r0 = at(x.l), r1 = at(x.h), range = x.h - x.l;
     if (r0 === r1 || !(range > 0)) { up[r0] += buy; dn[r0] += sell; continue; }
     for (let r = r0; r <= r1; r++) { const part = (Math.min(x.h, lo + (r + 1) * step) - Math.max(x.l, lo + r * step)) / range; if (part > 0) { up[r] += buy * part; dn[r] += sell * part; } }
   }
   let total = 0, max = 0, poc = 0; for (let r = 0; r < n; r++) { const v = up[r] + dn[r]; total += v; if (v > max) { max = v; poc = r; } }
   let a = poc, z = poc, sum = max; const v = (r: number) => (r < 0 || r >= n ? -1 : up[r] + dn[r]);
   while (sum < total * share && (a > 0 || z < n - 1)) { if (v(z + 1) >= v(a - 1)) { z++; sum += v(z); } else { a--; sum += v(a); } }
-  return { lo, step, up, dn, max, total, poc, va0: a, va1: z };
+  return { lo, step, up, dn, max, total, poc, va0: a, va1: z, ...(dry ? { time: true as const } : {}) };
 }
-/** VWAP from candle i0 on (typical price × volume), and its standard deviation. */
-export function anchoredVwap(b: Bar[], i0: number, i1: number): { v: Float64Array; sd: Float64Array } {
+/** VWAP from candle i0 on (typical price × volume), and its standard deviation. time: the candles have no volume, each of them counts the same. */
+export function anchoredVwap(b: Bar[], i0: number, i1: number): { v: Float64Array; sd: Float64Array; time?: true } {
   const n = Math.max(0, i1 - i0 + 1), v = new Float64Array(n), sd = new Float64Array(n); let pv = 0, vv = 0, p2 = 0;
   for (let k = 0; k < n; k++) { const x = b[i0 + k], t = (x.h + x.l + x.c) / 3, q = Math.max(1e-9, x.v); pv += t * q; vv += q; p2 += t * t * q; v[k] = pv / vv; sd[k] = Math.sqrt(Math.max(0, p2 / vv - v[k] * v[k])); }
-  return { v, sd };
+  return { v, sd, ...(n > 0 && vv < n * 1e-6 ? { time: true as const } : {}) };
 }
 /** The straight line that fits the closes best, the spread around it, and Pearson's R. */
 export function regression(b: Bar[], i0: number, i1: number): { p0: number; p1: number; sd: number; r: number } | null {
@@ -235,6 +237,7 @@ export function figureOf(d: Drawing, P: Pt[], env: FigEnv, sel: boolean): Fig {
       const from = Math.max(i0, env.i0 - 1), to = Math.min(i1, env.i1 + 1), track = (o: number): Pt[] => { const q: Pt[] = []; for (let i = from; i <= to; i++) { q.push({ x: env.xOfI(i), y: env.yOfP(r.v[i - i0] + o * r.sd[i - i0]) }); } return q; };
       for (let k = 1; k <= bands; k++) { const u = track(k), l = track(-k); if (u.length > 1) { if (s.fill) area([...u, ...l.reverse()], zone, 0.05); f.prims.push({ k: 'path', pts: u, color: col, width: 1, dash, alpha: alpha * 0.7 }, { k: 'path', pts: track(-k), color: col, width: 1, dash, alpha: alpha * 0.7 }); } }
       const m = track(0); if (m.length > 1) f.prims.push({ k: 'path', pts: m, color: col, width: s.width, dash, alpha });
+      if (r.time) say(env.xOfI(i0) + 8, env.yOfP(r.v[0]) - 12, BY_TIME, { font: F(10.5), color: env.axis, bg: env.bg, bgAlpha: 0.75, pad: 2 });
       grip(0, { x: env.xOfI(i0), y: env.yOfP(r.v[0]) }, 'ew-resize'); break;
     }
     case 'frvp': case 'avp': {
@@ -246,7 +249,7 @@ export function figureOf(d: Drawing, P: Pt[], env: FigEnv, sel: boolean): Fig {
       const r = i1 < i0 || !end ? null : env.memo(`${i0}|${i1}|${S.n}|${rows}|${optOf(d, 'va')}|${end.v}|${end.c}`, () => volumeProfile(S.bars, i0, i1, rows, Number(optOf(d, 'va')) / 100));
       if (r) {
         const yT = env.yOfP(r.lo + r.step * r.up.length), yB = env.yOfP(r.lo), full = wide * Number(optOf(d, 'width')) / 100, right = optOf(d, 'side') === 'right', split = !!optOf(d, 'split'), up = String(optOf(d, 'up')), dn = String(optOf(d, 'dn'));
-        area([{ x: x0, y: yT }, { x: x0 + wide, y: yT }, { x: x0 + wide, y: yB }, { x: x0, y: yB }], zone, 0.05);
+        area([{ x: x0, y: yT }, { x: x0 + wide, y: yT }, { x: x0 + wide, y: yB }, { x: x0, y: yB }], zone, 0.05); if (r.time) say(x0 + 2, yT - 9, BY_TIME, { font: F(10.5), color: env.axis, bg: env.bg, bgAlpha: 0.75, pad: 2 });
         for (let k = 0; k < r.up.length; k++) {
           const v = r.up[k] + r.dn[k]; if (!v) continue; const y1 = env.yOfP(r.lo + (k + 1) * r.step), y0 = env.yOfP(r.lo + k * r.step), y = Math.min(y0, y1), h = Math.max(1, Math.abs(y0 - y1) - (Math.abs(y0 - y1) > 3 ? 1 : 0)), L = v / r.max * full, A = k >= r.va0 && k <= r.va1 ? 0.72 : 0.32;
           if (split) { const u = r.up[k] / r.max * full; f.prims.push({ k: 'box', x: right ? x0 + wide - u : x0, y, w: u, h, color: up, alpha: A }, { k: 'box', x: right ? x0 + wide - L : x0 + u, y, w: L - u, h, color: dn, alpha: A }); }

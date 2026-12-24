@@ -34,7 +34,8 @@ import { openPnl } from '../core/calc/pnl';
 import type { Drawing } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 import type { PatchView } from '../chart/Chart';
-import { liveSides, tradeAct, tradeMarks, whyNot, type Trades } from './tradeLines';
+import { allOf, liveSides, tradeAct, tradeMarks, whyNot, type Trades } from './tradeLines';
+import { isOwn } from '../core/real/kept';
 import { DrawingToolbar, FavoritesBar, LevelsDialog, SelectionBar, TemplatesPanel, TextDialog } from './DrawingToolbar';
 
 interface Props {
@@ -43,7 +44,7 @@ interface Props {
   /** A break with a countdown between two sessions of SIM, or none (0.35.1). */
   timer: boolean; /** the time zone of all times on the screen (0.39.0) */ zone: string; /** changes when amounts are written another way (0.55.0) */ money: string; onZone: (zone: string) => void; onTimer: (on: boolean) => void;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
-  multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string; /** the real market, through a broker (0.57.0): only to look at */ real?: true } | null;
+  multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string; /** the real market, through a broker (0.57.0): only to look at */ real?: true; /** candles from a file without a replay (0.59.0): nothing goes on */ past?: true } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
   follow?: Following | null;
   onChart: (c: Partial<SettingsV2['chart']>) => void;
@@ -57,7 +58,7 @@ interface Props {
   /** The shortcuts window, go to date, save the chart as an image (0.29.0). */
   onHelp: () => void; onGoTo: () => void; onSnapshot: () => void;
   /** Bar Replay (0.27.0): its controls, and the live market behind it. feed, src and ds are the replay's while it is on. */
-  replay: ReplayCtl; /** false: real prices whose minutes are not here yet (0.57.0) */ canReplay: boolean; behind: { spot: number; open: number; pnl: number };
+  replay: ReplayCtl; /** false: real prices whose minutes are not here yet (0.57.0) */ canReplay: boolean; /** null: nothing goes on behind it (0.59.0) */ behind: { spot: number; open: number; pnl: number } | null;
   /** Quick marks when the replay stops at a target or a stop (0.28.0). */
   marks?: MarkBook;
   chartRef: React.MutableRefObject<Chart | null>;
@@ -74,6 +75,7 @@ interface Props {
   // Long/Short patch (0.12.0)
   risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void; picked: { type: 'CE' | 'PE'; K: number } | null;
   /** "Trade this patch": fill the paper order ticket from a patch (0.13.0). */
+  /** patches on real prices count with this money (0.58.0) */ onPurse?: (k: 'paper' | 'own') => void;
   onTradePatch: (d: Drawing, r: PatchPlan, /** which sides go into the order ticket (0.40.0) */ with_: { tp: boolean; sl: boolean }) => void;
   /** Orders can be sent from this device; something about a trade was changed on the chart (0.35.0). */
   canTrade: boolean; onTraded?: () => void;
@@ -146,7 +148,7 @@ export function ChartPanel(p: Props) {
   const mktRef = useRef(mkt); mktRef.current = mkt;
   // the mini monitor: every IN patch (or one on an open position) with live ₹ and where NIFTY is between SL and TP
   const monitorRows = useMemo<MonitorRow[]>(() => {
-    const m = mkt, positions = p.src.positionsDetailed(), m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number };
+    const m = mkt, positions = allOf(p.src), m1 = p.src.mk.bars(1) as { bars: { g: number; h: number; l: number }[]; n: number };
     const out: MonitorRow[] = [];
     for (const d of p.ds.list()) {
       if (!d.patch || d.patch.closed) continue;
@@ -155,12 +157,12 @@ export function ChartPanel(p: Props) {
       const at = sinceFill(geo, d.patch), pr = patchProgress(at, barsBetween(m1.bars, m1.n, at.g0, Math.min(at.g1, m.now + 1)), linked, m.now < geo.g1 ? m.spot : null, !!d.patch.pos && !d.patch.closed);
       let pnl: number | null = null;
       if (linked) {
-        const ps = positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
+        const ps = positions.find(x => x.key === d.patch!.pos?.key) ?? positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
         if (ps) pnl = Math.round((r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges)) * 100) / 100;
       } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges, m.rates);
       out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c, m.name).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
-        pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr, ...(d.patch.pos && !positions.find(x => x.key === d.patch!.pos!.key)?.sl ? { noSl: true } : {}) });
+        pnl, risk: p.risk.charges ? r.riskNet : r.grossRisk, warn: !r.rrOk, rr: r.rr, ...(d.patch.pos && !isOwn(d.patch.pos.key) && !positions.find(x => x.key === d.patch!.pos!.key)?.sl ? { noSl: true } : {}) });
     }
     return out;
   }, [mkt, p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -225,7 +227,7 @@ export function ChartPanel(p: Props) {
       onClone: ids => putCopies(ids.map(id => cbs.current.ds.items[id]).filter(Boolean), 0, viewOfRef.current(i).tf),
       onTextRequest: r => { textChart.current = i; setTextReq(r); },
       sessionSeconds: () => cbs.current.src.sessionSeconds(),
-      snapLevels: () => cbs.current.src.positionsDetailed().filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
+      snapLevels: () => allOf(cbs.current.src).filter(x => x.qty && x.spotIn != null).map(x => x.spotIn as number),
       // open trades and waiting futures orders with their lines and buttons (one truth: the account; 0.35.0)
       trades: () => tradeMarks(tradesNow()), onTrade: a => { void tradeAct(tradesNow(), a, (text, bad) => { cbs.current.onNote?.(text); void bad; }, redrawAll); }, onTradeNote: text => cbs.current.onNote?.(text), onDropped: () => cbs.current.onTraded?.()
     });
@@ -236,7 +238,7 @@ export function ChartPanel(p: Props) {
       const P = cbs.current, m = mktRef.current, pk = P.picked, want = kind === 'long' ? 'CE' : 'PE';
       const patch = { pid: nextPid(P.ds.every().map(x => x.patch?.pid)),
         contract: P.futures ? futuresContract(kind) : pk && pk.type === want ? { type: pk.type, K: pk.K, exp: m.expiryFor(at.g), side: 'buy' as const } : null, lots: null, inTrade: false };
-      const pts = newPatchPoints(kind, at, P.risk.rr, m.day, m.stop, m.dayLen);
+      const pts = newPatchPoints(kind, at, P.risk.rr, m.day, m.stop, m.dayLen, m.most);
       const tp = tpForRupeeRR(geoOf(kind, pts), patch, m, P.risk); if (tp != null) pts[1].p = tp;          // RR in ₹, like the panel shows it
       return { pts, patch };
     };
@@ -270,7 +272,7 @@ export function ChartPanel(p: Props) {
     c.requestDraw();
   };
   useEffect(() => {
-    const c = makeChart(host.current!, 0), feed = p.feed, inReplay = !!p.replay.src; charts.current[0] = c; placeView(c, 0, inReplay);
+    const c = makeChart(host.current!, 0), feed = p.feed, inReplay = !!p.replay.src; charts.current[0] = c; setAway([false, false]); placeView(c, 0, inReplay);
     return () => { if (!inReplay) kept.current[0] = { feed, views: c.st.views }; c.destroy(); charts.current[0] = null; if (p.chartRef.current === c) p.chartRef.current = null; };
   }, [p.feed, p.ds]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -406,7 +408,7 @@ export function ChartPanel(p: Props) {
 
   return (
     <section className={'chart-card' + (p.fullscreen ? ' fs' : '')} aria-label="Chart" ref={el => { p.cardRef.current = el; }} style={p.height ? { height: p.height } : undefined}>
-      <div className={'chart-tools' + (p.replay.src ? ' in-rp' : '')} ref={toolsRef}>
+      <div className={'chart-tools' + (p.replay.src || p.multi?.past ? ' in-rp' : '')} ref={toolsRef}>
         <div className="ct-chart" ref={ctChartRef}>
         <div className="seg" role="group" aria-label="Timeframe">
           {(tfList.includes(viewOf(act).tf) ? tfList : sortTfs([...tfList, viewOf(act).tf])).map(t => <button key={String(t)} className={viewOf(act).tf === t ? 'on' : ''} aria-pressed={viewOf(act).tf === t} onClick={() => setTf(t)}>{tfName(t)}</button>)}
@@ -415,12 +417,14 @@ export function ChartPanel(p: Props) {
         <TypeMenu flow={flow} value={viewOf(act).type} onPick={t => p.onChart(act === 1 ? { type2: t } : { type: t })} />
         <button className={'tb ind-btn' + (inds.length || p.chart.vwap || p.chart.volume ? ' on' : '')} aria-haspopup="dialog" onClick={() => setIndWin(true)} title="Indicators: averages, levels, volume profile, RSI, MACD…">{FX_ICON}<span>Indicators</span></button>
         {p.canReplay && <button className={'tb rp-btn' + (p.replay.state !== 'off' ? ' on' : '')} aria-pressed={p.replay.state !== 'off'} onClick={p.replay.toggle} aria-label="Bar Replay"
-          title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : p.multi?.real ? 'Bar Replay: go back to any past candle of the last year and let it form again. To look and to plan, without an account' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
+          title={p.replay.state !== 'off' ? 'Bar Replay is on: click to go back to the live market' : p.multi?.past ? 'Bar Replay: choose any candle of these years and trade from there with practice money' : p.multi?.real ? 'Bar Replay: go back to any past candle of the last year and let it form again. To look and to plan, without an account' : 'Bar Replay: go back to any past candle and play the market from there, with its own practice account'}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5v14L2.5 12zM20.5 5v14L12 12z" /></svg><span className="rp-lbl">Replay</span>
         </button>}
         </div>
         <div className="ct-sim">
-        {p.replay.src ? null : p.multi ? (
+        {p.replay.src ? null : p.multi?.past ? (
+          <div className="sim-ctl go-test" role="group" aria-label="Backtest">{p.replay.state !== 'pick' && <button className="btn primary" onClick={p.replay.toggle} title="Choose the candle to start from. What came after it is hidden then">Start a backtest</button>}</div>
+        ) : p.multi ? (
           <div className="sim-ctl" role="group" aria-label={p.multi.real ? 'Real market' : 'Multiplayer market'}>
             <span className={'run-state ' + (p.multi.state === 'live' ? 'live' : 'closed') + (p.multi.real ? ' real' : ' multi')} role="status" aria-label={(p.multi.real ? 'Real market ' : 'Multiplayer ') + p.multi.text}>
               <i aria-hidden="true" />{p.multi.real ? 'REAL' : 'MULTI'} {p.multi.state === 'live' ? <>LIVE <SimClock src={p.src} />{p.multi.extra && <b className="x-speed">{p.multi.extra}</b>}</> : p.multi.text}
@@ -494,7 +498,7 @@ export function ChartPanel(p: Props) {
         <MiniMonitor rows={monitorRows} open={p.chart.monitor !== false} onOpen={o => p.onChart({ monitor: o })} onPick={id => p.onSelect([id])} selected={p.selected.length === 1 ? p.selected[0] : null}
           side={monRight ? 'right' : 'left'} />
         {p.selected.length === 1 && p.ds.items[p.selected[0]]?.patch && (
-          <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk}
+          <PatchPanel d={p.ds.items[p.selected[0]]} ds={p.ds} m={mkt} risk={p.risk} onRisk={p.onRisk} onPurse={p.onPurse}
             look={{ presets: p.presets, onPresets: p.onPresets, favorites, onStar: f => setFavs(favorites.includes(f) ? favorites.filter(x => x !== f) : [...favorites, f]), onNote: t => p.onNote?.(t), ...defaultOf(p.selected[0]), cols: colsOf(p.ds.items[p.selected[0]]), onCols: opt => p.ds.update(p.selected[0], { opt }), onApply: pr => p.ds.update(p.selected[0], { opt: pr.opt ? { ...pr.opt } : undefined }) }}
             strikes={exp => p.src.strikes(exp, 12)} expiries={p.src.expiryList()} onClose={() => p.onSelect([])} onDelete={deleteSelected} onClone={cloneSelected}
             side={(() => { const sp = p.chartRef.current?.drawingSpan(p.selected[0]); return sp && (sp.x0 + sp.x1) / 2 > 0.5 ? 'left' : 'right'; })()}
@@ -517,7 +521,7 @@ export function ChartPanel(p: Props) {
             defaults={p.chart.toolDefaults ?? {}} onDefaults={t => p.onChart({ toolDefaults: t })} presets={p.presets} onPresets={p.onPresets} favorites={favorites} onFavorites={setFavs}
             onLevels={() => setLevelsFor(settingsFor.id)} onClose={() => setSettingsFor(null)} />
         )}
-        {indWin && <IndicatorsWindow chart={p.chart} onChart={p.onChart} flow={flow} bots={bots} onSettings={setIndFor} onClose={() => setIndWin(false)} />}
+        {indWin && <IndicatorsWindow chart={p.chart} onChart={p.onChart} flow={flow} bots={bots} dry={!!p.src.chartFeed().dry?.()} onSettings={setIndFor} onClose={() => setIndWin(false)} />}
         {indFor && inds.some(x => x.id === indFor) && <IndicatorSettings key={indFor} ind={inds.find(x => x.id === indFor)!} chart={p.chart} onChart={p.onChart} onClose={() => setIndFor(null)} />}
         {levelsFor && p.ds.items[levelsFor] && <LevelsDialog d={p.ds.items[levelsFor]} onCancel={() => setLevelsFor(null)} onSave={patch => { p.ds.update(levelsFor, patch); setLevelsFor(null); }} />}
         {textReq && ('group' in textReq
@@ -530,7 +534,7 @@ export function ChartPanel(p: Props) {
             Timeframe <b className="mono">{ivText}</b>
             <span className="muted">{parseInterval(ivText) != null ? 'Enter to apply · Esc to cancel' : 'Minutes (3, 5, 75), hours (1H), D, W, M'}</span>
           </div>)}
-        {p.session.market === 'closed' && p.multi && !p.multi.real && !p.replay.src && (
+        {p.session.market === 'closed' && p.multi && !p.multi.real && !p.multi.past && !p.replay.src && (
           <div className="closed-chip" role="status"><b>{/^(MARKET )?CLOSED|^Starts/.test(p.multi.text) ? 'Market closed' : /^RECONN/.test(p.multi.text) ? 'No connection' : 'No trading now'}</b><span className="muted">{/^RECONN/.test(p.multi.text) ? 'trying again…' : opensWords(p.multi.text)}</span></div>
         )}
         {p.session.market === 'closed' && !p.multi && (
@@ -548,8 +552,8 @@ export function ChartPanel(p: Props) {
           {RANGES.map(r => <button key={r.id} data-r={r.id} title={r.title} onClick={() => showRange(r.id)}>{r.label}</button>)}
           <span className="db-sep v" /><button className="rb-go" onClick={p.onGoTo} aria-label="Go to date" title={`Go to date${keyText('goto') ? ` (${keyText('goto')})` : ''}`}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M9 15h6M12.5 12.5L15 15l-2.5 2.5" /></svg></button>
           <span className="spacer" />
-          {lookOf(p.chart.look).quick && p.src.fx && (() => { const q = p.src.quote({ type: 'FUT' }); return <>{([['buyce', 'Buy', q.ask, 'up'], ['buype', 'Sell', q.bid, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: ${t.toLowerCase()} ${p.src.def.name} at market${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{t} <b className="mono">{v.toLocaleString('en-IN')}</b></button>)}</>; })()}
-          {lookOf(p.chart.look).quick && !p.src.fx && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={p.multi?.real ? `Choose the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}: its bid, ask and Greeks, and the next patch plans with it. MAARG sends no order.` : `Fill the order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{!p.multi?.real && <span className="rb-w">Buy </span>}{ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
+          {lookOf(p.chart.look).quick && p.src.fx && !p.multi?.past && (() => { const q = p.src.quote({ type: 'FUT' }); return <>{([['buyce', 'Buy', q.ask, 'up'], ['buype', 'Sell', q.bid, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={`Fill the order ticket: ${t.toLowerCase()} ${p.src.def.name} at market${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{t} <b className="mono">{v.toLocaleString('en-IN')}</b></button>)}</>; })()}
+          {lookOf(p.chart.look).quick && !p.src.fx && !p.multi?.past && (() => { const ch = p.src.getOptionChain(0), r = ch.rows.find(x => x.K === ch.atm); if (!r) return null; return <>{([['buyce', 'CE', r.ce.ltp, 'up'], ['buype', 'PE', r.pe.ltp, 'down']] as const).map(([id, t, v, c]) => <button key={id} className={'rb-buy ' + c} title={p.multi?.real && !p.canTrade ? `Choose the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}: its bid, ask and Greeks, and the next patch plans with it. MAARG sends no order.` : `Fill the ${p.multi?.real ? 'paper ' : ''}order ticket: buy the ${ch.atm.toLocaleString('en-IN')} ${t}${keyText(id) ? ` (${keyText(id)})` : ''}. You send it from the ticket.`} onClick={() => p.onAction(id)}>{(!p.multi?.real || p.canTrade) && <span className="rb-w">{p.multi?.real ? 'Paper ' : 'Buy '}</span>}{ch.atm.toLocaleString('en-IN')} {t} <b className="mono">{v.toFixed(2)}</b></button>)}</>; })()}
           <span className="spacer" />
           {([['percent', '%', 'Percent scale: change since the first candle on the screen'], ['log', 'log', 'Logarithmic scale']] as const).map(([m, l, t]) => <button key={m} className={'rb-sc' + (lookOf(p.chart.look).scale === m ? ' on' : '')} aria-pressed={lookOf(p.chart.look).scale === m} title={t} onClick={() => p.onChart({ look: { ...p.chart.look, scale: lookOf(p.chart.look).scale === m ? 'linear' : m } })}>{l}</button>)}
           <button className="rb-auto" aria-label="Automatic price scale" title="Automatic price scale: all candles on the screen are in sight (double-click the price axis)" onClick={() => charts.current[act]?.autoScale()}>auto</button>

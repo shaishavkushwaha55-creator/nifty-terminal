@@ -27,7 +27,7 @@ const BUILT_IN: { k: 'volume' | 'vwap' | 'heat' | 'xray'; name: string; hint: st
 ];
 /** Search, add, and everything that is on the chart now. */
 /** flow: the order flow of this market is known (footprint, heatmap); bots: it is the private simulator (X-ray). */
-export function IndicatorsWindow({ chart, onChart, flow, bots, onSettings, onClose }: { chart: ChartPrefs; onChart: (p: Partial<ChartPrefs>) => void; flow: boolean; bots: boolean; onSettings: (id: string) => void; onClose: () => void }) {
+export function IndicatorsWindow({ chart, onChart, flow, bots, dry, onSettings, onClose }: { chart: ChartPrefs; onChart: (p: Partial<ChartPrefs>) => void; flow: boolean; bots: boolean; /** the candles on the chart have no volume */ dry?: boolean; onSettings: (id: string) => void; onClose: () => void }) {
   const [q, setQ] = useState(''), [name, setName] = useState<string | null>(null), box = useDialog(onClose), list = readIndicators(chart.indicators), sets = chart.indSets ?? [];
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean), hit = (s: string) => words.every(w => s.toLowerCase().includes(w));
   const found = CATALOG.filter(c => hit(`${c.name} ${c.hint} ${c.group} ${c.words ?? ''}`)), can = (k: string) => (k === 'xray' ? bots : k === 'heat' ? flow : true), base = BUILT_IN.filter(b => can(b.k) && hit(`${b.name} ${b.hint}`)), put = (l: Indicator[]) => onChart({ indicators: l });
@@ -52,6 +52,7 @@ export function IndicatorsWindow({ chart, onChart, flow, bots, onSettings, onClo
               : <form className="ind-save" onSubmit={e => { e.preventDefault(); const s = name.trim(); if (!s) return; onChart({ indSets: [...sets.filter(x => x.name !== s), { id: 's' + Date.now().toString(36), name: s, list: JSON.parse(JSON.stringify(list)) }] }); setName(null); }}><input autoFocus maxLength={40} value={name} onChange={e => setName(e.target.value)} placeholder="Name of the set" aria-label="Name of the set" /><button className="btn primary" disabled={!name.trim()}>Save</button></form>}
           </section>
           <section aria-label="Add an indicator">
+            {dry && <p className="note">The candles of this chart have no volume. Volume and VWAP stay empty; a volume profile and an anchored VWAP count time instead and say so.</p>}
             {base.length > 0 && <><h3>Built in</h3>{base.map(b => <button key={b.k} className={'ind-add' + (chart[b.k] ? ' has' : '')} aria-pressed={!!chart[b.k]} onClick={() => onChart({ [b.k]: !chart[b.k] })}><b>{b.name}</b><small>{b.hint}</small><em>{chart[b.k] ? 'on' : ''}</em></button>)}</>}
             {IND_GROUPS.map(g => { const l = found.filter(c => c.group === g); return l.length ? <div key={g}><h3>{g}</h3>{l.map(c => { const k = n(c.kind, c.p?.type); return <button key={c.id} className={'ind-add' + (k ? ' has' : '')} onClick={() => add(c)}><b>{c.name}</b><small>{c.hint}</small><em>{k ? `${k} on the chart` : ''}</em></button>; })}</div> : null; })}
             {!found.length && !base.length && <p className="note">Nothing with “{q}”. There are {CATALOG.length} indicators: averages, Supertrend, ADX, levels, pivots, VWAP bands, volume profile, RSI, MACD, stochastic, Bollinger, ATR.</p>}

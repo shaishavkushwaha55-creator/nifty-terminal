@@ -9,33 +9,35 @@ import { useDialog } from './inputs';
 import { stateWord } from './MarketMenu';
 
 /** Something that can be opened. */
-interface Hit { key: string; name: string; full: string; tag: 'SIM' | 'MULTI' | 'REAL' | 'REPLAY'; /** a word about it now */ state?: string; tone?: 'ok' | 'wait'; run: () => void }
+interface Hit { key: string; name: string; full: string; tag: 'SIM' | 'MULTI' | 'REAL' | 'REPLAY' | 'TEST'; /** a word about it now */ state?: string; tone?: 'ok' | 'wait'; run: () => void }
 export interface OptionHit { key: string; name: string; full: string; price: string; run: () => void }
 interface Props {
   /** The SIM market or the competition that is on the screen now. */ market: MarketId | null; cup: string | null; tag: 'SIM' | 'MULTI' | 'REPLAY' | 'REAL'; /** what real NIFTY says of itself, when a broker is connected (0.57.0) */ nifty?: { state: string; ok: boolean } | null;
   cups: Hello[]; may: (h: Hello) => boolean;
   /** Options that fit, with their price now; null: the market on the screen has none. */ options: (ask: OptionAsk) => OptionHit[] | null;
   /** The real charts he keeps at hand. */ favs: string[];
+  /** What BACKTEST has (0.59.0). */ tests: { key: string; name: string; full: string; here?: boolean; run: () => void }[];
   onMarket: (m: MarketId) => void; onCup: (h: Hello) => void; onReal: (id: string) => void; onClose: () => void;
 }
 const about: Record<MarketId, string> = { nifty: 'options and futures, your own market', nas100: 'from 0.1 lots, your own market' }, also: Record<MarketId, string> = { nifty: 'nifty50 index sim', nas100: 'nasdaq us100 ustec index sim' };
 
-export function Search({ market, cup, tag, nifty, cups, may, options, favs, onMarket, onCup, onReal, onClose }: Props) {
+export function Search({ market, cup, tag, nifty, cups, may, options, favs, tests, onMarket, onCup, onReal, onClose }: Props) {
   const dlg = useDialog(onClose), [q, setQ] = useState(''), [on, setOn] = useState(0), box = useRef<HTMLDivElement>(null), replay = tag === 'REPLAY';
   const parts = useMemo((): { head: string; hits: Hit[]; note?: string }[] => {
     const open = (f: () => void) => () => { onClose(); f(); }, t = q.trim(), real = (x: Instrument): Hit => ({ key: x.id, name: x.name, full: x.full, tag: 'REAL', ...(x.id === 'NSE:NIFTY' && nifty ? { state: nifty.state, tone: nifty.ok ? 'ok' as const : undefined } : { state: FRESH[x.fresh], tone: x.fresh === 'live' ? 'ok' as const : undefined }), run: open(() => onReal(x.id)) });
     const sims = (Object.keys(MARKETS) as MarketId[]).map((m): Hit & { s: number } => ({ s: fits(t, MARKETS[m].name, also[m]), key: 'sim:' + m, name: MARKETS[m].name, full: about[m], tag: 'SIM', state: m === market ? 'you are here' : undefined, run: open(() => onMarket(m)) })).filter(h => h.s > 0);
     const multi = cups.filter(h => h.st !== 'ended').map((h): Hit & { s: number } => ({ s: fits(t, h.name, MARKETS[h.market ?? 'nifty'].name + ' multiplayer competition cup'), key: 'cup:' + h.id, name: h.name, full: `${MARKETS[h.market ?? 'nifty'].name}, ${h.players} player${h.players === 1 ? '' : 's'}`, tag: 'MULTI', state: h.id === cup ? 'you are here' : may(h) ? stateWord(h) : 'not joined yet', tone: stateWord(h) === 'LIVE' ? 'ok' : undefined, run: open(() => onCup(h)) })).filter(h => h.s > 0);
+    const past = (t ? tests : tests.slice(0, 1)).map((x): Hit & { s: number } => ({ s: fits(t, x.name, 'backtest bar replay past history candles file ' + x.full) * 0.9, key: 'test:' + x.key, name: x.name, full: x.full, tag: 'TEST', state: x.here ? 'you are here' : undefined, run: open(x.run) })).filter(h => h.s > 0);
     const ask = readOption(t), opt = ask && options(ask), out: { head: string; hits: Hit[]; note?: string }[] = [];
     if (ask) out.push(opt ? { head: 'NIFTY options', hits: opt.map(o => ({ key: o.key, name: o.name, full: o.full, tag, state: o.price, run: open(o.run) })), note: opt.length ? undefined : 'No such strike or expiry in the option chain now.' } : { head: 'NIFTY options', hits: [{ key: 'sim:options', name: 'NIFTY', full: 'its options are in the NIFTY market', tag: 'SIM', run: open(() => onMarket('nifty')) }] });
-    if (sims.length || multi.length) out.push({ head: 'Trade', hits: [...sims, ...multi].sort((a, b) => b.s - a.s) });
+    if (sims.length || multi.length || past.length) out.push({ head: 'Trade', hits: [...sims, ...multi, ...past].sort((a, b) => b.s - a.s) });
     if (!t) out.push({ head: favs.length ? 'Your real charts' : 'Real charts, to look at', hits: [...new Set(favs.length ? favs : POPULAR)].map(id => { const x = instrument(id); return x ? real(x) : { key: id, name: id.split(':').pop()!, full: id, tag: 'REAL' as const, run: open(() => onReal(id)) }; }) });
     else {
       const found = findInstruments(t, 9), s = asSymbol(t); if (found.length) out.push({ head: 'Real charts, to look at', hits: found.map(real) });
       if (s && !found.some(x => x.id === s || x.name === s)) out.push({ head: 'Something else', hits: [{ key: 'any', name: s, full: 'look for it on TradingView’s chart', tag: 'REAL', run: open(() => onReal(s)) }] });
     }
     return out;
-  }, [q, market, cup, tag, nifty?.state, cups, may, options, favs, onMarket, onCup, onReal, onClose]);
+  }, [q, market, cup, tag, nifty?.state, cups, may, options, favs, tests, onMarket, onCup, onReal, onClose]);
   const all = parts.flatMap(p => p.hits), at = Math.min(on, all.length - 1); useEffect(() => setOn(0), [q]);
   useEffect(() => { box.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }); }, [at, q]);
   const key = (e: React.KeyboardEvent) => { const go = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (go && all.length) { e.preventDefault(); setOn((at + go + all.length) % all.length); } else if (e.key === 'Enter' && all[at]) { e.preventDefault(); all[at].run(); } };

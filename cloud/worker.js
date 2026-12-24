@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build d7937e35f3c47ea0
+// build de87a58e4afe76b0
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;
@@ -4953,7 +4953,7 @@ function freeCash(A) {
 // src/core/arena/host.ts
 const STEP_MS = 3e3;
 const BEAT_MS$1 = STEP_MS / 15;
-const no$1 = (msg) => ({
+const no$2 = (msg) => ({
 	ok: false,
 	msg
 });
@@ -5964,21 +5964,21 @@ var ArenaHost = class ArenaHost {
 	}
 	setExits(A, k, m) {
 		const p = A.pos[k];
-		if (!p) return no$1("That position is already closed.");
-		if (A.shut) return no$1("Your positions are being closed. Try again in a moment.");
+		if (!p) return no$2("That position is already closed.");
+		if (A.shut) return no$2("Your positions are being closed. Try again in a moment.");
 		const fut = p.inst.type === "FUT", q = this.quoteOf(p.inst), up = gainsUp(p.inst.type, p.q), e = {
 			tp: this.exitAt(m.tp),
 			sl: this.exitAt(m.sl)
 		}, f = (x) => fut ? fmt(x) : levelText(x);
-		if (e.tp === void 0 && e.sl === void 0) return no$1("Nothing to change.");
+		if (e.tp === void 0 && e.sl === void 0) return no$2("Nothing to change.");
 		for (const kind of ["tp", "sl"]) {
 			const x = e[kind];
 			if (!x) continue;
 			if (fut) x.v = Math.round(x.v);
 			const bad = x.prem && !fut ? crossedPrem(kind, x.v, q.ltp, p.q > 0) : crossed(kind, x.v, fut && kind === "tp" ? up ? Math.max(q.ltp, q.bid) : Math.min(q.ltp, q.ask) : this.E.d.last, up, f);
-			if (bad) return no$1(bad);
+			if (bad) return no$2(bad);
 		}
-		if (e.tp && k === "FUT" && this.advOut(A, k) >= Math.abs(p.q) / this.s.conf.lot) return no$1("Your ladder or advanced exit already covers all lots. Cancel it to set one target.");
+		if (e.tp && k === "FUT" && this.advOut(A, k) >= Math.abs(p.q) / this.s.conf.lot) return no$2("Your ladder or advanced exit already covers all lots. Cancel it to set one target.");
 		const old = A.orders.find((o) => o.exit && o.trail && keyOf(o.inst) === k);
 		this.put(A, k, e);
 		if (old && e.sl && !e.sl.prem) {
@@ -5995,19 +5995,19 @@ var ArenaHost = class ArenaHost {
 	}
 	move(A, id, m) {
 		const o = A.orders.find((x) => x.id === id && (!x.exit || x.adv));
-		if (!o) return no$1("That order no longer exists. It may have been filled.");
+		if (!o) return no$2("That order no longer exists. It may have been filled.");
 		const fut = o.inst.type === "FUT", q = this.quoteOf(o.inst), sl = o.type === "SL", up = gainsUp(o.inst.type, o.side), f = (x) => fut ? fmt(x) : levelText(x), at = sl ? q.ltp : o.side > 0 ? q.ask : q.bid;
 		let price = m.price == null ? sl ? o.trig : o.px : num$1(m.price) ?? 0;
 		if (fut) price = Math.round(price);
-		if (!(price > 0)) return no$1("Enter a price.");
+		if (!(price > 0)) return no$2("Enter a price.");
 		if (m.price != null) {
-			if (sl === o.side > 0 ? price <= at : price >= at) return no$1(sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${f(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${f(at)}).`);
-			if (fut && Math.abs(price / q.ltp - 1) > .1) return no$1("The price is more than 10% away from the market.");
+			if (sl === o.side > 0 ? price <= at : price >= at) return no$2(sl ? `A ${o.side > 0 ? "buy" : "sell"} stop order must stay ${o.side > 0 ? "above" : "below"} the price (${f(q.ltp)}).` : `That would fill at once. A ${o.side > 0 ? "buy" : "sell"} limit stays ${o.side > 0 ? "below" : "above"} the price (${f(at)}).`);
+			if (fut && Math.abs(price / q.ltp - 1) > .1) return no$2("The price is more than 10% away from the market.");
 			const all = A.orders;
 			A.orders = all.filter((x) => x !== o);
 			const bad = o.exit ? null : this.poor(A, o.inst, o.side, o.qty, price);
 			A.orders = all;
-			if (bad) return no$1(bad);
+			if (bad) return no$2(bad);
 		}
 		const tp = this.exitAt(m.tp), st = this.exitAt(m.sl), b = {
 			...bracketOf(o),
@@ -6018,7 +6018,7 @@ var ArenaHost = class ArenaHost {
 			const x = b[kind];
 			if (x) {
 				const bad = wrongSide(kind, x.v, price, up, f);
-				if (bad) return no$1(bad);
+				if (bad) return no$2(bad);
 			}
 		}
 		if (tp !== void 0) {
@@ -6442,15 +6442,15 @@ var ArenaHost = class ArenaHost {
 	}
 	does(w, a, m, now, A, inIt) {
 		const s = this.s;
-		if (s.st === "ended") return no$1("This competition is over.");
+		if (s.st === "ended") return no$2("This competition is over.");
 		this.tick(now);
-		if (s.st === "ended") return no$1("This competition is over.");
+		if (s.st === "ended") return no$2("This competition is over.");
 		this.P.last = this.E.d.last;
 		if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
 			"join",
 			"end",
 			"leave"
-		].includes(a)) return no$1("The market is catching up with the time when nobody was here. Try again in a few seconds.");
+		].includes(a)) return no$2("The market is catching up with the time when nobody was here. Try again in a few seconds.");
 		this.mark = s.on ?? 0;
 		try {
 			return this.ask(w, a, m, now, A, inIt);
@@ -6463,9 +6463,9 @@ var ArenaHost = class ArenaHost {
 		if (a === "join") return this.join(w, m);
 		if (MASTER.has(a)) {
 			const x = w.admin ? m : this.asAdmin(inIt ? A : void 0, a, m);
-			return typeof x === "string" ? no$1(x) : this.master(w, a, x, now);
+			return typeof x === "string" ? no$2(x) : this.master(w, a, x, now);
 		}
-		if (!inIt) return no$1("You are not in this competition yet.");
+		if (!inIt) return no$2("You are not in this competition yet.");
 		if (typeof m.dev === "string") A.dev = m.dev.slice(0, 40);
 		if (a === "leave") {
 			this.leave(A, "left");
@@ -6476,8 +6476,8 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (a === "askRole") {
-			if (!isRole(m.role)) return no$1("Unknown role.");
-			if (m.role === A.role) return no$1(`You already are ${an(A.role)}.`);
+			if (!isRole(m.role)) return no$2("Unknown role.");
+			if (m.role === A.role) return no$2(`You already are ${an(A.role)}.`);
 			A.want = m.role;
 			A.ver++;
 			return {
@@ -6487,15 +6487,15 @@ var ArenaHost = class ArenaHost {
 		}
 		if (a === "seen") return { ok: true };
 		if (a === "cancel") return this.cancel(A, int(m.id, 1, 1e9) ?? 0);
-		if (a === "cancelAll") return this.barred(A) ? no$1(this.barred(A)) : this.cancelAll(A, m.side === 1 || m.side === -1 ? m.side : null);
+		if (a === "cancelAll") return this.barred(A) ? no$2(this.barred(A)) : this.cancelAll(A, m.side === 1 || m.side === -1 ? m.side : null);
 		if (a === "adv" && ["pause", "cancel"].includes(m.op)) return this.advanced(A, m);
 		if (a === "ord" && m.op === "pause") return this.single(A, m);
-		if (s.st === "lobby") return no$1("The competition has not started yet.");
+		if (s.st === "lobby") return no$2("The competition has not started yet.");
 		if (a === "exits") return this.setExits(A, String(m.key ?? ""), m);
 		if (a === "move") return this.move(A, int(m.id, 1, 1e9) ?? 0, m);
-		if (s.st === "paused") return no$1("The market is closed. Orders are possible again when it opens.");
-		if (!this.open) return no$1("The market is closed. It opens again in a moment.");
-		if (A.shut) return no$1("Your positions are being closed. Try again in a moment.");
+		if (s.st === "paused") return no$2("The market is closed. Orders are possible again when it opens.");
+		if (!this.open) return no$2("The market is closed. It opens again in a moment.");
+		if (A.shut) return no$2("Your positions are being closed. Try again in a moment.");
 		if (a === "order") return this.order(A, m.o ?? {});
 		if (a === "exit") return this.exit(A, String(m.key ?? ""), m.lots == null ? void 0 : this.units(m.lots, 1, 1e8) ?? 0);
 		if (a === "exitAll") return this.exitAll(A, m.cancel !== false);
@@ -6504,15 +6504,15 @@ var ArenaHost = class ArenaHost {
 		if (a === "reverse") return this.reverse(A);
 		if (a === "trail") return this.trailing(A, String(m.key ?? ""), m.dist == null ? null : int(m.dist, 1, 2e3) ?? 0);
 		if (a === "tool") return this.tool(A, m);
-		return no$1("Unknown request.");
+		return no$2("Unknown request.");
 	}
 	join(w, m) {
 		const s = this.s, A = s.accts[w.uid];
-		if (A && !A.out) return no$1("You are already in this competition.");
+		if (A && !A.out) return no$2("You are already in this competition.");
 		const role = isRole(m.role) ? m.role : "retail", code = String(m.code ?? "").trim().toUpperCase();
 		if (code) {
-			if (!s.conf.codeOn || code !== s.conf.code) return no$1("This code is not valid for this competition.");
-			if (A?.out === "removed") return no$1("The Master removed you from this competition. Ask to join instead.");
+			if (!s.conf.codeOn || code !== s.conf.code) return no$2("This code is not valid for this competition.");
+			if (A?.out === "removed") return no$2("The Master removed you from this competition. Ask to join instead.");
 			if (A) {
 				this.back(A);
 				return {
@@ -6527,7 +6527,7 @@ var ArenaHost = class ArenaHost {
 				msg: `You are in: ${ROLES.retail.name} with ${inr(s.conf.caps.retail)}.${role !== "retail" ? ` Your request for ${ROLES[role].name} is with the Master.` : ""}`
 			};
 		}
-		if (!s.conf.ask) return no$1("This competition is open with an invitation code only.");
+		if (!s.conf.ask) return no$2("This competition is open with an invitation code only.");
 		s.asks[w.uid] = {
 			uid: w.uid,
 			name: w.name,
@@ -6751,7 +6751,7 @@ var ArenaHost = class ArenaHost {
 		};
 		switch (a) {
 			case "start":
-				if (s.st !== "lobby") return no$1("It has already started.");
+				if (s.st !== "lobby") return no$2("It has already started.");
 				s.st = "live";
 				c.at = now;
 				c.until = null;
@@ -6762,8 +6762,8 @@ var ArenaHost = class ArenaHost {
 					msg: this.W.inr ? "Started." : `The market is open for everybody. Day 1 begins at ${this.P.clock(0)}.`
 				};
 			case "pause":
-				if (s.st !== "live") return no$1("It is not running.");
-				if (this.real) return no$1(FOLLOWS);
+				if (s.st !== "live") return no$2("It is not running.");
+				if (this.real) return no$2(FOLLOWS);
 				s.st = "paused";
 				c.at = now - c.at;
 				if (c.until != null) c.until -= now;
@@ -6773,7 +6773,7 @@ var ArenaHost = class ArenaHost {
 					msg: "Paused."
 				};
 			case "resume":
-				if (s.st !== "paused") return no$1("It is not paused.");
+				if (s.st !== "paused") return no$2("It is not paused.");
 				s.st = "live";
 				c.at = now - Math.max(0, Math.min(STEP_MS, c.at));
 				if (c.until != null) c.until += now;
@@ -6783,9 +6783,9 @@ var ArenaHost = class ArenaHost {
 					msg: "Running again."
 				};
 			case "speed": {
-				if (this.real) return no$1("This competition follows the real market: it always runs at 1x.");
+				if (this.real) return no$2("This competition follows the real market: it always runs at 1x.");
 				const x = Number(m.x);
-				if (!SPEEDS.includes(x)) return no$1("Choose 1x, 2x, 5x or 10x.");
+				if (!SPEEDS.includes(x)) return no$2("Choose 1x, 2x, 5x or 10x.");
 				if (x === c.speed) return { ok: true };
 				if (s.st === "live" && c.until == null) c.at = now - (now - c.at) * c.speed / x;
 				else if (s.st === "paused" && c.until == null) c.at = c.at * c.speed / x;
@@ -6805,9 +6805,9 @@ var ArenaHost = class ArenaHost {
 			case "approve":
 			case "assign": {
 				const role = isRole(m.role) ? m.role : null;
-				if (!role) return no$1("Choose a role.");
+				if (!role) return no$2("Choose a role.");
 				const cap = capOf(role);
-				if (cap == null) return no$1(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString("en-IN")} crore.`);
+				if (cap == null) return no$2(`Capital must be between ₹10,000 and ₹${(mostCapital(s.conf.market) / 1e7).toLocaleString("en-IN")} crore.`);
 				if (A?.out && A.role === role && (m.cap == null || m.cap === "")) {
 					this.back(A);
 					return {
@@ -6824,7 +6824,7 @@ var ArenaHost = class ArenaHost {
 					name: String(m.name).slice(0, 24),
 					lid: String(m.lid ?? "")
 				} : null);
-				if (!who) return no$1("That request no longer exists.");
+				if (!who) return no$2("That request no longer exists.");
 				if (A && !A.out && role === "retail" && A.role !== "retail" && Object.keys(A.pos).length && !(me && w.uid === A.uid)) {
 					this.stopTools(A, "The Master took your role back.");
 					A.orders = A.orders.filter((o) => o.exit);
@@ -6868,10 +6868,10 @@ var ArenaHost = class ArenaHost {
 						msg: `${A.name} keeps the role ${ROLES[A.role].name}.`
 					};
 				}
-				return no$1("That request no longer exists.");
+				return no$2("That request no longer exists.");
 			}
 			case "remove":
-				if (!A || A.out) return no$1("That player is not in the competition.");
+				if (!A || A.out) return no$2("That player is not in the competition.");
 				this.leave(A, "removed");
 				this.say("player", `${A.name} was removed by ${me ?? "the Master"}.`);
 				return {
@@ -6879,7 +6879,7 @@ var ArenaHost = class ArenaHost {
 					msg: `${A.name} was removed.`
 				};
 			case "admin": {
-				if (!A || A.out) return no$1("That player is not in the competition.");
+				if (!A || A.out) return no$2("That player is not in the competition.");
 				const can = CONTROL_LIST.filter((x) => Array.isArray(m.can) && m.can.includes(x)), had = A.adm ?? [];
 				if (can.join() === had.join()) return {
 					ok: true,
@@ -6899,7 +6899,7 @@ var ArenaHost = class ArenaHost {
 			case "conf": {
 				const n = m.name == null ? null : String(m.name).replace(/[\u0000-\u001f<>]/g, "").trim();
 				if (n != null) {
-					if (n.length < 2 || n.length > 40) return no$1("The name needs 2 to 40 characters.");
+					if (n.length < 2 || n.length > 40) return no$2("The name needs 2 to 40 characters.");
 					s.conf.name = n;
 				}
 				if (typeof m.ask === "boolean") s.conf.ask = m.ask;
@@ -6907,23 +6907,23 @@ var ArenaHost = class ArenaHost {
 				if (typeof m.code === "string" && /^[A-Z0-9-]{4,20}$/.test(m.code)) s.conf.code = m.code;
 				if (m.days != null) {
 					const d = int(m.days, 0, 250);
-					if (d == null) return no$1("0 to 250 market days.");
-					if (d > 0 && d <= this.s.days.length) return no$1(`${this.s.days.length} days are already over.`);
+					if (d == null) return no$2("0 to 250 market days.");
+					if (d > 0 && d <= this.s.days.length) return no$2(`${this.s.days.length} days are already over.`);
 					s.conf.days = d;
 				}
 				if (m.range != null) {
 					const r = int(m.range, 1, 100);
-					if (r == null) return no$1("The range of a market order: 1 to 100 points.");
+					if (r == null) return no$2("The range of a market order: 1 to 100 points.");
 					s.conf.range = r;
 				}
-				if (!this.W.inr && (m.rates !== void 0 || m.vol !== void 0)) return no$1(`${this.W.name} has a commission and a number of contracts a day instead.`);
+				if (!this.W.inr && (m.rates !== void 0 || m.vol !== void 0)) return no$2(`${this.W.name} has a commission and a number of contracts a day instead.`);
 				if (m.fx !== void 0) {
 					const bad = this.setFx(m.fx);
-					if (bad) return no$1(bad);
+					if (bad) return no$2(bad);
 				}
 				if (m.rates !== void 0) {
 					const r = m.rates === null ? NSE_RATES : readRates(m.rates);
-					if (!r) return no$1("A charge is not a number in its range.");
+					if (!r) return no$2("A charge is not a number in its range.");
 					const now0 = this.rates;
 					if (!sameRates(r, now0)) {
 						if (sameRates(r, NSE_RATES)) delete s.conf.rates;
@@ -6933,7 +6933,7 @@ var ArenaHost = class ArenaHost {
 				}
 				if (m.vol !== void 0) {
 					const f = m.vol === null ? this.usual.fut : num$1(m.vol?.fut), o = m.vol === null ? this.usual.opt : num$1(m.vol?.opt);
-					if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt) return no$1(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
+					if (f == null || o == null || f < 500 || f > TURNOVER_MOST.fut || o < 1e3 || o > TURNOVER_MOST.opt) return no$2(`Traded value a day: futures ₹500 to ${TURNOVER_MOST.fut.toLocaleString("en-IN")} crore, options ₹1,000 to ${TURNOVER_MOST.opt.toLocaleString("en-IN")} crore.`);
 					if (f !== this.vol.fut || o !== this.vol.opt) {
 						if (f === this.usual.fut && o === this.usual.opt) delete s.conf.vol;
 						else s.conf.vol = {
@@ -6959,7 +6959,7 @@ var ArenaHost = class ArenaHost {
 				};
 			}
 		}
-		return no$1("Unknown request.");
+		return no$2("Unknown request.");
 	}
 	setFx(m) {
 		const f = this.s.conf.fx;
@@ -7017,32 +7017,32 @@ var ArenaHost = class ArenaHost {
 	}
 	order(A, x) {
 		const inst = this.contract(x.inst);
-		if (typeof inst === "string") return no$1(inst);
+		if (typeof inst === "string") return no$2(inst);
 		const side = x.side === 1 || x.side === -1 ? x.side : null;
-		if (!side) return no$1("Choose Buy or Sell.");
+		if (!side) return no$2("Choose Buy or Sell.");
 		const lots = this.units(x.lots, 1, this.mostLots);
-		if (lots == null) return no$1(this.W.inr ? `Enter 1 to ${MAX_ORDER_LOTS} lots.` : this.between(1, this.mostLots));
+		if (lots == null) return no$2(this.W.inr ? `Enter 1 to ${MAX_ORDER_LOTS} lots.` : this.between(1, this.mostLots));
 		const type = x.type;
-		if (type !== "MKT" && type !== "LMT" && type !== "SL") return no$1("Unknown order type.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
+		if (type !== "MKT" && type !== "LMT" && type !== "SL") return no$2("Unknown order type.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$2("You started a market event: you can trade again 1 minute after it.");
 		if (A.wind) {
 			const had = A.pos[keyOf(inst)]?.q ?? 0;
-			if (Math.sign(had) !== -side || lots * this.s.conf.lot > Math.abs(had)) return no$1(this.barred(A));
+			if (Math.sign(had) !== -side || lots * this.s.conf.lot > Math.abs(had)) return no$2(this.barred(A));
 		}
 		const worst = x.worst == null ? null : num$1(x.worst);
-		if (worst != null && (type !== "MKT" || !(worst > 0))) return no$1("The worst price belongs to a market order: enter a price above 0.");
-		if (worst != null && this.barred(A)) return no$1(this.barred(A));
-		if (A.orders.length >= MOST$1.orders) return no$1(`At most ${MOST$1.orders} orders can wait at the same time.`);
+		if (worst != null && (type !== "MKT" || !(worst > 0))) return no$2("The worst price belongs to a market order: enter a price above 0.");
+		if (worst != null && this.barred(A)) return no$2(this.barred(A));
+		if (A.orders.length >= MOST$1.orders) return no$2(`At most ${MOST$1.orders} orders can wait at the same time.`);
 		const lot = this.s.conf.lot, fut = inst.type === "FUT", q = this.quoteOf(inst), px = num$1(x.px), trig = num$1(x.trig), opt = (v) => {
 			const y = num$1(v);
 			return y != null && y > 0 ? y : null;
 		};
-		if (type === "LMT" && !(px > 0)) return no$1("Enter a limit price.");
+		if (type === "LMT" && !(px > 0)) return no$2("Enter a limit price.");
 		if (type === "SL") {
-			if (!(trig > 0)) return no$1("Enter a trigger price.");
-			if (side > 0 ? trig <= q.ltp : trig >= q.ltp) return no$1(side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.");
+			if (!(trig > 0)) return no$2("Enter a trigger price.");
+			if (side > 0 ? trig <= q.ltp : trig >= q.ltp) return no$2(side > 0 ? "A buy stop order needs a trigger above the LTP." : "A sell stop order needs a trigger below the LTP.");
 		}
-		if (fut && (type === "LMT" && Math.abs(px / q.ltp - 1) > .1 || type === "SL" && Math.abs(trig / q.ltp - 1) > .1)) return no$1("The price is more than 10% away from the market.");
+		if (fut && (type === "LMT" && Math.abs(px / q.ltp - 1) > .1 || type === "SL" && Math.abs(trig / q.ltp - 1) > .1)) return no$2("The price is more than 10% away from the market.");
 		let ref = type === "LMT" ? px : type === "SL" ? trig : side > 0 ? q.ask : q.bid;
 		const qty = lots * lot;
 		if (type === "MKT") {
@@ -7050,12 +7050,12 @@ var ArenaHost = class ArenaHost {
 			if (at != null) ref = at;
 		}
 		const bad = this.poor(A, inst, side, qty, ref) ?? this.tooMany(A, inst, side, lots);
-		if (bad) return no$1(bad);
+		if (bad) return no$2(bad);
 		if (fut) {
 			const wait = this.waiting(A, side);
 			if (wait) {
 				const b2 = this.poor(A, inst, side, qty + wait * lot, ref) ?? this.tooMany(A, inst, side, lots + wait);
-				if (b2) return no$1(`Together with your waiting orders: ${b2}`);
+				if (b2) return no$2(`Together with your waiting orders: ${b2}`);
 			}
 		}
 		const o = {
@@ -7077,7 +7077,7 @@ var ArenaHost = class ArenaHost {
 			src: String(x.src ?? "").slice(0, 40)
 		};
 		const wrong = this.badExits(o, ref, q.delta);
-		if (wrong) return no$1(wrong);
+		if (wrong) return no$2(wrong);
 		A.nid++;
 		A.ver++;
 		if (type === "MKT" || fut && type === "LMT" && this.roles[A.role].burst != null && this.E.lotsTo(side, o.px) > 0) {
@@ -7108,7 +7108,7 @@ var ArenaHost = class ArenaHost {
 			ok: true,
 			id: o.id,
 			msg: `${this.W.n(done)} of ${this.W.lots(all)} filled at ${avg}. ${A.note?.text.split(". ").slice(1).join(". ") ?? ""}`.trim()
-		} : no$1(A.note?.text ?? "The order was cancelled.");
+		} : no$2(A.note?.text ?? "The order was cancelled.");
 		return {
 			ok: true,
 			id: o.id,
@@ -7125,7 +7125,7 @@ var ArenaHost = class ArenaHost {
 	}
 	cancel(A, id) {
 		const o = A.orders.find((x) => x.id === id);
-		if (!o) return no$1("That order no longer exists.");
+		if (!o) return no$2("That order no longer exists.");
 		A.orders = A.orders.filter((x) => x !== o);
 		this.tidy(A);
 		if (o.adv) this.recount(A);
@@ -7137,10 +7137,10 @@ var ArenaHost = class ArenaHost {
 	}
 	exit(A, key, part) {
 		const p = A.pos[key];
-		if (!p) return no$1("That position is already closed.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
+		if (!p) return no$2("That position is already closed.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$2("You started a market event: you can trade again 1 minute after it.");
 		const lot = this.s.conf.lot, all = Math.abs(p.q) / lot, lots = part == null ? all : part, side = -Math.sign(p.q);
-		if (lots < 1 || lots > all) return no$1(this.W.inr ? `Enter 1 to ${all} lots: that is what you hold.` : `Enter ${this.W.n(1)} to ${this.W.lots(all)}: that is what you hold.`);
+		if (lots < 1 || lots > all) return no$2(this.W.inr ? `Enter 1 to ${all} lots: that is what you hold.` : `Enter ${this.W.n(1)} to ${this.W.lots(all)}: that is what you hold.`);
 		if (p.inst.type === "FUT" && lots >= all) this.quiet(A, "You closed the position.");
 		if (lots >= all) {
 			for (const o of A.orders.slice()) if (!o.exit && taking(o) && keyOf(o.inst) === key) this.end(A, o);
@@ -7211,7 +7211,7 @@ var ArenaHost = class ArenaHost {
 		if (!k.length) return cancel ? {
 			ok: true,
 			msg: "All waiting orders are cancelled."
-		} : no$1("You have no open position.");
+		} : no$2("You have no open position.");
 		let bad = null;
 		for (const x of k) {
 			const r = this.exit(A, x);
@@ -7229,10 +7229,10 @@ var ArenaHost = class ArenaHost {
 	}
 	advanced(A, m) {
 		const bar = this.barred(A), op = String(m.op ?? "new");
-		if (bar) return no$1(bar);
+		if (bar) return no$2(bar);
 		if (op === "new") return this.newAdv(A, m);
 		const x = A.adv?.find((y) => y.id === Number(m.id) && live(y));
-		if (!x) return no$1("That order is over already.");
+		if (!x) return no$2("That order is over already.");
 		const name = advName(x), kids = () => A.orders.filter((o) => o.adv === x.id);
 		if (op === "cancel") {
 			x.st = "off";
@@ -7245,7 +7245,7 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "pause") {
-			if (x.st === "paused") return no$1("It is paused already.");
+			if (x.st === "paused") return no$2("It is paused already.");
 			x.st = "paused";
 			x.why = "";
 			x.at = this.step;
@@ -7259,14 +7259,14 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "resume") {
-			if (x.st !== "paused") return no$1("It is not paused.");
+			if (x.st !== "paused") return no$2("It is not paused.");
 			x.st = "on";
 			for (const o of kids()) delete o.off;
 			const bad = x.exit ? null : this.room(A, x.side);
 			if (bad) {
 				x.st = "paused";
 				for (const o of kids()) o.off = 1;
-				return no$1(bad);
+				return no$2(bad);
 			}
 			if (x.to != null) {
 				const by = this.step - x.at;
@@ -7281,9 +7281,9 @@ var ArenaHost = class ArenaHost {
 				msg: `${name} goes on.`
 			};
 		}
-		if (op !== "edit") return no$1("Unknown request.");
+		if (op !== "edit") return no$2("Unknown request.");
 		const y = JSON.parse(JSON.stringify(x)), bad = this.shape(A, y, m) ?? (y.exit ? this.tooFar(A, y, x.lots - x.done) : this.more(A, x.side, y.lots - x.lots));
-		if (bad) return no$1(bad);
+		if (bad) return no$2(bad);
 		const same = JSON.stringify([
 			x.px,
 			x.show,
@@ -7320,10 +7320,10 @@ var ArenaHost = class ArenaHost {
 	}
 	newAdv(A, m) {
 		const k = m.k, side = m.side === 1 || m.side === -1 ? m.side : null;
-		if (!Object.prototype.hasOwnProperty.call(ADV_NAMES, k)) return no$1("Unknown order type.");
-		if (!side) return no$1("Choose Buy or Sell.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
-		if ((A.adv ?? []).filter(live).length >= MOST$1.adv) return no$1(`At most ${MOST$1.adv} advanced orders at the same time.`);
+		if (!Object.prototype.hasOwnProperty.call(ADV_NAMES, k)) return no$2("Unknown order type.");
+		if (!side) return no$2("Choose Buy or Sell.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$2("You started a market event: you can trade again 1 minute after it.");
+		if ((A.adv ?? []).filter(live).length >= MOST$1.adv) return no$2(`At most ${MOST$1.adv} advanced orders at the same time.`);
 		const x = {
 			id: A.nid,
 			k,
@@ -7336,8 +7336,8 @@ var ArenaHost = class ArenaHost {
 			t: this.P.stamp(),
 			...m.exit ? { exit: 1 } : {}
 		}, bad = this.shape(A, x, m) ?? (x.exit ? this.tooFar(A, x, 0) : this.more(A, side, x.lots));
-		if (bad) return no$1(bad);
-		if (k === "lad" && A.orders.length + x.n > MOST$1.orders) return no$1(`At most ${MOST$1.orders} orders can wait at the same time.`);
+		if (bad) return no$2(bad);
+		if (k === "lad" && A.orders.length + x.n > MOST$1.orders) return no$2(`At most ${MOST$1.orders} orders can wait at the same time.`);
 		A.nid++;
 		A.ver++;
 		(A.adv ??= []).unshift(x);
@@ -7456,12 +7456,12 @@ var ArenaHost = class ArenaHost {
 	}
 	single(A, m) {
 		const bar = this.barred(A), op = String(m.op ?? ""), o = A.orders.find((x) => x.id === Number(m.id)), lot = this.s.conf.lot;
-		if (bar) return no$1(bar);
-		if (!o) return no$1("That order no longer exists.");
+		if (bar) return no$2(bar);
+		if (!o) return no$2("That order no longer exists.");
 		const fixed = o.exit && !o.adv && !taking(o);
 		if (op === "pause") {
-			if (fixed) return no$1("A target or a stop cannot be paused: move it or remove it.");
-			if (o.off) return no$1("It is paused already.");
+			if (fixed) return no$2("A target or a stop cannot be paused: move it or remove it.");
+			if (o.off) return no$2("It is paused already.");
 			o.off = 1;
 			this.tidy(A);
 			A.ver++;
@@ -7471,12 +7471,12 @@ var ArenaHost = class ArenaHost {
 			};
 		}
 		if (op === "resume") {
-			if (!o.off) return no$1("It is not paused.");
+			if (!o.off) return no$2("It is not paused.");
 			delete o.off;
 			const q = this.quoteOf(o.inst), bad = o.exit ? null : o.inst.type === "FUT" ? this.room(A, o.side) : this.poor(A, o.inst, o.side, o.qty, o.px ?? o.trig ?? (o.side > 0 ? q.ask : q.bid));
 			if (bad) {
 				o.off = 1;
-				return no$1(bad);
+				return no$2(bad);
 			}
 			if (!taking(o)) this.stand(A, o);
 			A.ver++;
@@ -7485,16 +7485,16 @@ var ArenaHost = class ArenaHost {
 				msg: "It goes on."
 			};
 		}
-		if (op !== "edit") return no$1("Unknown request.");
+		if (op !== "edit") return no$2("Unknown request.");
 		const lots = m.lots == null ? null : this.units(m.lots, 1, this.mostLots), done = o.done ?? 0;
 		if (m.lots != null) {
-			if (fixed) return no$1("A target and a stop always cover the whole position.");
-			if (lots == null) return no$1(this.between(1, this.mostLots));
-			if (lots <= done) return no$1(`${this.W.lots(done)} are filled already. Enter more than that, or cancel the rest.`);
+			if (fixed) return no$2("A target and a stop always cover the whole position.");
+			if (lots == null) return no$2(this.between(1, this.mostLots));
+			if (lots <= done) return no$2(`${this.W.lots(done)} are filled already. Enter more than that, or cancel the rest.`);
 			const more = lots - done - o.lots;
 			if (more > 0) {
 				const bad = o.exit ? more > Math.abs(A.pos[keyOf(o.inst)]?.q ?? 0) / lot - (o.adv ? this.advOut(A, "FUT") : o.lots) ? "That is more than you hold." : null : o.inst.type === "FUT" ? this.more(A, o.side, more) : this.poor(A, o.inst, o.side, (lots - done) * lot, o.px ?? this.quoteOf(o.inst).ask);
-				if (bad) return no$1(bad);
+				if (bad) return no$2(bad);
 			}
 		}
 		if (m.price != null) {
@@ -7543,15 +7543,15 @@ var ArenaHost = class ArenaHost {
 		return n ? {
 			ok: true,
 			msg: `${n} order${n === 1 ? "" : "s"} cancelled. Targets and stops of open positions stay.`
-		} : no$1(side ? `No ${side > 0 ? "buy" : "sell"} order is waiting.` : "No order is waiting.");
+		} : no$2(side ? `No ${side > 0 ? "buy" : "sell"} order is waiting.` : "No order is waiting.");
 	}
 	reverse(A) {
 		const bar = this.barred(A), p = A.pos.FUT, lot = this.s.conf.lot, F = { type: "FUT" };
-		if (bar) return no$1(bar);
-		if (!p) return no$1("You hold no futures.");
-		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$1("You started a market event: you can trade again 1 minute after it.");
+		if (bar) return no$2(bar);
+		if (!p) return no$2("You hold no futures.");
+		if ((A.tool.lab?.quiet ?? 0) > this.step) return no$2("You started a market event: you can trade again 1 minute after it.");
 		const n = Math.abs(p.q) / lot, side = -Math.sign(p.q), bad = this.poor(A, F, side, 2 * n * lot, this.E.d.last) ?? this.tooMany(A, F, side, 2 * n);
-		if (bad) return no$1(bad);
+		if (bad) return no$2(bad);
 		this.quiet(A, "You reversed the position.");
 		for (const o of A.orders.slice()) if (taking(o) && o.inst.type === "FUT") this.end(A, o);
 		A.orders = A.orders.filter((o) => !(o.exit && o.inst.type === "FUT"));
@@ -7579,10 +7579,10 @@ var ArenaHost = class ArenaHost {
 	}
 	trailing(A, k, dist) {
 		const bar = this.barred(A), p = A.pos[k], old = this.stopOf(A, k);
-		if (bar) return no$1(bar);
-		if (!p) return no$1("That position is already closed.");
+		if (bar) return no$2(bar);
+		if (!p) return no$2("That position is already closed.");
 		if (dist == null) {
-			if (!old?.trail) return no$1("This stop does not follow the price.");
+			if (!old?.trail) return no$2("This stop does not follow the price.");
 			delete old.trail;
 			A.ver++;
 			return {
@@ -7590,7 +7590,7 @@ var ArenaHost = class ArenaHost {
 				msg: "The stop stays where it is now."
 			};
 		}
-		if (dist < 1) return no$1("Enter a distance of 1 to 2,000 points.");
+		if (dist < 1) return no$2("Enter a distance of 1 to 2,000 points.");
 		const up = gainsUp(p.inst.type, p.q), L = this.E.d.last, at = L - (up ? dist : -dist), was = !old ? null : old.type === "ULX" ? old.lvl : p.inst.type === "FUT" ? old.trig : null, v = was == null ? at : up ? Math.max(at, was) : Math.min(at, was);
 		this.put(A, k, { sl: { v } });
 		const o = this.stopOf(A, k);
@@ -7604,12 +7604,12 @@ var ArenaHost = class ArenaHost {
 		};
 	}
 	tool(A, m) {
-		if (A.wind) return no$1(this.barred(A));
+		if (A.wind) return no$2(this.barred(A));
 		const R = this.roles[A.role], W = this.W, t = A.tool, kind = String(m.t ?? "");
 		const drop = (tag) => {
 			for (const r of this.E.ordersOf(own(A.uid))) if (r.tag === tag) this.E.cancel(r.id);
 		};
-		if (kind === "program" || kind === "iceberg") return no$1(R.tools.includes("adv") ? "This page is older than the server. Refresh it: icebergs and orders over time are in the new panel." : `${an(A.role, true)} does not have this tool.`);
+		if (kind === "program" || kind === "iceberg") return no$2(R.tools.includes("adv") ? "This page is older than the server. Refresh it: icebergs and orders over time are in the new panel." : `${an(A.role, true)} does not have this tool.`);
 		if (kind === "quotes" && R.tools.includes("quotes")) {
 			if (m.stop) {
 				if (t.mm) {
@@ -7624,10 +7624,10 @@ var ArenaHost = class ArenaHost {
 				};
 			}
 			const biggest = this.like(50), gap = int(m.gap, 1, 25), size = this.units(m.size, 1, biggest), levels = int(m.levels, 1, 5), max = this.units(m.max, 5 * W.parts, R.maxLots);
-			if (gap == null) return no$1("Distance: 1 to 25 points from the price.");
-			if (size == null) return no$1(`Size: ${W.n(1)} to ${W.lots(biggest)} at each price.`);
-			if (levels == null) return no$1("1 to 5 prices on each side.");
-			if (max == null) return no$1(`Inventory limit: 5 to ${W.inr ? `${R.maxLots} lots` : W.lots(R.maxLots)}.`);
+			if (gap == null) return no$2("Distance: 1 to 25 points from the price.");
+			if (size == null) return no$2(`Size: ${W.n(1)} to ${W.lots(biggest)} at each price.`);
+			if (levels == null) return no$2("1 to 5 prices on each side.");
+			if (max == null) return no$2(`Inventory limit: 5 to ${W.inr ? `${R.maxLots} lots` : W.lots(R.maxLots)}.`);
 			t.mm = {
 				on: true,
 				gap,
@@ -7649,10 +7649,10 @@ var ArenaHost = class ArenaHost {
 			"lab"
 		].includes(kind) && R.tools.includes(kind)) {
 			const lock = this.asleep(A);
-			if (lock) return no$1(lock);
+			if (lock) return no$2(lock);
 			return kind === "vol" ? this.setVol(A, m) : kind === "event" ? this.setEvent(A, m) : this.setLab(A, m);
 		}
-		return no$1(`${an(A.role, true)} does not have this tool.`);
+		return no$2(`${an(A.role, true)} does not have this tool.`);
 	}
 	announce(p, note, steps = 40) {
 		const A = this.s.accts[p.by];
@@ -7665,9 +7665,9 @@ var ArenaHost = class ArenaHost {
 	}
 	setVol(A, m) {
 		const level = String(m.level);
-		if (!Object.prototype.hasOwnProperty.call(VOL_LEVELS, level)) return no$1("Choose Calm, Normal or Active.");
+		if (!Object.prototype.hasOwnProperty.call(VOL_LEVELS, level)) return no$2("Choose Calm, Normal or Active.");
 		const v = A.tool.vol, wait = v ? 300 - (this.step - v.at) : 0;
-		if (wait > 0) return no$1(`One change in 15 market minutes. The next one is possible in ${Math.ceil(wait / 20)}.`);
+		if (wait > 0) return no$2(`One change in 15 market minutes. The next one is possible in ${Math.ceil(wait / 20)}.`);
 		A.tool.vol = {
 			level,
 			at: this.step
@@ -7686,15 +7686,15 @@ var ArenaHost = class ArenaHost {
 	}
 	setEvent(A, m) {
 		const ev = String(m.ev);
-		if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev)) return no$1("Choose an event.");
+		if (!Object.prototype.hasOwnProperty.call(EVENT_NAMES, ev)) return no$2("Choose an event.");
 		const day = this.dayNo, e = A.tool.ev && A.tool.ev.day === day ? A.tool.ev : {
 			day,
 			n: 0,
 			at: -99999
 		};
-		if (e.n >= 3) return no$1(`3 events a day. You have used them.`);
+		if (e.n >= 3) return no$2(`3 events a day. You have used them.`);
 		const wait = 200 - (this.step - e.at);
-		if (wait > 0) return no$1(`Events need 10 market minutes between them. The next one is possible in ${Math.ceil(wait / 20)}.`);
+		if (wait > 0) return no$2(`Events need 10 market minutes between them. The next one is possible in ${Math.ceil(wait / 20)}.`);
 		A.tool.ev = {
 			day,
 			n: e.n + 1,
@@ -7754,7 +7754,7 @@ var ArenaHost = class ArenaHost {
 			};
 			for (const k of Object.keys(lim)) if (k in m.ctl) {
 				const v = num$1(m.ctl[k]);
-				if (v == null || v < lim[k][0] || v > lim[k][1]) return no$1(`${lim[k][2]}: ${lim[k][0] * 100}% to ${lim[k][1] * 100}%.`);
+				if (v == null || v < lim[k][0] || v > lim[k][1]) return no$2(`${lim[k][2]}: ${lim[k][0] * 100}% to ${lim[k][1] * 100}%.`);
 				if (k === "hfAgg") {
 					c.hfOn = v > 0;
 					c.hfAgg = Math.max(.1, v);
@@ -7766,7 +7766,7 @@ var ArenaHost = class ArenaHost {
 				said.length = 0;
 				said.push("everything back to normal");
 			}
-			if (!said.length) return no$1("Nothing to change.");
+			if (!said.length) return no$2("Nothing to change.");
 			this.announce({
 				kind: "ctl",
 				ctl: c,
@@ -7784,9 +7784,9 @@ var ArenaHost = class ArenaHost {
 			program: "A big institution starts to trade",
 			hunt: "A hedge fund goes after the stops"
 		};
-		if (!names[ev] || !dir) return no$1("Unknown Market Lab action.");
-		if (Object.keys(A.pos).length || A.orders.length) return no$1("Close your positions and orders first: you choose the direction of this event, so you cannot hold a position while it comes.");
-		if (this.s.plan.some((p) => p.by === A.uid && p.kind !== "ctl")) return no$1("One event at a time. The last one is still to come.");
+		if (!names[ev] || !dir) return no$2("Unknown Market Lab action.");
+		if (Object.keys(A.pos).length || A.orders.length) return no$2("Close your positions and orders first: you choose the direction of this event, so you cannot hold a position while it comes.");
+		if (this.s.plan.some((p) => p.by === A.uid && p.kind !== "ctl")) return no$2("One event at a time. The last one is still to come.");
 		A.tool.lab = { quiet: this.step + 40 + 20 };
 		A.ver++;
 		this.announce(ev === "program" || ev === "hunt" ? {
@@ -10512,7 +10512,7 @@ const PLACES = [
 	"3"
 ];
 const TICKET_MS = 12e4;
-const PASS_MS$1 = 432e5;
+const PASS_MS$2 = 432e5;
 const HELLO_MS = 1e4;
 const SILENT_MS = 7e4;
 const SLOW_MS = 1e3;
@@ -10641,7 +10641,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 7,
+			version: 8,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10760,7 +10760,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 7
+				v: 8
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10776,7 +10776,7 @@ var Hall = class {
 			pass = this.g.hex(32);
 			this.g.store.put("pass/" + pass, JSON.stringify({
 				w,
-				x: this.g.now() + PASS_MS$1
+				x: this.g.now() + PASS_MS$2
 			}));
 		}
 		const cups = this.keeper.cups(w, this.g.now());
@@ -10788,7 +10788,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 7,
+			v: 8,
 			cups
 		});
 	}
@@ -11030,6 +11030,156 @@ var Hall = class {
 		this.flushAt = 0;
 		await this.flush();
 		if (!this.size && this.waiting()) this.g.alarm(Math.min(36e5, 6e4 * 2 ** Math.min(6, this.tries)));
+	}
+};
+const dayNo = (y, m, d) => {
+	y -= m <= 2 ? 1 : 0;
+	const era = Math.floor(y / 400), yoe = y - era * 400, doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+	return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468;
+};
+dayNo(2019, 2, 11);
+dayNo(2025, 9, 1);
+// src/core/past/sets.ts
+const dayPart = (p) => "days-" + p;
+const PART = /^(\d{4}Q[1-4]|days-(nifty|nas100|nas100us))$/;
+const REV = /^[\w-]{4,40}$/;
+const allParts = (s) => [...s.parts.map((p) => ({
+	k: p.k,
+	r: p.r,
+	b: p.b
+})), ...Object.entries(s.days).map(([p, b]) => ({
+	k: dayPart(p),
+	r: s.rev,
+	b
+}))];
+function readSet(x) {
+	const s = x;
+	return s && s.v === 1 && (s.id === "nifty" || s.id === "nas100") && REV.test(s.rev) && Array.isArray(s.parts) && s.parts.length > 0 && s.parts.length < 400 && s.parts.every((p) => PART.test(p.k) && REV.test(p.r) && p.n > 0 && p.b > 0 && p.z >= p.a) && s.days && typeof s.days === "object" && s.per > 0 && s.z >= s.a ? s : null;
+}
+// src/live/library.ts
+const PASS_MS$1 = 432e5;
+const ALL_MAX = 4e8;
+const no$1 = (code, msg) => ({
+	ok: false,
+	code,
+	msg
+});
+const read$1 = (v) => {
+	try {
+		return v ? JSON.parse(v) : null;
+	} catch {
+		return null;
+	}
+};
+var Library = class {
+	g;
+	constructor(g) {
+		this.g = g;
+	}
+	async enter(who) {
+		if (!who?.uid) return no$1("ticket", "The ticket is not valid any more. Try again.");
+		const now = this.g.now(), S = this.g.store;
+		for (const k of S.keys("pass/")) if (!((read$1(S.get(k))?.x ?? 0) > now)) S.del(k);
+		const pass = this.g.hex(48);
+		S.put("pass/" + await this.g.sha(pass), JSON.stringify({
+			x: now + PASS_MS$1,
+			m: who.admin === true
+		}));
+		return {
+			ok: true,
+			pass,
+			master: who.admin === true
+		};
+	}
+	async known(pass) {
+		if (!/^[0-9a-f]{48}$/.test(pass)) return null;
+		const w = read$1(this.g.store.get("pass/" + await this.g.sha(pass)));
+		return w && w.x > this.g.now() ? w : null;
+	}
+	set(id) {
+		return readSet(read$1(this.g.store.get("set/" + id)));
+	}
+	sets(master) {
+		return {
+			ok: true,
+			sets: this.g.store.keys("set/").map((k) => this.set(k.slice(4))).filter((s) => s && (master || s.shared))
+		};
+	}
+	sweep() {
+		const need = new Set([...this.g.store.keys("set/").map((k) => this.set(k.slice(4))), ...this.g.store.keys("new/").map((k) => readSet(read$1(this.g.store.get(k))))].flatMap((s) => s ? allParts(s).map((p) => `${s.id}/${p.r}/${p.k}`) : []));
+		for (const { k } of this.g.shelves.list("")) if (!need.has(k)) this.g.shelves.del(k);
+	}
+	missing(s) {
+		const have = new Map(this.g.shelves.list(s.id + "/").map((x) => [x.k, x.b]));
+		return allParts(s).filter((p) => have.get(`${s.id}/${p.r}/${p.k}`) !== p.b).map((p) => ({
+			k: p.k,
+			r: p.r
+		}));
+	}
+	async serve(pass, q) {
+		const w = await this.known(pass);
+		if (!w) return no$1("pass", "This screen has to show its ticket again.");
+		const op = String(q.op ?? ""), S = this.g.store;
+		if (op === "list") return this.sets(w.m);
+		if (!w.m) return no$1("master", "Only the Master can change the market data that everybody uses.");
+		const id = String(q.id ?? "");
+		switch (op) {
+			case "begin": {
+				const s = readSet(q.set);
+				if (!s) return no$1("set", "This is not a set of market data.");
+				const all = allParts(s);
+				if (all.some((p) => p.b > 2e6) || new Set(all.map((p) => p.k)).size !== all.length) return no$1("size", "A part of this data is too large.");
+				if (this.g.shelves.list("").filter((x) => !x.k.startsWith(s.id + "/")).reduce((n, x) => n + x.b, 0) + all.reduce((n, p) => n + p.b, 0) > ALL_MAX) return no$1("full", "There is no room for so much data on the live server.");
+				S.put("new/" + s.id, JSON.stringify(s));
+				this.sweep();
+				return {
+					ok: true,
+					need: this.missing(s)
+				};
+			}
+			case "done": {
+				const s = readSet(read$1(S.get("new/" + id)));
+				if (!s || s.rev !== q.rev) return no$1("set", "This upload was replaced by another one. Start again.");
+				if (this.missing(s).length) return no$1("part", "Not every part has arrived. Try again.");
+				S.put("set/" + id, JSON.stringify(s));
+				S.del("new/" + id);
+				this.sweep();
+				return this.sets(true);
+			}
+			case "share": {
+				const s = this.set(id);
+				if (!s) return no$1("set", "This data is not on the live server.");
+				const { shared: _, ...rest } = s;
+				S.put("set/" + id, JSON.stringify(q.on ? {
+					...rest,
+					shared: true
+				} : rest));
+				return this.sets(true);
+			}
+			case "drop":
+				S.del("set/" + id);
+				S.del("new/" + id);
+				this.sweep();
+				return this.sets(true);
+		}
+		return no$1("op", "MAARG does not know this request.");
+	}
+	async part(pass, id, r, k) {
+		const w = await this.known(pass);
+		if (!w) return no$1("pass", "This screen has to show its ticket again.");
+		const s = this.set(id);
+		if (!s || !w.m && !s.shared || !allParts(s).some((p) => p.k === k && p.r === r)) return no$1("part", "This data is not here any more. Open it again.");
+		return this.g.shelves.get(`${id}/${r}/${k}`) ?? no$1("part", "This data is not here any more. Open it again.");
+	}
+	async take(pass, id, r, k, b) {
+		const w = await this.known(pass);
+		if (!w) return no$1("pass", "This screen has to show its ticket again.");
+		if (!w.m) return no$1("master", "Only the Master can change the market data that everybody uses.");
+		if (!PART.test(k) || !REV.test(r)) return no$1("part", "This part is not part of the data.");
+		const s = readSet(read$1(this.g.store.get("new/" + id))), p = s && allParts(s).find((x) => x.k === k && x.r === r);
+		if (!p || p.b !== b.length) return no$1("part", "This part does not belong to the data that was announced.");
+		this.g.shelves.put(`${id}/${r}/${k}`, b);
+		return { ok: true };
 	}
 };
 // src/live/vault.ts
@@ -11594,6 +11744,126 @@ async function broker(req, env, url, mine, cors) {
 		}
 	});
 }
+var SqlShelves = class {
+	q;
+	constructor(q) {
+		this.q = q;
+		q.exec("CREATE TABLE IF NOT EXISTS parts (k TEXT NOT NULL, i INTEGER NOT NULL, b BLOB NOT NULL, PRIMARY KEY (k, i)) WITHOUT ROWID");
+	}
+	get(k) {
+		const l = [...this.q.exec("SELECT b FROM parts WHERE k = ? ORDER BY i", k)].map((x) => new Uint8Array(x.b));
+		if (!l.length) return null;
+		const r = new Uint8Array(l.reduce((n, x) => n + x.length, 0));
+		let at = 0;
+		for (const x of l) {
+			r.set(x, at);
+			at += x.length;
+		}
+		return r;
+	}
+	put(k, v) {
+		this.del(k);
+		for (let i = 0; i * PIECE < v.length || !i; i++) this.q.exec("INSERT INTO parts (k, i, b) VALUES (?, ?, ?)", k, i, v.slice(i * PIECE, (i + 1) * PIECE).buffer);
+	}
+	del(k) {
+		this.q.exec("DELETE FROM parts WHERE k = ?", k);
+	}
+	list(prefix) {
+		return [...this.q.exec("SELECT k, SUM(LENGTH(b)) AS n FROM parts WHERE k >= ? AND k < ? GROUP BY k", prefix, prefix + "￿")].map((x) => ({
+			k: String(x.k),
+			b: Number(x.n)
+		}));
+	}
+};
+var Books = class extends DurableObject {
+	lib;
+	constructor(ctx, env) {
+		super(ctx, env);
+		this.lib = new Library({
+			now: () => Date.now(),
+			hex: (n) => hex(crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2)))).slice(0, n),
+			sha: async (t) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", E.encode(t)))),
+			store: new SqlStore(ctx.storage.sql),
+			shelves: new SqlShelves(ctx.storage.sql)
+		});
+	}
+	async fetch(req) {
+		const L = this.lib, path = new URL(req.url).pathname, pass = (req.headers.get("Authorization") ?? "").slice(7), at = path.split("/").slice(2).map(decodeURIComponent);
+		if (path === "/enter") return Response.json(await L.enter(await req.json()));
+		if (path === "/serve") return Response.json(await L.serve(pass, await req.json()));
+		if (path.startsWith("/part/")) {
+			if (req.method === "POST") return Response.json(await L.take(pass, at[0], at[1], at[2], new Uint8Array(await req.arrayBuffer())));
+			const b = await L.part(pass, at[0], at[1], at[2]);
+			return b instanceof Uint8Array ? new Response(b, { headers: { "Content-Type": BYTES } }) : Response.json(b);
+		}
+		return new Response(null, { status: 404 });
+	}
+};
+const BYTES = "application/octet-stream";
+async function data(req, env, url, mine, cors) {
+	const near = req.cf?.country === "IN" ? void 0 : { locationHint: "apac" }, say = (o, status = 200) => Response.json(o, {
+		status,
+		headers: {
+			...cors,
+			"Cache-Control": "no-store"
+		}
+	}), no = (code, msg, status = 400) => say({
+		ok: false,
+		code,
+		msg
+	}, status);
+	if (req.method === "OPTIONS") return new Response(null, {
+		status: mine ? 204 : 403,
+		headers: {
+			...cors,
+			"Access-Control-Allow-Methods": "GET, POST",
+			"Access-Control-Allow-Headers": "authorization, content-type",
+			"Access-Control-Max-Age": "7200"
+		}
+	});
+	if (!mine) return no("site", "This website may not connect.", 403);
+	const auth = { Authorization: (req.headers.get("Authorization") ?? "").slice(0, 200) }, books = (at, init) => env.LIBRARY.get(env.LIBRARY.idFromName("maarg"), near).fetch(new Request("https://books" + at, {
+		...init,
+		headers: auth
+	}));
+	const m = /^\/data\/([a-z0-9]{2,12})\/([\w-]{4,40})\/([\w-]{4,20})$/.exec(url.pathname);
+	if (m && req.method === "GET") {
+		const r = await books(`/part/${m[1]}/${m[2]}/${m[3]}`, { method: "GET" });
+		return r.headers.get("Content-Type") === BYTES ? new Response(r.body, { headers: {
+			...cors,
+			"Content-Type": BYTES,
+			"Cache-Control": "private, max-age=31536000, immutable"
+		} }) : say(await r.json());
+	}
+	if (m && req.method === "POST") {
+		if (Number(req.headers.get("Content-Length") ?? 0) > 2e6) return no("size", "This part is too large.", 413);
+		const b = await req.arrayBuffer();
+		return b.byteLength > 2e6 ? no("size", "This part is too large.", 413) : say(await (await books(`/part/${m[1]}/${m[2]}/${m[3]}`, {
+			method: "POST",
+			body: b
+		})).json());
+	}
+	if (url.pathname !== "/data" || req.method !== "POST") return no("path", "MAARG live server", 404);
+	const text = await req.text();
+	let q;
+	try {
+		q = text.length > 2e5 ? null : JSON.parse(text);
+	} catch {
+		q = null;
+	}
+	if (!q || typeof q !== "object") return no("words", "MAARG does not understand this.");
+	if (q.op === "enter") return say(await (await books("/enter", {
+		method: "POST",
+		body: JSON.stringify(await (await env.LIVE.get(env.LIVE.idFromName("maarg"), near).fetch(new Request("https://hall/who", {
+			method: "POST",
+			body: String(q.t ?? "").slice(0, 2e3)
+		}))).json())
+	})).json());
+	return say(await (await books("/serve", {
+		method: "POST",
+		body: JSON.stringify(q)
+	})).json());
+}
 var worker_default = { async fetch(req, env) {
 	const url = new URL(req.url), path = url.pathname, from = req.headers.get("Origin") ?? "", mine = env.SITES.split(" ").includes(from), cors = {
 		"Access-Control-Allow-Origin": mine ? from : env.SITES.split(" ")[0],
@@ -11603,6 +11873,10 @@ var worker_default = { async fetch(req, env) {
 		...cors,
 		"Access-Control-Expose-Headers": "X-Maarg"
 	}) : new Response("MAARG live server", {
+		status: 404,
+		headers: cors
+	});
+	if (path === "/data" || path.startsWith("/data/")) return env.LIBRARY ? data(req, env, url, mine, cors) : new Response("MAARG live server", {
 		status: 404,
 		headers: cors
 	});
@@ -11621,4 +11895,4 @@ var worker_default = { async fetch(req, env) {
 	});
 	return mine ? hall.fetch(req) : new Response("This website may not connect.", { status: 403 });
 } };
-export { Broker, Live, worker_default as default };
+export { Books, Broker, Live, worker_default as default };

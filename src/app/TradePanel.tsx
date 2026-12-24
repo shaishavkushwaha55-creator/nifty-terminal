@@ -9,6 +9,7 @@ import { ClosedTrades, OpenOrders } from './TradeLists';
 import { useEffect, useMemo, useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
 import type { OrderRequest } from '../core/data/DataSource';
+import type { RealQuote } from '../core/real/market';
 import { f2, inr } from './format';
 import { suggestLots } from '../core/calc/lots';
 import { newPatchPoints, planPatch, sideOfTrade, type RiskPrefs } from '../core/patch';
@@ -26,6 +27,7 @@ export interface TicketPreset {
   type?: OType; price?: number;
   /** From a patch ("Trade this patch", 0.13.0): expiry, side, lots and a NIFTY-level target and stop. */
   exp?: number; side?: 1 | -1; lots?: number; niftyTarget?: number; niftyStop?: number; from?: string; patchEnd?: number;
+  /** For the paper account on real prices (0.58.0): never for the market that goes on behind it, nor the other way round. */ real?: true;
 }
 type Kind = 'CE' | 'PE' | 'FUT';
 export type OType = 'MKT' | 'LMT' | 'SL';
@@ -49,6 +51,8 @@ interface Props {
   marks?: MarkBook;
   /** A trade that fills gets its patch on the chart by itself (0.40.0). */
   autoPatch: AutoPatch;
+  /** Paper trading on real prices (0.58.0): options only. onContract: the one in the ticket, whose price has to come. */
+  real?: { onContract: (key: string | null) => void } | null;
 }
 
 const num = (s: string) => { const v = Number(s.replace(/[,₹\s]/g, '')); return s.trim() !== '' && Number.isFinite(v) ? v : NaN; };
@@ -56,7 +60,7 @@ const sideWord = (s: number) => (s > 0 ? 'Buy' : 'Sell');
 const lotsWord = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 const pnlClass = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
 
-export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null, autoPatch }: Props) {
+export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, chargesInPnl, onCharges, preset, risk, lockedText, dayLimits = NO_LIMITS, replay, marks, arena = null, autoPatch, real = null }: Props) {
   const [sending, setSending] = useState(false);                     // one order at a time: a second click while the first is on its way does nothing
   const [guardAsk, setGuardAsk] = useState<string | null>(null);     // a daily limit is reached: ask before this order
   void tickKey;                                               // re-render on every market tick
@@ -65,6 +69,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   useEffect(() => { onKind?.(kind); }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const [exp, setExp] = useState<number>(() => expiries[0]?.d ?? 0);
   const [strike, setStrike] = useState<number>(() => src.getOptionChain(0).atm);
+  const chosen = kind === 'FUT' ? null : `${exp}|${strike}|${kind}`, watch = real?.onContract; useEffect(() => { watch?.(chosen); return () => watch?.(null); }, [chosen, !watch]); // eslint-disable-line react-hooks/exhaustive-deps
   const [side, setSide] = useState<1 | -1>(1);
   const [lots, setLots] = useState('1');
   const [otype, setOtype] = useState<OType>('MKT');
@@ -77,9 +82,9 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   useEffect(() => { if (msg && !msg.ok) sound('rejected'); }, [msg]);      // also what the ticket refuses by itself (0.38.0)
   const [patchEnd, setPatchEnd] = useState<number | null>(null);       // the patch's end, when the ticket came from a patch
 
-  // an expiry that has passed drops out of the list: fall back to the nearest one
+  // an expiry that has passed drops out of the list: fall back to the nearest one. After a jump of months in a replay the chosen strike can be far away from the price as well: then at the money (0.59.0)
   const expOk = expiries.some(e => e.d === exp);
-  useEffect(() => { if (!expOk && expiries[0]) setExp(expiries[0].d); }, [expOk]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!expOk && expiries[0]) { const e = expiries[0].d; setExp(e); if (!src.strikes(e, 12).includes(strike)) setStrike(src.getOptionChain(0).atm); } }, [expOk]); // eslint-disable-line react-hooks/exhaustive-deps
   // a click on the option chain fills the ticket
   useEffect(() => {
     if (!preset) return;
@@ -137,7 +142,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
     }
     const m = src.patchMarket(), g = src.mk.S.cursor as number, ps = sideOfTrade(kind, side > 0), dir = ps === 'long' ? 1 : -1;
     if ((s - spot) * dir >= 0) return null;
-    const t = num(tgt), end = patchEnd != null && patchEnd > g ? patchEnd : newPatchPoints(ps, { g, p: spot }, risk.rr, m.day)[1].g;
+    const t = num(tgt), end = patchEnd != null && patchEnd > g ? patchEnd : newPatchPoints(ps, { g, p: spot }, risk.rr, m.day, m.stop, m.dayLen, m.most)[1].g;
     const r = planPatch({ side: ps, g0: g, g1: end, en: spot, tp: t > 0 ? t : spot + dir * Math.abs(spot - s) * risk.rr, sl: s }, { pid: '', contract: { type: kind, K: strike, exp, side: side > 0 ? 'buy' : 'sell' }, lots: null, inTrade: false }, m, risk);
     return { lots: r.lot.lots, risk: r.lot.risk, inRange: r.lot.inRange, by: r.lot.bind, note: `if NIFTY reaches ${f2(s)} by ${m.clock(end)}` };
   }, [kind, bracket, bmode, stop, tgt, side, strike, exp, tickKey, risk, patchEnd]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -178,13 +183,14 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   return (
     <div className="trade">
       <section className="card ticket" aria-label="Paper order ticket">
-        <div className="head"><h2>{replay ? 'Replay order' : 'Paper order'}</h2><span className={'pill sim' + (replay ? ' rp' : src.multi ? ' multi' : '')}>{replay ? 'REPLAY' : src.multi ? 'MULTI' : 'SIM'}</span></div>
+        <div className="head"><h2>{replay ? 'Replay order' : 'Paper order'}</h2><span className={'pill sim' + (replay ? ' rp' : src.multi ? ' multi' : real ? ' paper' : '')}>{replay ? 'REPLAY' : src.multi ? 'MULTI' : real ? 'PAPER' : 'SIM'}</span></div>
+        {real && <p className="note tight tk-note">Prices of the exchange, paper money. Nothing goes to a broker.</p>}
         {replay && <p className="note tight tk-note">This replay's own practice account. Your live paper account is not touched. Orders fill at the price shown; targets and stops follow the candle as it forms.</p>}
         {!canTrade && <p className="note warn-note">{lockedText ?? 'This market is running on another device. Take it over to trade here.'}</p>}
         {arena?.acct?.wind != null && <p className="note warn-note">The Master took your role back. Here you can only close your open positions; then your Retail account starts with {inr(arena.acct.wind)}.</p>}
         <fieldset disabled={!canTrade}>
           <div className="seg full" role="group" aria-label="Instrument">
-            {(['CE', 'PE', 'FUT'] as Kind[]).map(k => <button key={k} className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>{k}</button>)}
+            {((real ? ['CE', 'PE'] : ['CE', 'PE', 'FUT']) as Kind[]).map(k => <button key={k} className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>{k}</button>)}
           </div>
           {kind !== 'FUT' && (
             <div className="t-grid">
@@ -194,7 +200,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
               </select></label>
             </div>
           )}
-          <div className="quote-line mono"><span>LTP <b>{f2(q.ltp)}</b></span><span className="muted">Bid {f2(q.bid)} · Ask {f2(q.ask)}</span></div>
+          <div className="quote-line mono"><span>LTP <b>{f2(q.ltp)}</b></span><span className="muted">{real && (q as RealQuote).made ? 'Worked out: no price of the exchange yet' : <>Bid {f2(q.bid)} · Ask {f2(q.ask)}</>}</span></div>
           <div className="t-grid">
             <div className="seg buy-sell" role="group" aria-label="Side">
               <button className={side > 0 ? 'on buy' : ''} aria-pressed={side > 0} onClick={() => setSide(1)}>Buy</button>
@@ -246,7 +252,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
         {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
       </section>
 
-      {!replay && <OrderBook src={src} contract={inst} name={kind === 'FUT' ? 'Futures' : `${strike.toLocaleString('en-IN')} ${kind}`} order={otype === 'MKT' && lotN > 0 ? { side, lots: lotN } : null}
+      {!replay && <OrderBook src={src} contract={inst} name={kind === 'FUT' ? 'Futures' : `${strike.toLocaleString('en-IN')} ${kind}`} order={otype === 'MKT' && lotN > 0 ? { side, lots: lotN } : null} rest={real ? 'they pay the last of these prices' : undefined}
         mine={arena && kind === 'FUT' ? myPrices(arena) : src.openOrders().filter(o => o.type === 'LMT' && !o.off && o.key === src.mk.ikey(inst.type === 'FUT' ? inst : { type: inst.type, K: inst.strike, exp: inst.expiry })).map(o => o.price!)} />}
 
       <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />
@@ -255,7 +261,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
 
       <OrderHistory src={src} />
 
-      <ClosedTrades src={src} charges={chargesInPnl} onCharges={onCharges} replay={replay} marks={marks} />
+      <ClosedTrades src={src} charges={chargesInPnl} onCharges={onCharges} replay={replay} marks={marks} real={!!real} />
     </div>
   );
 }

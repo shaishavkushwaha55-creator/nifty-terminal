@@ -8,12 +8,13 @@ import { BROKERS } from '../../core/broker/brokers';
 import { keptBy, waits } from '../../core/real/kept';
 import { INDEX_DAY, tradesOn } from '../../core/real/market';
 import type { RealHub } from '../../core/real/RealHub';
+import { PAPER_DOC, paperBusy, paperPath } from '../../core/real/RealPaper';
 import type { Store } from '../../core/storage/Store';
 import { loadDoc } from '../../core/storage/docs';
 import { DRAWING } from '../../core/storage/schemas';
 
-/** What the search and the settings call real NIFTY, and where its drawings lie. */
-export const REAL_NIFTY = 'NSE:NIFTY', REAL_WK = 'real-nifty';
+/** What the search and the settings call real NIFTY, where its drawings lie, and what the Journal calls the paper account on its prices (0.58.0). */
+export const REAL_NIFTY = 'NSE:NIFTY', REAL_WK = 'real-nifty', REAL_PAPER = 'Paper, real NIFTY';
 /** Quietly after MAARG has opened, so that it does not stand in the way of anything. */
 const PEEK_MS = 3_000;
 /** bells: alerts are switched on. */
@@ -21,8 +22,9 @@ export function useRealMarket(hub: RealHub | null, store: Store, here: boolean, 
   const [n, setN] = useState(0), [k, setK] = useState(0), [slow, setSlow] = useState(0), [waiting, setWaiting] = useState(false), seen = useRef(here); seen.current = here;
   useEffect(() => { if (!hub) return; hub.attach(store); hub.onChange = () => setN(x => x + 1); setN(x => x + 1); return () => { hub.onChange = () => undefined; }; }, [hub, store]);
   useEffect(() => { if (hub && here && (hub.phase === 'off' || hub.phase === 'idle' || hub.phase === 'stop')) void hub.start(); }, [hub, here]);
-  useEffect(() => { if (!hub) return; let on = true; const t = setTimeout(() => { void hub.peek(); void (async () => { const l: Drawing[] = []; for (const p of await store.list(drawingsPrefix(REAL_WK))) if (p !== foldersPath(REAL_WK)) l.push((await loadDoc(store, DRAWING, p)).data); if (on) setWaiting(waits(l, Date.now(), canAlert)); })().catch(() => undefined); }, PEEK_MS); return () => { on = false; clearTimeout(t); }; }, [hub, store]);
-  const phase = hub?.phase, can = !!hub?.can; useEffect(() => { if (hub && waiting && bells && phase === 'idle' && can) void hub.start(); }, [hub, waiting, bells, phase, can]);
+  useEffect(() => { if (!hub) return; let on = true; const t = setTimeout(() => { void hub.peek(); void (async () => { const l: Drawing[] = []; for (const p of await store.list(drawingsPrefix(REAL_WK))) if (p !== foldersPath(REAL_WK)) l.push((await loadDoc(store, DRAWING, p)).data); if (on) setWaiting(waits(l, Date.now(), canAlert)); const d = (await loadDoc(store, PAPER_DOC, paperPath)).data; if (on && paperBusy(d)) { hub.held = true; setN(x => x + 1); } })().catch(() => undefined); }, PEEK_MS); return () => { on = false; clearTimeout(t); }; }, [hub, store]);
+  useEffect(() => { if (!hub) return; const f = () => { if (document.visibilityState === 'visible') hub.back(); }; window.addEventListener('focus', f); document.addEventListener('visibilitychange', f); return () => { window.removeEventListener('focus', f); document.removeEventListener('visibilitychange', f); }; }, [hub]);
+  const phase = hub?.phase, can = !!hub?.can, held = !!hub?.held; useEffect(() => { if (hub && ((waiting && bells) || held) && phase === 'idle' && can) void hub.start(); }, [hub, waiting, held, bells, phase, can]);
   const all = hub?.src ?? null, kept = useMemo(() => (all ? keptBy(all.rk) : null), [all]);
   // on its own screen every change is drawn; behind another market one a second is enough for the alerts
   useEffect(() => { if (!all) return; let last = 0; return all.subscribe(() => { const t = Date.now(); if (t - last >= 1000) { last = t; setSlow(x => x + 1); } if (seen.current) setK(x => x + 1); }); }, [all]);

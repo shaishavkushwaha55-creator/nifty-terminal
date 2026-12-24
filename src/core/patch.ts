@@ -50,10 +50,11 @@ export interface PatchMarket {
   balance: number | null;
   /** NIFTY 1-minute sigma in points (last 20 days). */
   sigma: number;
-  /** Open lots in this contract on the same side (0 = no position). */
-  positionLots(c: PatchContract): number;
+  /** Open lots in this contract on the same side (0 = no position). key: the trade this patch belongs to, when it has one: on real prices there are two accounts, paper and his own at the broker (0.58.0). */
+  positionLots(c: PatchContract, key?: string): number;
   /** Average fill price of that position (null = no position): a patch on a real position uses the real entry premium. */
-  positionAvg(c: PatchContract): number | null;
+  positionAvg(c: PatchContract, key?: string): number | null;
+  /** Whose position that is, in words; absent: the paper account's. */ positionIn?(c: PatchContract, key?: string): string;
   /** Date label of a global minute ("01 Dec"), for patches that run past one session. */
   dayLabel(g: number): string;
   /** Minutes in one session (375) and the clock for a global minute, as the player reads it (after: seconds into it). */
@@ -62,7 +63,7 @@ export interface PatchMarket {
   spot: number; now: number;
   /** 0.43.0, a market beside NIFTY: its name, the stop distance of a new patch, the minutes of day d's session; and, when it is priced in $ and has no options:
    *  ₹ that a point of one lot is worth, ₹ for one $, the commission ($ for one lot and side), the smallest order and its step. */
-  name?: string; stop?: number; dayLen?(d: number): number; /** its price step; absent: 0.05 */ tick?: number; /** real prices (0.57.0): no order leaves MAARG; this is what his broker calls the contract */ place?(c: PatchContract): string | null; /** said under the patch's name, when a premium is not one that was traded (0.57.0) */ note?: string; /** a place to plan only: no order can come from here */ still?: true; fx?: { value: number; rate: number; fee: number; min: number; step: number };
+  name?: string; stop?: number; dayLen?(d: number): number; /** the longest new patch, minutes (0.59.0) */ most?: number; /** its price step; absent: 0.05 */ tick?: number; /** real prices (0.57.0): no order leaves MAARG; this is what his broker calls the contract */ place?(c: PatchContract): string | null; /** … and a paper account trades on them (0.58.0): its money and his own at the broker, and which of them this patch counts with */ paper?: { now: 'paper' | 'own'; free: number; own: number | null; at: string }; /** said under the patch's name, when a premium is not one that was traded (0.57.0) */ note?: string; /** a place to plan only: no order can come from here */ still?: true; fx?: { value: number; rate: number; fee: number; min: number; step: number };
 }
 export interface RiskPrefs { minLoss: number; maxLoss: number; rr: number; charges: boolean }
 export const RR_CHOICES = [1, 2, 3];
@@ -102,8 +103,8 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const h = hitTimes(a, b, Math.max(0.01, m.sigma));
   const dur = Math.max(1, geo.g1 - geo.g0);
   const pAt = (lvl: number, dm: number) => (fut ? lvl : m.prem(c, lvl, geo.g0 + dm));                  // futures: the price is the level
-  const own = !fut || (!!data?.pos && !data.closed), held = own ? m.positionLots(c) : 0;                    // there is only one futures contract: a plan drawn beside an open trade is not that trade
-  const peModel = pAt(geo.en, 0), avg = held > 0 ? m.positionAvg(c) : null;
+  const own = !fut || (!!data?.pos && !data.closed), key = data?.pos && !data.closed ? data.pos.key : undefined, held = own ? m.positionLots(c, key) : 0;                    // there is only one futures contract: a plan drawn beside an open trade is not that trade
+  const peModel = pAt(geo.en, 0), avg = held > 0 ? m.positionAvg(c, key) : null;
   const pe = avg ?? peModel, slEnd = pAt(geo.sl, dur);                      // a held position uses its real average price
   // risk per lot without charges: what the premium loses at SL by the patch end (buy) or gains (sell)
   const lot = suggestLots({ entryPrem: pe, slPrem: buy ? slEnd : 2 * pe - slEnd, lotSize: m.lotSize * w, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: buy || fut ? m.balance : null, freezeQty: m.freezeQty, ...(fut ? { perLot: m.futMargin } : {}), ...(m.fx ? { step: m.fx.step } : {}) });
@@ -117,7 +118,7 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const tpPrem = pAt(geo.tp, tpT), slPrem = pAt(geo.sl, slT);
   const tpNet = pnl(pe, tpPrem), slNet = pnl(pe, slPrem);
   const rr = slNet < 0 ? tpNet / Math.abs(slNet) : Infinity;
-  const day0 = m.day - (geo.g0 % m.day);                                    // minutes from start to 15:30 of the start day
+  const day0 = (m.dayLen?.(Math.floor(geo.g0 / m.day)) ?? m.day) - (geo.g0 % m.day);      // minutes from the start to the close of that day
   const rows: PremRow[] = fut ? [] : ([[10, '+10 min'], [30, '+30 min'], [60, '+1 hour'], [dur, 'patch end'], [day0, 'close']] as [number, string][])
     .filter(([dm], i) => i >= 3 || dm < dur)                                  // no "+1 hour" row past the patch end
     .filter(([dm], i) => i !== 4 || dm !== dur)                               // patch ending at 15:30: one row
@@ -144,10 +145,10 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
 }
 
 /** A new patch where the user clicked: SL 30 points away, TP = SL × the chosen RR, end today 15:15. */
-export function newPatchPoints(side: 'long' | 'short', at: { g: number; p: number }, rr: number, day = 375, /** the market's stop distance, and the minutes of a day (0.43.0) */ stop = DEFAULT_SL_POINTS, len: (d: number) => number = () => day): { g: number; p: number }[] {
+export function newPatchPoints(side: 'long' | 'short', at: { g: number; p: number }, rr: number, day = 375, /** the market's stop distance, and the minutes of a day (0.43.0) */ stop = DEFAULT_SL_POINTS, len: (d: number) => number = () => day, /** a market that trades nearly around the clock: so many minutes at most (0.59.0) */ most = Infinity): { g: number; p: number }[] {
   const dir = side === 'long' ? 1 : -1, g0 = Math.round(at.g), d0 = Math.floor(g0 / day) * day, n = len(d0 / day);
   const end1515 = d0 + n - 15, last = d0 + n - 1;                                 // 15:15 and 15:29
-  const g1 = g0 < end1515 - 15 ? end1515 : Math.max(g0 + 5, Math.min(last, g0 + 30));
+  const g1 = Math.min(g0 + most, g0 < end1515 - 15 ? end1515 : Math.max(g0 + 5, Math.min(last, g0 + 30)));
   const r = (x: number) => Math.round(x * 100) / 100;
   return [{ g: g0, p: r(at.p) }, { g: g1, p: r(at.p + dir * stop * rr) }, { g: g1, p: r(at.p - dir * stop) }];
 }
@@ -165,11 +166,11 @@ export const sideOfTrade = (type: OptType | 'FUT', buy: boolean): 'long' | 'shor
 
 /** The patch made for a fill (0.13.0): entry = NIFTY at the fill, SL = the bracket's NIFTY stop if there is one,
  *  else 30 points; TP = SL distance × RR (1:2 by default); end like a new patch (15:15). */
-export function autoPatchPoints(side: 'long' | 'short', g0: number, entry: number, niftyExits: number[], rr: number, day = 375, far = DEFAULT_SL_POINTS, len?: (d: number) => number) {
+export function autoPatchPoints(side: 'long' | 'short', g0: number, entry: number, niftyExits: number[], rr: number, day = 375, far = DEFAULT_SL_POINTS, len?: (d: number) => number, most?: number) {
   const dir = side === 'long' ? 1 : -1;
   const stop = niftyExits.find(l => (l - entry) * dir < 0), target = niftyExits.find(l => (l - entry) * dir > 0);
   const dist = stop != null ? Math.abs(entry - stop) : far;
-  const pts = newPatchPoints(side, { g: g0, p: entry }, rr, day, far, len);
+  const pts = newPatchPoints(side, { g: g0, p: entry }, rr, day, far, len, most);
   const r = (x: number) => Math.round(x * 100) / 100;
   pts[2].p = r(entry - dir * dist);
   pts[1].p = target != null ? r(target) : r(entry + dir * dist * rr);
@@ -289,7 +290,7 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
   /** false: a new trade gets its patch, but not on the chart ("Auto patch" is off) */
   auto = true,
   /** the market's stop distance and the minutes of its days (0.43.0) */
-  base?: { stop?: number; len?: (d: number) => number }): PatchAction[] {
+  base?: { stop?: number; len?: (d: number) => number; most?: number }): PatchAction[] {
   const out: PatchAction[] = [], used = new Set<string>();
   const pids = patches.map(p => p.patch?.pid);
   const link = (o: OpenOption, sl?: number) => ({ key: o.key, g0: o.g0 as number, in: o.spotIn as number, ...(sl != null ? { sl } : {}), ...(o.n ? { n: o.n } : {}) });
@@ -317,13 +318,13 @@ export function syncTradePatches(patches: PatchItem[], positions: OpenOption[], 
       used.add(marked.id);
       const dir = side === 'long' ? 1 : -1, old = (marked as PatchItem & { pts?: { g: number; p: number }[] }).pts;
       const keep = old && (old[1].p - o.spotIn) * dir > 0 && (old[2].p - o.spotIn) * dir < 0;
-      const pts = keep ? [{ g: o.g0, p: o.spotIn }, { g: Math.max(old![1].g, o.g0 + 1), p: old![1].p }, { g: Math.max(old![2].g, o.g0 + 1), p: old![2].p }] : autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len);
+      const pts = keep ? [{ g: o.g0, p: o.spotIn }, { g: Math.max(old![1].g, o.g0 + 1), p: old![1].p }, { g: Math.max(old![2].g, o.g0 + 1), p: old![2].p }] : autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len, base?.most);
       const own = o.niftyExits.find(l => (l - o.spotIn!) * dir < 0);
       out.push({ op: 'update', id: marked.id, patch: { ...marked.patch!, pending: false, closed: false, inTrade: true, contract: c, pos: link(o, own ?? (keep ? pts[2].p : undefined)) }, pts });
       continue;
     }
     const pid = nextPid(pids); pids.push(pid);
-    const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len), dir = side === 'long' ? 1 : -1;
+    const pts = autoPatchPoints(side, o.g0, o.spotIn, o.niftyExits, rr, day, base?.stop, base?.len, base?.most), dir = side === 'long' ? 1 : -1;
     if (solveTP && !o.niftyExits.some(l => (l - o.spotIn!) * dir > 0)) { const t = solveTP(side, pts, c); if (t != null) pts[1].p = t; }   // a bracket target is kept as it is
     out.push({ op: 'create', side, pts, patch: { pid, contract: c, lots: null, inTrade: true, ...(auto ? {} : { off: true }), pos: link(o, o.niftyExits.find(l => (l - o.spotIn!) * dir < 0)) } });
   }

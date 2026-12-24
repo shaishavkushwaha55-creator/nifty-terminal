@@ -172,7 +172,7 @@ export class SimSource implements DataSource {
   }
   /** Between two steps of 3 seconds (0.51.0): the options go on trading at their bid and ask, waiting stops on a premium hear it, and the screens show it. */
   private beatOn() { const b = Math.floor(this.part * 15); if (b === this.since) return; this.since = b; if (!this.mk.moves()) return; this.mk.hear(b); this.paperChanged(); this.emit(); }
-  private closedMsg() { const mk = this.mk; return `The market is closed. Orders can be placed from ${mk.clock((mk.now().d + 1) * mk.DAY)}.`; }
+  protected closedMsg() { const mk = this.mk; return `The market is closed. Orders can be placed from ${mk.clock((mk.now().d + 1) * mk.DAY)}.`; }
   /** Skip the rest of the break and start the next session now. */
   openNextSession() { if (this.atClose) { this.closedUntil = null; this.acc = 0; this.last = this.clock(); this.advance(1); } }
   session(): SessionInfo {
@@ -431,8 +431,8 @@ export class SimSource implements DataSource {
   }
   /** The orders that got something, newest first, each with its single fills [time, quantity, price] (0.36.0). */
   orderHistory(limit = 40) { return (this.mk.A.trades as any[]).slice(0, limit).map(t => ({ t: t.t as string, name: t.name as string, side: t.side as number, qty: t.qty as number, px: t.px as number, why: (t.why || '') as string, ch: (t.ch ?? null) as number | null, fills: (t.fills ?? [[t.t, t.qty, t.px]]) as [string, number, number][] })); }
-  positionsDetailed() {
-    const A = this.mk.A;
+  /** A: another account on the same market (what he holds at his broker, 0.58.0). */
+  positionsDetailed(A: any = this.mk.A) {
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => {
       const p = A.pos[k], q = this.mk.quote(p.inst), fut = p.inst.type === 'FUT', own = exitsOf((A.orders as any[]).filter(o => o.exit && !o.adv && this.mk.ikey(o.inst) === k));
       const exits = (A.orders as any[]).filter(o => o.exit && this.mk.ikey(o.inst) === k && o.type === 'ULX').map(o => o.lvl as number);

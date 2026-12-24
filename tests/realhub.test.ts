@@ -1,32 +1,13 @@
 // The owner's broker and the real market that comes from it (0.57.0), against a pretend Zerodha and Upstox: opening, live prices, a broken line, the end of a session, the free plan,
 // and his own trades on the chart and in the Journal.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeExchange, FakeKite, FakeUpstox } from './fakeBroker';
+import { T, TOKEN, rig } from './hubRig';
 import { RealHub, lockPath } from '../src/core/real/RealHub';
-import type { BrokerLink, Shown, Socket } from '../src/core/broker/BrokerLink';
-import { BrokerError } from '../src/core/broker/BrokerLink';
-import { istTime } from '../src/core/broker/types';
-import { SERVERS } from '../src/live/brokers';
+import type { BrokerLink } from '../src/core/broker/BrokerLink';
 import { exportAll, importAll } from '../src/core/storage/docs';
 import type { Store } from '../src/core/storage/Store';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const T = (s: string) => istTime(s + ':00'), TOKEN = 'x'.repeat(10) + '.' + Buffer.from(JSON.stringify({ exp: 1_830_000_000, sub: 'U1' })).toString('base64url') + '.' + 'y'.repeat(10);
-class Memory { m = new Map<string, any>(); async get(p: string) { return this.m.get(p) ?? null; } async put(p: string, e: any) { this.m.set(p, e); } async remove(p: string) { this.m.delete(p); } async list(p: string) { return [...this.m.keys()].filter(k => k.startsWith(p)); } }
-function rig(at: string, o: { zerodha?: boolean; upstox?: boolean; key?: boolean } = { zerodha: true, key: true }) {
-  vi.setSystemTime(T(at)); const now = () => Date.now(), X = new FakeExchange(now), K = new FakeKite(X), U = new FakeUpstox(X, TOKEN), S = { up: true, mute: false, said: [] as string[], sockets: [] as (Socket & { want: Set<any>; b: string; open: boolean })[], box: new Map<string, string>() }; K.token = 'tok'; const until: Record<string, number | undefined> = {};
-  const day = Math.floor((now() + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000 + 30 * 3600_000; if (o.zerodha) until.zerodha = day; if (o.upstox) until.upstox = now() + 3e10;
-  const look = (): Shown[] => ['zerodha', 'upstox'].map(id => ({ id, ...(id in until ? { at: 1, ...(until[id] ? { until: until[id] } : {}) } : {}) }));
-  const link = { now, skew: 0, forget() { /* nothing */ }, back: () => null,
-    say: async (op: string, body: any = {}) => { S.said.push(op); if (!S.up) throw new BrokerError('offline', 'The live server does not answer at the moment.'); if (op === 'over' || op === 'logout') until[body.b] = undefined; if (op === 'forget') delete until[body.b]; if (op === 'keys') until[body.b] = body.b === 'upstox' ? now() + 3e10 : undefined; if (op === 'finish') until[body.b] = day; return { brokers: look() }; },
-    pipe: (b: 'zerodha' | 'upstox') => ({ now, ask: async (w: string, q: any = {}) => {
-      const c = SERVERS[b].ask({ key: K.key, secret: K.secret, token: TOKEN }, { t: b === 'zerodha' ? 'tok' : TOKEN, x: 0, u: '', n: '' }, w, q); if (!c) throw new Error('no such question: ' + w); if (!S.up) throw new BrokerError('offline', 'The live server does not answer at the moment.'); const u = new URL(c.url); return b === 'zerodha' ? K.rest(u.pathname, u.searchParams, c.headers.Authorization) : U.rest(u.pathname, u.searchParams, c.headers.Authorization);
-    }, dial: async () => { const s: any = { b, want: new Set(), open: false, binaryType: '', readyState: 0, onopen: null, onmessage: null, onclose: null, onerror: null, close() { this.open = false; }, send(d: any) { const m = JSON.parse(typeof d === 'string' ? d : Buffer.from(d).toString()); if (b === 'zerodha') { if (m.a === 'subscribe') m.v.forEach((t: number) => this.want.add(t)); if (m.a === 'unsubscribe') m.v.forEach((t: number) => this.want.delete(t)); } else for (const k of m.data.instrumentKeys) if (m.method === 'sub') this.want.add(k); else this.want.delete(k); } }; S.sockets.push(s); if (!S.up) throw new BrokerError('offline', ''); setTimeout(() => { if (S.up && !S.mute) { s.open = true; s.onopen?.(); } }, 20); return s; } }) } as unknown as BrokerLink;
-  const store = new Memory(); if (o.key) store.m.set(lockPath, { schema: 'broker-lock', version: 1, savedAt: '', app: '', data: { k: 'k'.repeat(43) } });
-  const hub = new RealHub({ call: async () => { throw new Error('not here'); } }, undefined, link, { get: k => S.box.get(k) ?? null, set: (k, v) => { if (v == null) S.box.delete(k); else S.box.set(k, v); } }); hub.attach(store as unknown as Store);
-  const feed = setInterval(() => { for (const s of S.sockets) if (s.open && s.want.size) s.onmessage?.({ data: s.b === 'zerodha' ? K.packets([...s.want]) : U.feed([...s.want]) }); else if (s.open && s.b === 'zerodha') s.onmessage?.({ data: new ArrayBuffer(1) }); }, 500);
-  return { X, K, U, S, hub, store, until, stop: () => { clearInterval(feed); hub.end(); }, go: (ms: number) => vi.advanceTimersByTimeAsync(ms), cut: () => { for (const s of S.sockets) { s.open = false; s.onclose?.(); } } };
-}
 let R: ReturnType<typeof rig> | null = null; beforeEach(() => { vi.useFakeTimers(); }); afterEach(() => { R?.stop(); R = null; vi.useRealTimers(); });
 
 describe('opening', () => {
@@ -81,13 +62,14 @@ describe('his own trades', () => {
   const trade = (r: ReturnType<typeof rig>, name: string, side: 1 | -1, qty: number, px: number, at: string) => r.K.trades.push({ id: String(5_000 + r.K.trades.length), name, side, qty, px, at: T(at) });
   it('a position stands on the chart, in lots, from its first fill', async () => {
     R = rig('2026-12-24 10:30'); const { hub, go, X } = R, c = X.contracts.find(x => x.kind === 'CE' && x.exp === '2026-12-29' && x.K === Math.round(X.to / 50) * 50)!; trade(R, c.name, 1, 130, 120, '2026-12-24 10:05'); void hub.start(); await go(7_000);
-    const p = Object.values(hub.src!.rk.A.pos) as any[]; expect(p).toHaveLength(1); expect(p[0]).toMatchObject({ q: 130, avg: 120 }); expect(p[0].inst).toMatchObject({ type: 'CE', K: c.K }); expect(p[0].g0 % hub.src!.rk.DAY).toBe(50); expect(hub.money).toBe(184_250.75); expect(hub.src!.getBalance().available).toBe(184_251);
-    trade(R, c.name, -1, 130, 140, '2026-12-24 10:30'); await go(65_000); expect(Object.values(hub.src!.rk.A.pos).filter((x: any) => x.q)).toHaveLength(0); expect(hub.fills).toHaveLength(2);
+    const p = Object.values(hub.src!.rk.own.pos) as any[]; expect(p).toHaveLength(1); expect(p[0]).toMatchObject({ q: 130, avg: 120 }); expect(p[0].inst).toMatchObject({ type: 'CE', K: c.K }); expect(p[0].g0 % hub.src!.rk.DAY).toBe(50); expect(hub.money).toBe(184_250.75); expect(hub.src!.getBalance().available).toBe(184_251);
+    trade(R, c.name, -1, 65, 140, '2026-12-24 10:30'); await go(25_000); expect((Object.values(hub.src!.rk.own.pos) as any[])[0].q).toBe(65); expect(hub.fills).toHaveLength(2);      // every 20 seconds (0.58.0)
+    trade(R, c.name, -1, 65, 141, '2026-12-24 10:31'); await go(3_500); hub.back(); await go(300); expect(Object.values(hub.src!.rk.own.pos).filter((x: any) => x.q)).toHaveLength(0); expect(hub.fills).toHaveLength(3); R.K.asked.length = 0; hub.back(); await go(300); expect(R.K.asked.filter(a => a === '/trades')).toHaveLength(0);      // he comes back to the window: at once, but not again and again
   });
   it('the free plan has no prices: his trades are read all the same, and Upstox can give the prices', async () => {
     R = rig('2026-12-24 10:30'); const { hub, go, X, K } = R; K.plan = 'personal'; const c = X.contracts.find(x => x.kind === 'PE' && x.exp === '2026-12-29' && x.K === Math.round(X.to / 50) * 50)!, w = X.contracts.find(x => x.kind === 'CE' && x.exp === '2027-01-05' && x.K === c.K)!; trade(R, c.name, 1, 65, 90, '2026-12-24 09:40'); trade(R, w.name, 1, 65, 200, '2026-12-24 09:50');
     void hub.start(); await go(4_000); expect(hub.phase).toBe('trades'); expect(hub.fills).toHaveLength(2); expect(hub.positions).toHaveLength(2); expect(hub.money).toBe(184_250.75); expect(K.asked).not.toContain('/instruments/NFO'); expect(hub.src).toBeNull();
-    void hub.save('upstox', { token: TOKEN }); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.who).toBe('upstox'); await go(3_000); expect(hub.src!.rk.vixAt(hub.src!.rk.dayIndex('2026-12-17')!)).toBe(X.vix('2026-12-17')); const p = Object.values(hub.src!.rk.A.pos) as any[]; expect(p.map(x => [x.inst.type, x.inst.K, hub.src!.rk.keys[x.inst.exp]]).sort()).toEqual([['CE', c.K, '2027-01-05'], ['PE', c.K, '2026-12-29']]);
+    void hub.save('upstox', { token: TOKEN }); await go(6_000); expect(hub.phase).toBe('on'); expect(hub.who).toBe('upstox'); await go(3_000); expect(hub.src!.rk.vixAt(hub.src!.rk.dayIndex('2026-12-17')!)).toBe(X.vix('2026-12-17')); const p = Object.values(hub.src!.rk.own.pos) as any[]; expect(p.map(x => [x.inst.type, x.inst.K, hub.src!.rk.keys[x.inst.exp]]).sort()).toEqual([['CE', c.K, '2027-01-05'], ['PE', c.K, '2026-12-29']]);
     K.token = 'another'; await go(130_000); expect(hub.phase).toBe('on'); expect(hub.brokers.find(b => b.id === 'zerodha')!.until).toBeUndefined();      // Zerodha's session has ended, the prices go on
   });
   it('a token that Upstox does not take: he is told so in plain words, and his trades from Zerodha go on', async () => {

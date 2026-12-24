@@ -14,7 +14,7 @@ const crore = (v: number) => '₹' + (v < 100 ? Math.round(v * 10) / 10 : Math.r
 // ---------------------------------------------------------------- order book
 const OPEN = 'maarg-book-20';
 /** The lots that wait at each price. order: the market order in the ticket: the prices it would take are marked. mine: prices at which this player's orders wait. */
-export function OrderBook({ src, contract, name, order, mine = [] }: { src: SimSource; contract: Contract; name: string; order: { side: number; lots: number } | null; mine?: number[] }) {
+export function OrderBook({ src, contract, name, order, mine = [], rest = 'they fill as new orders come' }: { src: SimSource; contract: Contract; name: string; order: { side: number; lots: number } | null; mine?: number[]; /** what becomes of the lots that find nobody here */ rest?: string }) {
   const [all, setAll] = useState(() => { try { return localStorage.getItem(OPEN) !== '0'; } catch { return true; } }), key = contract.type === 'FUT' ? 'FUT' : `${contract.expiry}|${contract.strike}|${contract.type}`;
   useEffect(() => { src.shared?.look({ bk: key }); return () => src.shared?.look({ bk: null }); }, [src, key]);
   const [, turn] = useState(0); useEffect(() => { if (src.multi || src.mk.moves()) return; const t = setInterval(() => turn(src.bookBeat), 200); return () => clearInterval(t); }, [src]);      // the private market: between two steps of 3 seconds the sizes in its books go on moving (0.50.0); where options trade, the whole screen is told of every beat (0.51.0). Paused: the same number, and nothing is drawn
@@ -31,7 +31,7 @@ export function OrderBook({ src, contract, name, order, mine = [] }: { src: SimS
     <table className="depth" aria-label={`Order book of ${name}, lots`}><thead><tr><th scope="col">Lots</th><th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Lots</th></tr></thead>
       <tbody>{Array.from({ length: rows }, (_, i) => <tr key={i}>{cell(B.b[i], 'b', i)}{cell(B.a[i], 'a', i)}</tr>)}</tbody></table>
     <div className="book-sum"><span className="mono">{tb.toLocaleString('en-IN')} lots</span><span className="book-bar" role="img" aria-label={`${tb} lots wait to buy, ${ta} to sell`}><i style={{ width: `${tb / Math.max(1, tb + ta) * 100}%` }} /></span><span className="mono">{ta.toLocaleString('en-IN')} lots</span></div>
-    {order && got > 0 && <p className="note tight">{order.side > 0 ? 'Buying' : 'Selling'} {order.lots.toLocaleString('en-IN')} lot{order.lots === 1 ? '' : 's'} at market now: about <b className="mono">{f2(val / got)}</b> on average{take > 1 ? `, from ${take} prices` : ''}{left > 0 ? `. ${left.toLocaleString('en-IN')} more than stand here: they fill as new orders come` : ''}.</p>}
+    {order && got > 0 && <p className="note tight">{order.side > 0 ? 'Buying' : 'Selling'} {order.lots.toLocaleString('en-IN')} lot{order.lots === 1 ? '' : 's'} at market now: about <b className="mono">{f2(val / got)}</b> on average{take > 1 ? `, from ${take} prices` : ''}{left > 0 ? `. ${left.toLocaleString('en-IN')} more than stand here: ${rest}` : ''}.</p>}
   </section>);
 }
 
