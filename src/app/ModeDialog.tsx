@@ -5,6 +5,7 @@ import { gatewayLink } from '../core/storage/Gateway';
 import type { Hello } from '../core/arena/ArenaFeed';
 import { useDialog } from './inputs';
 import { MarketList, stateWord } from './MarketMenu';
+import { FindButton } from './Search';
 import { MARKETS, type MarketId } from '../core/markets';
 
 export type MultiStatus =
@@ -27,17 +28,18 @@ interface Props {
   /** Opens Master Control on its Competition tab (the organizer only). */
   onMaster: () => void;
   onClose: () => void;
+  /** The search, and the real charts (0.53.0). */ onSearch: () => void; onReal: () => void; /** a real chart is on the screen */ real: boolean;
 }
 
 /** The new gatekeeper file, served next to the website, for the "Copy" button. */
 const CODE_FILE = 'Code.gs.txt';     // .txt: a browser shows it instead of downloading it
 const looksRight = (t: string) => t.length > 50_000 && t.includes('MAARG_MP') && t.includes('function doPost');
 
-export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose }: Props) {
+export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaster, onClose, onSearch, onReal, real }: Props) {
   const dlg = useDialog(onClose);
   const [code, setCode] = useState<string | null>(null);      // read when the window opens, so the click can copy at once
   const [copied, setCopied] = useState<'' | 'ok' | 'fail'>('');
-  const g = multi.k === 'gate' ? multi : null, first = g?.cups.find(x => stateWord(x) === 'LIVE') ?? g?.cups[0] ?? null, h = first, old = !!g && g.version < 4 && g.organizer;      // the gatekeeper needs its new file
+  const g = multi.k === 'gate' ? { ...multi, at: real ? null : multi.at } : null, first = g?.cups.find(x => stateWord(x) === 'LIVE') ?? g?.cups[0] ?? null, h = first, old = !!g && g.version < 4 && g.organizer;      // the gatekeeper needs its new file
   useEffect(() => {
     if (!old) return;
     let live = true;
@@ -53,16 +55,17 @@ export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaste
       <div className="dialog modes" role="dialog" aria-modal="true" aria-label="Markets" tabIndex={-1} ref={dlg}>
         <div className="dialog-head"><h2>Markets</h2><button className="icon-btn" onClick={onClose} aria-label="Close the markets window">×</button></div>
         <div className="modes-body">
+          <FindButton wide onClick={() => { onClose(); onSearch(); }} />
           <section className={'mode-card' + (mode === 'sim' ? ' on' : '')} aria-label="Sim market">
-            <div className="mode-head"><b>SIM</b><span className="pill open">{mode === 'sim' ? 'You are here' : 'Ready'}</span></div>
+            <div className="mode-head"><b>SIM</b><span className="pill open">{mode === 'sim' && !real ? 'You are here' : 'Ready'}</span></div>
             <p>Your own simulated market. You control the clock: play, pause, speed.</p>
-            {mode === 'sim' && market && <div className="mk-list" role="radiogroup" aria-label="Market in SIM"><MarketList now={market.now} at={market.at} role="radio" onPick={m => { onClose(); if (m !== market.now) market.pick(m); }} /></div>}
+            {mode === 'sim' && market && <div className="mk-list" role="radiogroup" aria-label="Market in SIM"><MarketList now={market.now} at={market.at} role="radio" onPick={m => { onClose(); if (m !== market.now || real) market.pick(m); }} /></div>}
             <p className="muted small"><b>Replay:</b> any candle of its five years, with a practice account of its own.</p>
             {mode !== 'sim' && <button className="btn primary" onClick={() => go('sim')}>Open SIM</button>}
           </section>
           <section className={'mode-card' + (mode === 'multi' ? ' on' : '')} aria-label="Multiplayer market">
             <div className="mode-head"><b>MULTI</b>
-              <span className={'pill ' + (first && stateWord(first) === 'LIVE' || g?.older ? 'open' : 'closed')}>{mode === 'multi' ? 'You are here' : first ? (g!.cups.length > 1 ? `${g!.cups.length} competitions` : stateWord(first) === 'LIVE' ? 'Live now' : stateWord(first)) : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
+              <span className={'pill ' + (first && stateWord(first) === 'LIVE' || g?.older ? 'open' : 'closed')}>{mode === 'multi' && !real ? 'You are here' : first ? (g!.cups.length > 1 ? `${g!.cups.length} competitions` : stateWord(first) === 'LIVE' ? 'Live now' : stateWord(first)) : g?.older ? 'Running' : g ? 'No competition now' : 'On the website'}</span></div>
             <p>One simulated market for everybody in a competition. Players, institutions and bots trade with each other; every trade moves the price and money only changes hands.</p>
             {g && <p className="muted small"><b>Replay:</b> the competition's past candles, with a practice account. Your competition account and rank are never touched.</p>}
             {g?.cups.map(h => <div key={h.id} className="mode-comp"><span><b>{h.name}</b><br /><small className="muted">{MARKETS[h.market ?? 'nifty'].name} · {h.players} player{h.players === 1 ? '' : 's'}{h.speed > 1 ? ` · ${h.speed}x speed` : ''}{h.live ? ' · live server' : ''}{h.hours === 'real' ? ' · Real time' : h.then ? ' · Real time next' : ''}{g.cups.length > 1 ? ' · ' + stateWord(h) : ''}</small></span>{h.id === g.at ? g.cups.length > 1 && <span className="pill open">You are here</span> : <button className={'btn' + (h.id === (g.at ? null : first?.id) ? ' primary' : '')} onClick={() => onCup(h)}>{g.mayOpen(h) ? 'Open' : 'Join'}</button>}</div>)}
@@ -85,11 +88,11 @@ export function ModeDialog({ mode, multi, onMode, market, onCup, onComp, onMaste
               </ol>
             </>)}
           </section>
-          <section className="mode-card" aria-label="Real market">
-            <div className="mode-head"><b>REAL</b><span className="pill closed">Not connected</span></div>
-            <p>Live NIFTY and your real orders. It opens here once your Zerodha Kite Connect subscription is linked.</p>
-            <p className="muted small"><b>Replay:</b> real NIFTY candles from Kite. Option prices in a replay will come from the pricing model, because Zerodha gives no price history for expired options.</p>
-            <p className="muted small"><b>Order flow candles and heatmap:</b> from the moment Kite is connected. Kite sends the 5 best bids and asks and no list of single trades, so in REAL both will be marked as estimates.</p>
+          <section className={'mode-card' + (real ? ' on' : '')} aria-label="Real market">
+            <div className="mode-head"><b>REAL</b><span className="pill open">{real ? 'You are here' : 'Charts, to look at'}</span></div>
+            <p>Real prices of NAS100, gold, oil, forex, crypto and shares, as charts by TradingView. Orders, patches and drawings of MAARG work in SIM and MULTI.</p>
+            {!real && <button className="btn primary" onClick={() => { onClose(); onReal(); }}>Open real charts</button>}
+            <p className="muted small"><b>NIFTY and your own orders: not connected yet.</b> NSE does not let free charts show its prices. Live NIFTY, its option chain, real orders and a Replay of real candles open here when a broker is connected, for example Zerodha's Kite Connect. Kite sends the 5 best bids and asks and no list of single trades, so order flow and heatmap will be marked as estimates.</p>
           </section>
         </div>
       </div>

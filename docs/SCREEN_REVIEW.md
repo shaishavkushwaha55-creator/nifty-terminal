@@ -57,6 +57,15 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Ranking (competition) | Improve ✓ | Pehle "Cup" likha tha. Apni jagah, news, paisa kahan gaya. |
 | Desk (special roles) | Improve ✓ | Har role ko sirf uske apne auzaar: Program, Iceberg, Quotes, Market Lab. Jawab ab button ke paas hi aata hai, pehle upar aata tha. |
 
+## Search aur REAL
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Search bar, Ctrl+K (0.53.0) | Naya ✓ | NIFTY, NAS100, competitions, "24100 pe" jaisa option aur real charts ek hi jagah se khulte hain. Option chunne par sirf ticket bharta hai, order nahi jaata. |
+| REAL: asli charts (0.53.0) | Naya ✓ | NAS100, gold, oil, forex, crypto live; US shares 15 minute purane; SENSEX aur Indian shares din ki candle. TradingView ka chart, sirf dekhne ke liye. |
+| REAL mein NIFTY | Intezaar | NSE free chart ko apne prices dikhane nahi deta. Broker ka data judte hi yahin khulega. |
+| MULTI/SIM ka price jab REAL khula ho | Remove ✓ | Asli chart ke upar simulated price dikhna uljhan karta. |
+
 ## Journal
 
 | Cheez | Faisla | Kyun |

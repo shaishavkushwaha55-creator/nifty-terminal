@@ -67,6 +67,8 @@ export interface SettingsV2 {
   sounds?: SoundPrefs;
   /** Screen layout. Added in app 0.2.3 as a new field (defaults fill it in, no version bump). */
   layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
+  /** Real charts (0.53.0): the one that was opened last, and those he keeps at hand. */
+  real?: { last?: string; favs?: string[] };
   /** Which market SIM shows (0.43.0), the same on every device; absent: NIFTY. */
   market?: MarketId;
   /** A market in dollars (0.43.0): the rate, lot, margin, commission and contracts a day that a new one, or a new competition, starts with (Master Control). */

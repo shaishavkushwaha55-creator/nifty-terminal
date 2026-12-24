@@ -81,7 +81,7 @@ export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, o
     <div className="trade">
       <section className="card ticket" aria-label="Paper order ticket">
         <div className="head"><h2>{replay ? 'Replay order' : 'Paper order'}</h2><span className="muted small">{name}</span><span className={'pill sim' + (replay ? ' rp' : src.multi ? ' multi' : '')}>{replay ? 'REPLAY' : src.multi ? 'MULTI' : 'SIM'}</span></div>
-        {replay && <p className="note tight">This replay's own practice account. Your live paper account is not touched. Orders fill at the last candle shown; targets and stops are played minute by minute.</p>}
+        {replay && <p className="note tight tk-note">This replay's own practice account. Your live paper account is not touched. Orders fill at the price shown; targets and stops follow the candle as it forms.</p>}
         {!canTrade && <p className="note warn-note">{lockedText ?? 'This market is running on another device. Take it over to trade here.'}</p>}
         <fieldset disabled={!canTrade}>
           <div className="fx-sides" role="group" aria-label="Side">

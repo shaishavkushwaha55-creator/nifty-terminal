@@ -1,4 +1,5 @@
 import { f2, inr, pct, inrWords } from './format';
+import { FindButton } from './Search';
 import type { SaveSign } from './saveSign';
 
 interface Props {
@@ -18,17 +19,20 @@ interface Props {
   name?: string; market?: React.ReactNode; /** the number is the equity of a margin account */ equity?: boolean;
   /** Bar Replay (0.27.0): the price and the balance are the replay's. */
   replay?: boolean;
-  workspace: 'trade' | 'journal'; onWorkspace: (w: 'trade' | 'journal') => void;
+  workspace: Place; onWorkspace: (w: Place) => void;
+  /** The search (0.53.0). */ onSearch: () => void;
 }
+/** real: a real chart, only to look at (0.53.0); the market behind it goes on, as it does behind the Journal. */
+export type Place = 'trade' | 'journal' | 'real';
 
 // 0.16.0: only workspaces that exist (the "Sim Lab" and "Data" placeholders did nothing; Market Lab is in the side panel)
-const WORKSPACES: { name: string; id?: 'trade' | 'journal'; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
+const WORKSPACES: { name: string; id?: Place; soon?: string }[] = [{ name: 'Trade', id: 'trade' }, { name: 'Journal', id: 'journal' }];
 
-export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay, name = 'NIFTY', market, equity = false }: Props) {
-  const multi = mode === 'multi';
+export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, bell, control, comp, workspace, onWorkspace, mode = 'sim', multiOn = false, onMode, onModes, replay, name = 'NIFTY', market, equity = false, onSearch }: Props) {
+  const multi = mode === 'multi', real = workspace === 'real';
   return (
-    <header className="topbar">
-      <div className={'ribbon ' + (replay ? 'rp' : multi ? 'multi' : 'sim')} />
+    <header className={'topbar' + (real ? ' real' : '')}>
+      <div className={'ribbon ' + (real ? 'real' : replay ? 'rp' : multi ? 'multi' : 'sim')} />
       <div className="row">
         <div className="brand" title="MAARG: Khoji ko maarg mil jayega. (The seeker will find the path.)"><span className="logo" aria-hidden="true">M</span><span className="brand-name">MAARG</span><span className="brand-tag">Khoji ko maarg mil jayega.</span></div>
         <nav aria-label="Workspaces" className="tabs">
@@ -37,19 +41,20 @@ export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, b
               title={w.soon ? 'Coming in ' + w.soon : undefined} onClick={() => w.id && onWorkspace(w.id)}>{w.name}</button>
           ))}
         </nav>
+        <FindButton onClick={onSearch} />
         {comp}
-        {market}
-        <button type="button" className={'tick mono' + (market ? ' with' : '')} aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
+        {!real && market}
+        {real ? <button type="button" className="tick real" onClick={onModes} title="Markets: REAL, SIM and MULTI"><span className="tick-mode real">REAL ▾</span></button> : <button type="button" className={'tick mono' + (market ? ' with' : '')} aria-live="off" onClick={onModes} title="Markets: REAL, SIM and MULTI">
           <span className={'tick-mode' + (replay ? ' rp' : multi ? ' multi' : '')}>{name} {replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'} ▾</span>
           <span className="tick-line">{!market && <span className="muted tick-name">{name} {replay ? 'REPLAY' : multi ? 'MULTI' : 'SIM'}</span>} {f2(spot)} <span className={change >= 0 ? 'up' : 'down'}>{pct(change)}</span></span>
-        </button>
+        </button>}
         <div className="mode" role="group" aria-label="Market mode">
-          <button className="off" onClick={onModes} title="Not connected yet: opens with your Zerodha Kite Connect subscription. Click for details.">REAL</button>
-          <button className={multi ? '' : 'on'} aria-pressed={!multi} onClick={() => onMode?.('sim')} title="Your own simulated market">SIM</button>
-          <button className={multi ? 'on multi' : multiOn ? '' : 'off'} aria-pressed={multi} onClick={() => (multiOn && !multi ? onMode?.('multi') : onModes())}
+          <button className={real ? 'on real' : ''} aria-pressed={real} onClick={() => onWorkspace('real')} title="Real charts, to look at: NAS100, gold, forex, crypto, shares">REAL</button>
+          <button className={multi || real ? '' : 'on'} aria-pressed={!multi && !real} onClick={() => (real && !multi ? onWorkspace('trade') : onMode?.('sim'))} title="Your own simulated market">SIM</button>
+          <button className={multi && !real ? 'on multi' : multiOn || multi ? '' : 'off'} aria-pressed={multi && !real} onClick={() => (real && multi ? onWorkspace('trade') : multiOn && !multi ? onMode?.('multi') : onModes())}
             title={multi ? 'You are here. Click: all markets and competitions' : multiOn ? 'The shared Multiplayer market: the same simulated market for every player' : 'No Multiplayer market is open for you yet. Click for details.'}>MULTI</button>
         </div>
-        {paperBalance != null && <span className="chip paper" title={equity ? 'Equity: your balance and the open position at the price now (simulated money)' : replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono" title={inr(paperBalance)}>{Math.abs(paperBalance) >= 1e7 ? inrWords(paperBalance) : inr(paperBalance)}</b></span>}
+        {paperBalance != null && !real && <span className="chip paper" title={equity ? 'Equity: your balance and the open position at the price now (simulated money)' : replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono" title={inr(paperBalance)}>{Math.abs(paperBalance) >= 1e7 ? inrWords(paperBalance) : inr(paperBalance)}</b></span>}
         <button type="button" className={'chip small save ' + (save.tone === 'ok' ? '' : save.tone === 'wait' ? 'waits' : 'warn')} title={save.tip} aria-label={save.text + '. Where your data is saved'} onClick={onSave}>
           <span className={'dot ' + save.tone} aria-hidden="true" /><span className="save-text">{save.text}</span>
         </button>

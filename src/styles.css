@@ -237,7 +237,7 @@ tr.atm { background: var(--iris-soft); }
 .btn.place { min-height: 36px; color: #fff; border: none; font-size: 13px; }
 .btn.place.buy { background: var(--profit); } .btn.place.sell { background: var(--loss); }
 .btn.small { min-height: 26px; padding: 0 9px; font-size: 11.5px; }
-.note.tight { margin: 0; }
+.note.tight { margin: 0; } .note.tk-note { margin-bottom: 8px; } .tpl-panel > .check + .btn { margin-top: 8px; }
 .note.ok-note { color: var(--profit); } .note.err { color: var(--loss); }     /* a refusal looked like an ordinary remark (0.30.1) */
 .note.warn-note { color: var(--real); margin: 0 0 8px; }
 .t-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; }
@@ -248,7 +248,7 @@ tr.atm { background: var(--iris-soft); }
 .ltp-btn:hover { background: var(--iris-soft); color: var(--iris); }
 
 /* Journal workspace (R4) */
-.workspace[hidden] { display: none; }
+.workspace[hidden], .statusbar[hidden] { display: none; }
 .journal { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 10px; padding: 10px; align-items: start; }
 .journal.empty { grid-template-columns: minmax(0, 640px); justify-content: center; }
 .j-main { display: grid; gap: 10px; min-width: 0; }
@@ -1106,3 +1106,32 @@ fieldset.end-rule label.check { display: flex; align-items: center; gap: 8px; mi
 .it-dialog { width: min(620px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(720px, calc(100dvh - 24px)); padding: 0; } .it-dialog .dialog-head { padding: 14px 16px 4px; } .it-body { overflow: auto; padding: 10px 16px 8px; display: grid; gap: 14px; } .it-body .note { margin: 0; } .it-part { display: grid; gap: 6px; } .it-part .note { padding-left: 24px; }
 .it-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 24px; } .it-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 5px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; background: var(--raised); } .it-foot { padding: 12px 16px; margin: 0; border-top: 1px solid var(--line); } .tpl-io { flex-wrap: wrap; }
 @media (max-width: 480px) { .it-part .note, .it-chips { padding-left: 0; } }
+
+/* Search and real charts (0.53.0) */
+.find-box { flex: 1 12 200px !important; max-width: 280px; min-width: 32px; container-type: inline-size; } .find-btn { height: 30px; width: 100%; display: inline-flex; overflow: hidden; align-items: center; gap: 8px; padding: 0 6px 0 10px; border: 1px solid var(--line2); border-radius: 9px; background: var(--panel); color: var(--muted); font: 600 12.5px Manrope, Inter, sans-serif; white-space: nowrap; } .find-btn:hover { border-color: var(--iris); color: var(--text); } .find-btn span { flex: 1; text-align: left; } .find-btn svg { flex: none; }
+.find-btn kbd, .find-foot kbd { font: 600 10.5px 'JetBrains Mono', ui-monospace, monospace; padding: 2px 5px; border: 1px solid var(--line2); border-radius: 5px; color: var(--muted); background: var(--raised); }
+.find-btn.wide { width: 100%; height: 38px; justify-self: stretch; } .find-btn.wide span { overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 150px) { .find-btn { padding: 0 10px; } .find-btn kbd { display: none; } }
+@container (max-width: 92px) { .find-btn { padding: 0; justify-content: center; } .find-btn span { display: none; } }
+@media (max-width: 760px) { .find-box { flex: none !important; width: 32px; } } @media (max-width: 640px) { .topbar .brand { display: none; } } @media (max-width: 400px) { .find-box { width: 30px; min-width: 30px; } .topbar .tabs button { padding: 0 5px; } } @media (max-width: 380px) { .topbar .icon-btn { width: 28px; } .find-box { width: 28px; min-width: 28px; } .topbar .row:has(.chip.save:is(.waits, .warn)) .find-box { display: none; } }      /* a small phone: the price stays whole; the Markets window has the search too */ @media (pointer: coarse) { .find-btn kbd { display: none; } }
+.topbar.real .mode { margin-left: auto; }
+.overlay.find { align-items: flex-start; padding-top: min(12vh, 110px); }
+.find-dlg { width: min(640px, 100%); max-height: min(620px, 78vh); overflow: hidden; }
+.find-top { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--muted); } .find-top input { flex: 1; min-width: 0; height: 34px; border: 0; background: none; color: var(--text); font: 600 16px Manrope, Inter, sans-serif; outline: none; } .find-top input::placeholder { color: var(--muted); font-weight: 500; }
+.find-x { width: 26px; height: 26px; border: 0; border-radius: 50%; background: var(--raised); color: var(--muted); font-size: 15px; line-height: 1; }
+.find-list { overflow: auto; padding: 6px 8px 12px; overscroll-behavior: contain; } .find-list h3 { margin: 12px 8px 4px; font-size: 12px; color: var(--muted); font-weight: 700; } .find-list [role=group]:first-child h3 { margin-top: 6px; } .find-list .note { margin: 6px 8px; }
+.find-hit { width: 100%; min-height: 42px; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; } .find-hit.on { background: var(--iris-soft); }
+.fh-n { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 9px; } .fh-n b { font-size: 13.5px; white-space: nowrap; } .fh-n span { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fh-s { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; } .fh-s.ok::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--profit); vertical-align: 1px; }
+.pill.fh-t { min-width: 52px; text-align: center; } .pill.fh-t.sim { background: var(--iris-soft); } .pill.fh-t.multi { background: rgba(255,176,32,0.16); color: var(--real); border-color: transparent; } .pill.fh-t.replay { background: var(--rp-soft); color: var(--rp); border-color: transparent; }
+.pill.rv, .pill.fh-t.real { background: rgba(74,158,255,0.16); color: #7db8ff; border-color: transparent; } [data-theme='paper'] :is(.pill.rv, .pill.fh-t.real) { color: #1f62b8; }
+.ribbon.real { background: #4a9eff; } .mode button.on.real { background: #2f7fe0; } .tick.real { margin-left: auto; }
+.real-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 10px; }
+.real-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; } .rh-name { display: flex; align-items: baseline; gap: 9px; min-width: 0; } .rh-name b { font-size: 16px; white-space: nowrap; } .rh-name span { font-size: 12.5px; }
+.rh-favs { flex: 1 0 100%; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; } .rh-favs .chip-btn { flex: none; min-height: 28px; }
+.real-box { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; } .real-box iframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; } .real-foot { margin: 0; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; } .real-foot a, .real-none a:not(.btn) { color: var(--iris); }
+.real-none { max-width: 940px; padding: 20px 22px 24px; } .real-none h2 { font-size: 18px; } .real-none > p { max-width: 72ch; line-height: 1.6; color: var(--muted); } .rn-ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin-top: 16px; } .rn-ways > div { display: grid; gap: 8px; align-content: start; justify-items: start; } .rn-ways h3 { margin: 0; } .rn-ways p { margin: 0 0 4px; font-size: 13px; line-height: 1.55; color: var(--muted); } .rn-ways a.btn { display: inline-flex; align-items: center; text-decoration: none; } .real-none > h3 { margin: 24px 0 10px; } .rn-more { display: flex; flex-wrap: wrap; gap: 6px; } .rn-more .chip-btn { min-height: 30px; }
+@media (max-width: 1000px) { .real-box iframe { flex: none; height: clamp(440px, 72svh, 900px); } }
+@media (max-width: 760px) { .tick.real .tick-mode.real { display: block; color: #7db8ff; } .rn-ways { grid-template-columns: minmax(0, 1fr); gap: 18px; } .real-head .spacer { flex-basis: 0; } .overlay.find { padding: 8px; } .find-dlg { max-height: calc(100svh - 16px); } .fh-n { flex-direction: column; gap: 1px; } .fh-n span { max-width: 100%; } }
+@media (min-width: 761px) { .tick.real { display: none; } }
+@media (pointer: coarse) { .find-hit { min-height: 48px; } }

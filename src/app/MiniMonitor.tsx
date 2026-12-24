@@ -22,7 +22,7 @@ export function MiniMonitor({ rows, open, onOpen, onPick, selected, side }: Prop
       <div className="mm-head">
         <span><i className="mm-dot" /><span className="mm-live">LIVE · </span>{rows.length} IN</span>
         <span className="muted">Total <b className={'mono ' + (total >= 0 ? 'up' : 'dn')}>{signedRupees(total)}</b></span>
-        <span className="muted"><span className="mm-or">Open risk</span><span className="mm-r">Risk</span> {bare < rows.length && <b className="mono">{rupees(risk)}</b>}{bare > 0 && <b className="warn-t" title="The stop of this trade is only drawn: no order limits the loss. Switch SL on, on its patch.">{bare < rows.length ? ` + ${bare} without SL` : 'no live SL'}</b>}</span>
+        <span className="muted"><span className="mm-or">Open risk</span><span className="mm-r">Risk</span> {bare < rows.length && <b className="mono" title="What you lose if every stop is hit at the end of its patch's time: the time decay until then is in it. The label on the stop's line says what it is now.">{rupees(risk)}</b>}{bare > 0 && <b className="warn-t" title="The stop of this trade is only drawn: no order limits the loss. Switch SL on, on its patch.">{bare < rows.length ? ` + ${bare} without SL` : 'no live SL'}</b>}</span>
         <button className="mm-x" onClick={() => onOpen(false)} aria-label="Make the live monitor small">▾</button>
       </div>
       {rows.map(r => {

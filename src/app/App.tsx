@@ -37,7 +37,12 @@ import { CupMenu, MarketMenu } from './MarketMenu';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
-import { TopBar } from './TopBar';
+import { TopBar, type Place } from './TopBar';
+import { Search, type OptionHit } from './Search';
+import { RealView } from './RealView';
+import { expiryFits, type OptionAsk } from '../core/instruments';
+import { isLight } from '../chart/look';
+import { comboOf, keyOf } from './keys';
 import { ChartPanel, chartActions, type SavedLayouts } from './ChartPanel';
 import { Dock } from './Dock';
 import { SettingsDialog } from './SettingsDialog';
@@ -358,7 +363,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       else if (w && h.me && !here && h.st === 'live' && (w.st === 'paused' || w.st === 'lobby')) setToast({ text: `${h.name}: the market is open.`, act });
     }
   }, [cups]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [ws, setWs] = useState<'trade' | 'journal'>('trade');
+  const [ws, setWs] = useState<Place>('trade'), [find, setFind] = useState(false);      // find: the search window (0.53.0)
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
   const { ds, version: dsVersion, ready: dsReady, applyRemote: applyRemoteDrawing, applyFolders } = useDrawings(store, wk);
@@ -720,6 +725,26 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     if (multi || m === def.id) return; src.pause(); setPlaying(false); const next = { ...latest.current, market: m }; latest.current = next; setSettings(next);
     void (async () => { await persistWorld(); try { await saveDoc(store, SETTINGS, PATHS.settings, next); remoteSettings.current = JSON.stringify(next); } catch { setNotice('The other market could not be opened: this device could not save. Please try again.'); return; } restart(); })();
   };
+  // ----- the search (0.53.0) -----
+  /** A market of SIM, from wherever he is: a competition or a replay is left first (both stay as they are). */
+  const goMarket = (m: MarketId) => {
+    if (rp.src) rp.close(); setWs('trade'); if (!multi) { if (m !== def.id) openMarket(m); return; }
+    const next = { ...latest.current, market: m }; latest.current = next; setSettings(next); void saveDoc(store, SETTINGS, PATHS.settings, next).then(() => { remoteSettings.current = JSON.stringify(next); }).catch(() => undefined).then(() => onMode?.('sim'));
+  };
+  /** A real chart, and it is the one that opens the next time. */
+  const openReal = (id: string) => { if (rp.src) rp.close(); update({ ...latest.current, real: { ...latest.current.real, last: id } }); setWs('real'); };
+  /** The strikes that fit "24100 pe", in the next expiries that fit, with the price they have now. */
+  const findOptions = (ask: OptionAsk): OptionHit[] | null => {
+    if (view.fx || !def.options) return null; const out: OptionHit[] = [], atm = view.getOptionChain(0).atm;
+    for (const x of view.expiryList()) {
+      if (out.length >= 6) break; if (!expiryFits(x.label, ask.exp)) continue; const K = Math.round((ask.K ?? atm) / 50) * 50; if (Math.abs(K - atm) > 2500) break;      // strikes every 50 points
+      for (const type of ask.types) out.push({ key: `${x.d}|${K}|${type}`, name: `NIFTY ${K.toLocaleString('en-IN')} ${type}`, full: `${x.label.replace(' (W)', ', weekly').replace(' (M)', ', monthly')}${K === atm ? ', at the money' : ''}`, price: '₹' + f2(view.quote({ type, strike: K, expiry: x.d }).ltp), run: () => { setWs('trade'); setPicked({ type, K }); setTicketReq({ kind: type, strike: K, exp: x.d, side: 1, nonce: Date.now() }); if (!narrow && !layout.dockOpen) setLayout({ dockOpen: true }); if (narrow) setTimeout(() => document.querySelector('.ticket')?.scrollIntoView({ block: 'center' }), 120); } });
+    }
+    return out;
+  };
+  const openSearch = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined); setFs(false); setFind(true); };
+  const findKey = useRef(() => undefined as void); findKey.current = () => { if (!find && !document.querySelector('.overlay')) openSearch(); };
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (comboOf(e) !== (keyOf('search', latest.current.keys) || '-') || (!e.ctrlKey && !e.metaKey && !e.altKey && /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName ?? ''))) return; e.preventDefault(); findKey.current(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Hands a file to the user: a normal download on the website, Claude's downloads capability inside Claude. */
   const download = async (name: string, text: string | Blob, mime: string) => {
     const c = claudeHost();
@@ -768,7 +793,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const dockOpen = layout.dockOpen || narrow, dockLeft = layout.dockSide === 'left';
 
   /** Alert popups lie over the older candles on the left of the chart; on a phone at the top of the screen, the ticket is below. */
-  const alertAt = () => { if (ws === 'journal') return { top: 'auto', bottom: narrow ? 12 : 52 }; const r = !narrow ? cardRef.current?.getBoundingClientRect() : null; return r && r.width > 460 ? { top: Math.round(r.top + 188), left: Math.round(r.left + 48), right: 'auto', width: 290 } : undefined; };
+  const alertAt = () => { if (ws !== 'trade') return { top: 'auto', bottom: narrow ? 12 : 52 }; const r = !narrow ? cardRef.current?.getBoundingClientRect() : null; return r && r.width > 460 ? { top: Math.round(r.top + 188), left: Math.round(r.left + 48), right: 'auto', width: 290 } : undefined; };
   const openObjects = () => { if (!layout.dockOpen) setLayout({ dockOpen: true }); setDockOpenTab(t => ({ tab: 'objects', n: (t?.n ?? 0) + 1 })); if (narrow) setTimeout(() => document.querySelector('.dock')?.scrollIntoView({ block: 'start' }), 60); };
   /** The chart as a PNG file, with the name, time and timeframe in the file name (Alt+S). */
   const saveImage = async () => {
@@ -846,7 +871,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   return (
     <div className="app">
-      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} equity={equity != null} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); setWs(w); }}
+      <TopBar spot={vTick.spot} change={change} replay={!!rp.src} equity={equity != null} paperBalance={arena && (!arena.acct || !!arena.acct.out) && !rp.src ? null : balance} save={sign} onSave={() => openSettings('data')} onSettings={() => openSettings()} workspace={ws} onSearch={openSearch} onWorkspace={w => { if (w === 'journal' && rp.src) setBook('replay'); if (w === 'real' && rp.src) rp.close(); setWs(w); }}
         bell={<AlertBell log={alertLog} unread={unread} on={alertPrefs.on} onOpen={() => setUnread(0)} onClear={() => { setAlertLog([]); setUnread(0); }} onPick={pickAlert} sounds={{ mute: soundPrefs.mute, toggle: () => update({ ...latest.current, sounds: { ...soundPrefs, mute: !soundPrefs.mute } }) }} />}
         control={isOrganizer ? <button className="icon-btn" onClick={() => setShowControl('players')} aria-label="Master Control" title="Master Control: players, activity, invite codes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
@@ -855,7 +880,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else setShowModes(true); }}
         comp={<ArenaPill cups={cups} first={hello?.id} inside={arena?.mp.id ?? null} onClick={h => { setAbout(h?.id ?? null); if (isOrganizer && (h?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
       {arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => openAbout(arena.mp.id)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} go={hello && hello.st !== 'ended' ? { name: hello.name, run: () => (mayOpen ? openArena(hello.id) : openAbout(hello.id)) } : undefined} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => { setMake('nifty'); setShowControl('multi'); } : undefined} />}
-      <AlertToasts live={!!rp.src} items={ws === 'journal' ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
+      <AlertToasts live={!!rp.src} items={ws !== 'trade' ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
       {other && !holding && !rp.src && (
         <div className="banner warn" role="status">
           <span>{liveStatus === 'on'
@@ -870,6 +895,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         books={{ paper: { trades: paperTrades, journal: paperJ, stops: paperStops, no: t => t.id }, replay: { trades: rp.book.trades, journal: replayJ, stops: rp.book.stops, no: t => rp.book.no[t.id] } }}
         onOpenReplay={t => { if (rp.openSaved((t as ReplayTrade).replay)) setWs('trade'); }}
         onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} />}
+      {ws === 'real' && <RealView id={settings.real?.last ?? null} favs={settings.real?.favs ?? []} onFavs={favs => update({ ...latest.current, real: { ...latest.current.real, favs } })} onOpen={openReal} onBack={() => setWs('trade')} back={`${def.name} ${multi ? 'MULTI' : 'SIM'}`} onNifty={() => goMarket('nifty')} zone={settings.zone ?? HOME_ZONE} dark={!isLight(pal.bg)} bg={pal.bg} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
         <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
@@ -902,7 +928,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
           risk={riskPrefs} openTab={dockOpenTab} />}
       </main>
-      <footer className="statusbar">
+      <footer className="statusbar" hidden={ws === 'real'}>
         <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
         {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
         <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
@@ -923,7 +949,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showGoTo && (() => { const r = chartRef.current?.dateRange(); return r && <Front><GoToDate first={r.first} last={r.last} start={r.last} open={view.mk.clock(view.mk.now().d * view.mk.DAY)} onClose={() => setShowGoTo(false)} onGo={(d, t) => chartRef.current?.goToDate(d, t)} /></Front>; })()}
       {showControl && account && isOrganizer && <MasterControl account={account} start={showControl} make={make} onClose={() => { setShowControl(false); setMake(null); }} onCups={l => onCups?.(l)} cup={about ?? hello?.id ?? null} onOpenArena={openArena}
         fx={{ saved: settings.fx ?? {}, save: (m, v) => update({ ...latest.current, fx: { ...latest.current.fx, [m]: v } }), now: !multi && src.fx && holding ? { id: def.id, use: setMoney } : null }} />}
-      {showModes && <ModeDialog mode={mode} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: openMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onCup={h => { setShowModes(false); if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} onComp={() => { setShowModes(false); openAbout(); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
+      {find && <Search market={multi ? null : def.id} cup={arena?.mp.id ?? null} tag={rp.src ? 'REPLAY' : multi ? 'MULTI' : 'SIM'} cups={cups.filter(h => isNews(h))} may={h => canOpen(h, isOrganizer)} options={findOptions} favs={settings.real?.favs ?? []} onMarket={goMarket} onReal={openReal} onClose={() => setFind(false)}
+        onCup={h => { if (rp.src) rp.close(); setWs('trade'); if (h.id === arena?.mp.id) return; if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} />}
+      {showModes && <ModeDialog mode={mode} real={ws === 'real'} onSearch={openSearch} onReal={() => setWs('real')} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: goMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onCup={h => { setShowModes(false); setWs('trade'); if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} onComp={() => { setShowModes(false); openAbout(); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} cups={cups} first={about ?? hello?.id ?? null} here={arena?.mp.id ?? null} master={isOrganizer} onCups={l => onCups?.(l)} onOpen={openArena} onMaster={id => { setAbout(id ?? null); setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
       {showSettings && <SettingsDialog def={def} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} cupTime={arena?.master && arena.view.st !== 'ended' ? <><h3>Multiplayer: time of {arena.name}</h3><p className="note tight">For all players in the same moment.</p><CupTime feed={arena} /></> : undefined} trades={src.closedTrades().length}

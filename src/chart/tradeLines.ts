@@ -40,12 +40,16 @@ export function drawTrades(ctx: CanvasRenderingContext2D, marks: TradeMark[], G:
   const zones: Zone[] = [], lines: Line[] = [], used: Box[] = [...(o.taken ?? [])], H = o.touch ? 26 : 20, tight = G.pw < 520, inView = (p: number) => p >= G.ymin && p <= G.ymax;
   /** Across the whole chart, so it can be taken anywhere; pale before the trade began. */
   const line = (y: number, x0: number, col: string, dash: number[], w: number) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash); for (const [a, b, al] of [[0, Math.min(x0, G.pw), 0.38], [Math.min(x0, G.pw), G.pw, 0.95]] as const) if (b > a) { ctx.globalAlpha = al; ctx.beginPath(); ctx.moveTo(a, y); ctx.lineTo(b, y); ctx.stroke(); } ctx.setLineDash([]); ctx.globalAlpha = 1; };
-  /** A row of parts at the right edge; it moves to the left when another label is already there. */
+  /** A row of parts at the right edge; it moves to the left when another label is already there. Where that leaves no room (a phone, a stop close to the entry) it stands in the next
+   *  free row above or below, tied to its line (0.52.1): before, it lay on top of the entry's label. */
   const later: (() => void)[] = [];                                    // all lines first, then the labels on top of them
   const label = (...a: Parameters<typeof paint>) => { later.push(() => paint(...a)); };
   const paint = (y: number, col: string, parts: { t: string; c?: string; btn?: TradeAct; f?: string }[], key: string, whole: TradeAct, strong: boolean) => {
-    const pad = 7, W = parts.map(p => { ctx.font = p.btn ? BTN : p.f ?? FONT; return ctx.measureText(p.t).width + (p.btn ? (p.t === '×' ? 14 : 16) : pad * 2); }), w = W.reduce((a, b) => a + b, 0), y0 = Math.max(G.top + 1, Math.min(G.bot - H - 1, y - H / 2));
-    let x = G.pw - w - o.right; for (let n = 0; n < 6; n++) { const hit = used.find(b => y0 < b.y1 + 1 && y0 + H > b.y0 - 1 && x < b.x1 + 4 && x + w > b.x0 - 4); if (!hit) break; x = hit.x0 - w - 6; } x = Math.max(2, x);
+    const pad = 7, W = parts.map(p => { ctx.font = p.btn ? BTN : p.f ?? FONT; return ctx.measureText(p.t).width + (p.btn ? (p.t === '×' ? 14 : 16) : pad * 2); }), w = W.reduce((a, b) => a + b, 0), own = Math.max(G.top + 1, Math.min(G.bot - H - 1, y - H / 2));
+    /** Where the label can stand in the row that begins at y0: as far to the right as there is room, else null. */
+    const place = (y0: number): number | null => { let x = G.pw - w - o.right; for (;;) { const hit = used.find(b => y0 < b.y1 + 1 && y0 + H > b.y0 - 1 && x < b.x1 + 4 && x + w > b.x0 - 4); if (!hit) return x >= 2 || x === G.pw - w - o.right ? Math.max(2, x) : null; x = hit.x0 - w - 6; if (x < 2) return null; } };
+    let y0 = own, x = place(own); if (x == null) for (const r of used.flatMap(b => [b.y1 + 2, b.y0 - H - 2]).filter(r => r >= G.top + 1 && r <= G.bot - H - 1).sort((a, b) => Math.abs(a - own) - Math.abs(b - own))) { x = place(r); if (x != null) { y0 = r; break; } }
+    x ??= 2; if (y < y0 || y > y0 + H) { const at = x + 6.5, over = used.find(b => at > b.x0 && at < b.x1 && y >= b.y0 && y <= b.y1), from = over ? (y < y0 ? over.y1 : over.y0) : y; ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(at, from); ctx.lineTo(at, y < y0 ? y0 : y0 + H); ctx.stroke(); }
     used.push({ x0: x, y0, x1: x + w, y1: y0 + H }); ctx.fillStyle = C.bg; ctx.globalAlpha = 0.94; ctx.fillRect(x, y0, w, H); ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = strong ? 1.6 : 1; ctx.strokeRect(x + 0.5, y0 + 0.5, w - 1, H - 1); ctx.textBaseline = 'middle';
     zones.push({ x0: x, y0, x1: x + w, y1: y0 + H, key, act: whole }); let at = x;
     parts.forEach((p, i) => {
