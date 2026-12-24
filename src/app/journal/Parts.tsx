@@ -4,9 +4,11 @@ import { useMemo, useState } from 'react';
 import { DTES, FEW_TRADES, bySlot, byDay, byHold, byMistake, byR, byRules, bySession, bySetup, byWeekday, columns, curve, dteOf, findings, groups, heat, holdWords, inOrder, monthOf, slotsOf, summary, type Group, type Step, type Sum } from '../../core/bookStats';
 import { dayOf, dayWords, isSetup, kindOf, net, setupOf, type Row } from '../../core/book';
 import { MON, WD, clockText, shownZone, two, wallOf } from '../../core/time';
+import { inDollars, moneyKey, sign } from '../../core/money';
 import { inr, sgn, usd } from '../format';
 import { BarRows, Columns, Dots, PathGraph, RateScale, Versus, plus, short, tone } from './Graphs';
 import { Plate } from './Glass';
+import { Told, useLook } from './looks';
 
 export interface PartProps { rows: Row[]; charges: boolean; /** opens a trade in the list */ onTrade: (key: string) => void; onDay: (day: string) => void }
 const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%'), pct1 = (v: number | null) => (v == null ? '–' : (Math.round(v * 1000) / 10).toFixed(1).replace(/\.0$/, '') + '%'), trades = (n: number) => `${n} trade${n === 1 ? '' : 's'}`;
@@ -14,28 +16,28 @@ const pct = (v: number | null) => (v == null ? '–' : Math.round(v * 100) + '%'
 export const when = (ms: number, timed = true) => { const w = wallOf(shownZone(), ms); return `${w.d} ${MON[w.mo - 1]}${timed ? ', ' + clockText(ms) : ''}`; };
 export const dayLong = (iso: string) => { const [y, m, d] = iso.split('-').map(Number); return `${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MON[m - 1]} ${y}`; };
 const span = (a: string, b: string) => (a === b ? dayWords(a, true) : a.slice(0, 4) === b.slice(0, 4) ? `${dayWords(a)} to ${dayWords(b, true)}` : `${dayWords(a, true)} to ${dayWords(b, true)}`);
-/** The result of a trade in its own money too, when that is not ₹. */
-export const ownMoney = (x: Row, charges: boolean) => (x.cur === '₹' ? '' : x.cur === '$' ? usd(net(x, charges) / (x.rate || 1), true) : `${net(x, charges) < 0 ? '−' : '+'}${x.cur}${Math.abs(net(x, charges) / (x.rate || 1)).toFixed(2)}`);
+/** The result of a trade in its own money too, when that is neither ₹ nor the money he reads in. */
+export const ownMoney = (x: Row, charges: boolean) => (x.cur === '₹' || x.cur === sign().trim() ? '' : x.cur === '$' ? usd(net(x, charges) / (x.rate || 1), true) : `${net(x, charges) < 0 ? '−' : '+'}${x.cur}${Math.abs(net(x, charges) / (x.rate || 1)).toFixed(2)}`);
 
 /** What the lens says about the trade under it. */
 function TradeTip({ x, v, sum, charges }: { x: Row; v: number; sum?: number; charges: boolean }) {
-  return (<><b>{x.name}</b><span className={'jt-v ' + tone(v)}>{plus(v)}</span>{x.cur !== '₹' && <span>{ownMoney(x, charges)}</span>}<span>{x.dir > 0 ? 'Long' : 'Short'}{x.r != null ? `, ${sgn(x.r)}R` : ''}{setupOf(x.e) ? `, ${setupOf(x.e)}` : ''}</span><span className="jt-s">{when(x.at1, x.timed)}{x.book !== 'real' ? `, ${x.from}` : ''}</span>{sum != null && <span className="jt-s">Total then: {plus(sum)}</span>}</>);
+  return (<><b>{x.name}</b><span className={'jt-v ' + tone(v)}>{plus(v)}</span>{ownMoney(x, charges) && <span>{ownMoney(x, charges)}</span>}<span>{x.dir > 0 ? 'Long' : 'Short'}{x.r != null ? `, ${sgn(x.r)}R` : ''}{setupOf(x.e) ? `, ${setupOf(x.e)}` : ''}</span><span className="jt-s">{when(x.at1, x.timed)}{x.book !== 'real' ? `, ${x.from}` : ''}</span>{sum != null && <span className="jt-s">Total then: {plus(sum)}</span>}</>);
 }
 
 // ---------------------------------------------------------------- Overview
-export function Overview({ rows, charges, onTrade, onDay, capital, setupLine, onPart }: PartProps & { capital: number | null; /** the setup trades alone, as a second line */ setupLine: boolean; onPart: (p: 'calendar' | 'analytics' | 'trades') => void }) {
-  const zone = shownZone(), S = useMemo(() => summary(rows, charges, zone), [rows, charges, zone]), steps = useMemo(() => curve(rows, charges), [rows, charges]), days = useMemo(() => byDay(rows, charges, zone), [rows, charges, zone]), cols = useMemo(() => columns(days, 46), [days]), found = useMemo(() => findings(rows, charges, zone, inr), [rows, charges, zone]);
+export function Overview({ rows, charges, onTrade, onDay, capital, setupLine, onPart, compare }: PartProps & { /** the portfolios side by side */ compare?: React.ReactNode; capital: number | null; /** the setup trades alone, as a second line */ setupLine: boolean; onPart: (p: 'calendar' | 'analytics' | 'trades') => void }) {
+  const look = useLook(), zone = shownZone(), S = useMemo(() => summary(rows, charges, zone), [rows, charges, zone]), steps = useMemo(() => curve(rows, charges), [rows, charges]), days = useMemo(() => byDay(rows, charges, zone), [rows, charges, zone]), cols = useMemo(() => columns(days, 46), [days]), mk = moneyKey(), found = useMemo(() => findings(rows, charges, zone, inr), [rows, charges, zone, mk]);
   const second = useMemo(() => { if (!setupLine) return null; const n = rows.filter(isSetup).length; if (!n || n === rows.length) return null; let s = 0; return { name: 'Setup trades', sums: steps.map(x => (isSetup(x.x) ? (s = Math.round((s + x.net) * 100) / 100) : s)) }; }, [setupLine, rows, steps]), secondNow = second ? second.sums[second.sums.length - 1] : 0;
   const axis = useMemo(() => { const out: { i: number; text: string; year: string }[] = []; let was = ''; steps.forEach((x, i) => { const d = dayOf(x.at, zone), k = d.slice(0, 7); if (k !== was) out.push({ i, text: i ? MON[Number(k.slice(5)) - 1] : dayWords(d), year: d.slice(0, 4) }); was = k; }); return out; }, [steps, zone]);
-  const all$ = rows.length > 0 && rows.every(x => x.cur === '$'), dollars = all$ ? rows.reduce((a, x) => a + net(x, charges) / (x.rate || 1), 0) : null, even = S.payoff != null ? 1 / (1 + S.payoff) : null, last = useMemo(() => [...inOrder(rows)].reverse().slice(0, 6), [rows]), setups = useMemo(() => bySetup(rows, charges), [rows, charges]);
+  const all$ = rows.length > 0 && !inDollars() && rows.every(x => x.cur === '$'), dollars = all$ ? rows.reduce((a, x) => a + net(x, charges) / (x.rate || 1), 0) : null, even = S.payoff != null ? 1 / (1 + S.payoff) : null, last = useMemo(() => [...inOrder(rows)].reverse().slice(0, 6), [rows]), setups = useMemo(() => bySetup(rows, charges), [rows, charges]);
   const first = days[0]?.day, end = days[days.length - 1]?.day;
   return (<div className="jr-over">
     <section className="jr-hero" aria-label="The account, trade by trade">
-      <div className="jr-sum"><h2 className={tone(S.net)}>{plus(S.net)}</h2><p>{charges ? `after ${inr(S.fees)} of charges` : `before ${inr(S.fees)} of charges`}{dollars != null ? `, ${usd(dollars, true)}` : ''}{capital ? `. ${sgn(S.net / capital * 100, 1)}% of ${inr(capital)}` : ''}</p><div className="jr-sum-r"><p className="muted">{trades(S.n)}, {first && end ? span(first, end) : ''}</p>{second && <p className="jr-key"><span><i />All</span><span><i className="two" />{second.name} <b className={tone(secondNow)}>{plus(secondNow)}</b></span></p>}</div></div>
+      <div className="jr-sum"><h2 className={tone(S.net)}>{look.id === 'daily' ? `${S.net > 0 ? 'Up' : S.net < 0 ? 'Down' : 'Even at'} ${inr(Math.abs(S.net))} in ${trades(S.n)}` : plus(S.net)}</h2>{look.id === 'simple' && <Told S={S} />}<p className="jr-sum-t">{charges ? `after ${inr(S.fees)} of charges` : `before ${inr(S.fees)} of charges`}{dollars != null ? `, ${usd(dollars, true)}` : ''}{capital ? `. ${sgn(S.net / capital * 100, 1)}% of ${inr(capital)}` : ''}</p><div className="jr-sum-r"><p className="muted">{trades(S.n)}, {first && end ? span(first, end) : ''}</p>{second && <p className="jr-key"><span><i />All</span><span><i className="two" />{second.name} <b className={tone(secondNow)}>{plus(secondNow)}</b></span></p>}</div></div>
       <PathGraph steps={steps} second={second} height={340} axis={axis} label={`Result trade by trade: ${plus(S.net)} after ${trades(S.n)}, highest ${inr(S.top)}, deepest fall ${inr(-S.dd)}`} onPick={s => onTrade(s.x.key)} tip={(s: Step, i: number) => <><TradeTip x={s.x} v={s.net} sum={s.sum} charges={charges} />{second && <span className="jt-s">{second.name} then: {plus(second.sums[i])}</span>}</>} />
     </section>
     <Strip S={S} even={even} />
-    <div className="jr-cols">
+    <div className="jr-cols">{compare}
       <Plate title={cols.by === 'day' ? 'Day by day' : cols.by === 'week' ? 'Week by week' : 'Month by month'} className="wide" note={S.bestDay && S.worstDay ? <>Best day <b className="up">{plus(S.bestDay.net)}</b> on {dayWords(S.bestDay.day)}, worst day <b className={tone(S.worstDay.net)}>{plus(S.worstDay.net)}</b> on {dayWords(S.worstDay.day)}. {S.greenDays} of {S.days} days ended higher.</> : undefined}
         table={<table className="jr-t"><thead><tr><th>Day</th><th className="num">Result</th><th className="num">Trades</th><th className="num">Won</th></tr></thead><tbody>{[...days].reverse().map(d => <tr key={d.day}><td><button type="button" className="link-btn" onClick={() => onDay(d.day)}>{dayLong(d.day)}</button></td><td className={'num ' + tone(d.net)}>{plus(d.net)}</td><td className="num">{d.n}</td><td className="num">{d.wins}</td></tr>)}</tbody></table>}>
         <Columns height={190} label={`${cols.list.length} ${cols.by}s, best ${plus(Math.max(...cols.list.map(c => c.net)))}, worst ${plus(Math.min(...cols.list.map(c => c.net)))}`} onPick={b => onDay(cols.list.find(c => c.day === b.key)!.to)} bars={cols.list.map(c => ({ key: c.day, label: c.label, value: c.net, n: c.n, tip: <><b>{c.label}</b><span className={'jt-v ' + tone(c.net)}>{plus(c.net)}</span><span className="jt-s">{trades(c.n)}, {c.wins} won</span></> }))} /></Plate>
@@ -50,10 +52,10 @@ function Strip({ S, even }: { S: Sum; even: number | null }) {
   return (<section className="plate jr-strip" aria-label="The most important numbers">
     <div><h3>Win rate</h3><b>{pct1(S.winRate)}</b>{S.winRate != null && <RateScale rate={S.winRate} range={S.range} even={even} />}<p>{S.wins} won, {S.losses} lost.{even != null ? <> <span title="With your average win and your average loss, this win rate would end at zero">Even at {pct(even)}</span>.</> : ''}{S.range ? <> <span title="Where the true win rate lies, with 95% certainty, for so many trades">True rate {Math.round(S.range[0] * 100)} to {Math.round(S.range[1] * 100)}%</span>.</> : ''}</p></div>
     <div><h3>Average win to loss</h3><b>{S.payoff == null ? '–' : S.payoff.toFixed(2) + ' : 1'}</b>{S.avgWin != null && S.avgLoss != null && <Versus a={S.avgWin} b={-S.avgLoss} />}<p>{S.avgWin == null ? 'No winner yet' : inr(S.avgWin)} against {S.avgLoss == null ? 'no loss' : inr(-S.avgLoss)}.</p></div>
-    <div><h3>Profit factor</h3><b>{S.pf == null ? '–' : S.pf.toFixed(2)}</b><p>{S.pf == null ? 'Needs a win and a loss.' : `₹${S.pf.toFixed(2)} won for every ₹1 lost.`}</p></div>
+    <div><h3>Profit factor</h3><b>{S.pf == null ? '–' : S.pf.toFixed(2)}</b><p>{S.pf == null ? 'Needs a win and a loss.' : `${sign()}${S.pf.toFixed(2)} won for every ${sign()}1 lost.`}</p></div>
     <div><h3>Per trade</h3><b className={tone(S.perTrade)}>{S.perTrade == null ? '–' : plus(S.perTrade)}</b><p>Average of all, held {holdWords(S.hold)}.</p></div>
     <div><h3>In R</h3><b className={tone(S.rSum)}>{S.rSum == null ? '–' : sgn(S.rSum) + 'R'}</b><p>{S.rSum == null ? 'Write the planned stop of a trade to see its R.' : `${sgn(S.rAvg!)}R a trade, ${S.rN} of ${S.n} with a planned stop.`}</p></div>
-    <div><h3>Deepest fall</h3><b className={S.dd < 0 ? 'down' : ''}>{S.dd < 0 ? inr(S.dd) : '₹0'}</b><p>{S.ddDays ? span(S.ddDays[0], S.ddDays[1]) + '. ' : ''}<span className={S.lossStreak > 3 ? 'down' : ''}>{S.lossStreak} loss{S.lossStreak === 1 ? '' : 'es'} in a row{S.lossStreak > 3 ? ', your limit is 3' : ''}.</span></p></div>
+    <div><h3>Deepest fall</h3><b className={S.dd < 0 ? 'down' : ''}>{inr(S.dd < 0 ? S.dd : 0)}</b><p>{S.ddDays ? span(S.ddDays[0], S.ddDays[1]) + '. ' : ''}<span className={S.lossStreak > 3 ? 'down' : ''}>{S.lossStreak} loss{S.lossStreak === 1 ? '' : 'es'} in a row{S.lossStreak > 3 ? ', your limit is 3' : ''}.</span></p></div>
   </section>);
 }
 

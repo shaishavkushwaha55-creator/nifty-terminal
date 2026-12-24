@@ -5,6 +5,7 @@
 import { RatesEditor } from './Charges';
 import { SizeEditor } from './Market';
 import { useCallback, useEffect, useRef, useState, useId } from 'react';
+import { moneyText } from '../core/money';
 import { askArena, resting, sendArena, type Answer, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
 import { daysTake } from '../core/arena/host';
@@ -55,7 +56,7 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onCups, 
     <>
     <div className="mc-top">
       {ask && <div className="mc-ask" role="alertdialog" aria-label="Confirm"><span>{ask.text}</span><button className="btn danger" onClick={() => { const a = ask; setAsk(null); a.run(); }}>{ask.yes}</button><button className="btn" onClick={() => setAsk(null)}>Cancel</button></div>}
-      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
+      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.msg ?? '')}</p>}
     </div>
     <div className="ac">
       {many && run.length > 0 && <CupTabs cups={run} now={h?.id ?? null} onPick={x => { setSel(x); setMsg(null); }} more={<button type="button" role="tab" aria-selected={sel === NEW} className={'new' + (sel === NEW ? ' on' : '')} disabled={full} title={full ? `${L ? 2 * MOST_CUPS : MOST_CUPS} at the same time at most. End one of them first.` : 'NIFTY or NAS100, next to the ones that run'} onClick={() => { setSel(NEW); setMsg(null); }}><b>+ New competition</b><small>{full ? `${L ? 2 * MOST_CUPS : MOST_CUPS} at most` : 'next to the others'}</small></button>} />}

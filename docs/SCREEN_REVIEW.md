@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.54.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.55.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -75,6 +75,11 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Zerodha tradebook ki CSV se trades | Naya ✓ | Haath se likhna nahi padta. Wahi file dobara daalo to kuch double nahi hota. File sirf aapke device par padhi jaati hai. |
 | Haath se trade: option, future, stock, forex, crypto, commodity, CFD | Naya ✓ | Likhte waqt hi ₹ result dikhta hai. Charges Zerodha ke rates se; forex aur crypto mein andaza nahi lagta. |
 | Sim: sirf chune hue trades (☆) | Naya ✓ | SIM mein har trade seekhne layak nahi hota. Jis par mark ya review likha, wo khud aa jaata hai. |
+| Files: padhi hui CSV hatana (0.55.0) | Naya ✓ | Har file naam ke saath dikhti hai. Remove se sirf usi file ke trades jaate hain; doosri file mein bhi ho to trade rehta hai. Undo hai, aur likha hua review bachta hai. |
+| Options, Futures, Stocks, Forex… ke button (0.55.0) | Naya ✓ | Ek click se sirf wahi kism, trades ki ginti ke saath. Paancho page usi par chalte hain. |
+| Select: kai trades ek saath (0.55.0) | Naya ✓ | Setup dena, portfolio badalna ya delete, ek hi baar mein. Undo hai. |
+| Portfolios (0.55.0) | Naya ✓ | Har account ya tareeke ka apna capital aur result. All portfolios par sab saath-saath dikhte hain. Sirf Real Trades mein: SIM ka ek hi account hai, aur har competition apna account hai. |
+| 6 themes (0.55.0) | Naya ✓ | Sirf Journal ka roop badalta hai, number wahi rehte hain. |
 | Overview, Calendar, Time, Analytics | Naya ✓ | Paisa kab bana, kab gaya, kis setup aur kis time par. Har graph mouse, ungli ya arrow key se padha jaata hai. |
 | What stands out | Naya ✓ | Sirf wahi baat jo trades mein dikhti hai, trades ki ginti ke saath. Salah nahi deta. |
 | Win rate ki range, 30 se kam trades ka note | Keep | Taaki 5 trades se dhokha na ho. |
@@ -89,6 +94,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Capital, risk ₹20,000–30,000, RR, daily limits | Improve ✓ | MULTI ke andar koi bhi setting badalne par SIM ka capital competition ke balance mein dikhta tha. |
 | **General › Language** | **Remove?** | Ek hi vaakya hai ("English"), badalne ko kuch nahi. |
 | Chart ke rang | Keep | |
+| Money on the screen (0.55.0) | Naya ✓ | ₹14.8 crore ya ₹14,80,00,000, aur 10 currency. Hisaab hamesha ₹ mein hi rehta hai, sirf likhne ka tareeka badalta hai. |
 | Alerts | Keep | |
 | Simulation: naya market | Improve ✓ | MULTI ke andar dabane par aapka apna SIM market chala jaata. Ab wahan nahi hai, aur SIM mein batata hai ki kya-kya jaayega. |
 | Data & Backup | Keep | |
@@ -109,6 +115,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Chart par ladder ke orders (0.37.0) | Naya ✓ | 10 bade label ki jagah patli lines; pointer le jaane par poora label. |
 | Settings → Sounds (0.38.0) | Naya ✓ | Asli recordings, 3 set. Trade, alert aur button ka alag volume, ek mute (bell ke peeche bhi). Sirf aapke apne trades sunai dete hain. |
 | Settings → Alerts: volume aur 3 test buttons (0.38.0) | Remove ✓ | Sounds tab mein chale gaye; yahan ek button wahan le jaata hai. |
+| Sabse neeche daayen: asli time aur World clock (0.55.0) | Naya ✓ | Seconds ke saath abhi ka time, saath mein chune hue sheher. Dabane par: yahan itne baje to wahan kitne, aur kaunsa exchange khula hai. Upar ki patti 1,366 px par bhari hui hai, isliye neeche. |
 | Chart ke neeche daayen: time zone (0.39.0) | Naya ✓ | "(UTC+5:30) Kolkata ▾". 6 sheher. Sirf time likhne ka tareeka badalta hai, candle ya price nahi. Phone par kone mein chhota button. |
 | Patch par TP aur SL ke switch (0.40.0) | Naya ✓ | Patch sirf drawing. Switch on = asli order, side solid + LIVE. Off = halki, dashed. |
 | Auto patch: order ticket aur Advanced panel (0.40.0) | Naya ✓ | On: trade bharte hi patch. Off: nahi. Positions mein "Patch" switch se kabhi bhi lagao ya hatao. |

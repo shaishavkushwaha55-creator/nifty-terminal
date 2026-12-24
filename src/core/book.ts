@@ -5,6 +5,7 @@ import { FEE_NAMES } from './calc/charges';
 import type { ClosedTrade } from './data/SimSource';
 import { AFTER_FIELDS, ANALYSIS_FIELDS, ENTRY_CL, niftyDir, niftyPts, rPts, verdict, type JournalEntryV1 } from './journal';
 import { MARKETS, USD_INR, type MarketId } from './markets';
+import { pfOf, type Portfolio } from './portfolio';
 import { MON, momentOf, utcOf, wallOf, two } from './time';
 
 export type BookId = 'real' | 'sim' | 'multi';
@@ -39,6 +40,9 @@ export interface RealTrade {
   u0?: number | null; u1?: number | null;
   /** From a broker's file: the broker's own name of it ("NIFTY2660423450PE") and every fill, so that the next file goes on where this one ended. */
   code?: string; fills?: Fill[];
+  /** Its numbers were typed over since: the fills as the file had them, so that the next file still finds its place (0.55.0). */ read?: Fill[];
+  /** The portfolio it stands in; missing: the first one (0.55.0, core/portfolio.ts). */ pf?: string;
+  /** The portfolio its file was read into, when it was moved out of that one since: the next file of that account still finds it. */ into?: string;
   /** When it was last changed: between two devices the later one stays. */
   saved: number;
 }
@@ -59,7 +63,7 @@ export function mergeMonth(a: RealMonth, b: RealMonth): RealMonth {
 }
 
 /** What the Journal remembers for the real account: the capital it started with, the ₹ for one $ (€, £, ¥) as it was typed last, and the names of the user's own setups. */
-export interface BookSetup { capital: number | null; rates: Record<string, number>; setups: string[]; /** units in one lot, by symbol, as they were typed last */ lots: Record<string, number> }
+export interface BookSetup { capital: number | null; rates: Record<string, number>; setups: string[]; /** units in one lot, by symbol, as they were typed last */ lots: Record<string, number>; /** 0.55.0: the capital above is that of the first one */ portfolios?: Portfolio[] }
 export const BOOK_SETUP: DocDef<BookSetup> = { schema: 'journal-setup', version: 1, defaults: () => ({ capital: null, rates: { $: USD_INR }, setups: [], lots: {} }), migrations: {} };
 export const setupPath = 'journal/setup';
 
@@ -83,7 +87,7 @@ export const cupsPrefix = 'journal/cups/';
 // ---------------------------------------------------------------- one row
 export interface Row {
   key: string; book: BookId; /** its number in its own book */ id: number; /** the number that is shown */ no: number;
-  /** Where its review is saved. */ note: string; /** "Real", "NIFTY SIM", "Bar Replay", or the competition */ from: string;
+  /** Where its review is saved. */ note: string; /** "Real", "NIFTY SIM", "Bar Replay", or the competition */ from: string; /** real trades: their portfolio */ pf?: string;
   kind: Kind; symbol: string; name: string; opt?: 'CE' | 'PE'; strike?: number; /** days from entry to expiry */ dte: number | null;
   dir: 1 | -1; qty: number; lots: number | null; entry: number; exit: number;
   /** Points in the trade's direction: of what was traded, and of the index behind an option. */ pts: number; under: number | null;
@@ -94,7 +98,7 @@ export interface Row {
 }
 export const net = (x: Row, charges: boolean) => x.gross - (charges ? x.fees : 0);
 /** The name of the setup, or '' when the trade was not one: CL1, CL2, CL3 or the user's own. */
-export const setupOf = (e: JournalEntryV1 | undefined): string => e?.setup || (e?.entryCl ? ENTRY_CL.find(x => x[0] === e.entryCl)![1] : '');
+export const setupOf = (e: JournalEntryV1 | undefined): string => e?.setup || (e?.entryCl ? ENTRY_CL.find(x => x[0] === e.entryCl)?.[1] ?? e.entryCl : '');
 export const isSetup = (x: Row) => !!setupOf(x.e);
 
 const r2 = (v: number) => Math.round(v * 100) / 100 || 0, r6 = (v: number) => Math.round(v * 1e6) / 1e6 || 0, DAY = 86_400_000;
@@ -113,7 +117,7 @@ export function rowOfReal(t: RealTrade, e: JournalEntryV1 | undefined, no: numbe
   const way = t.dir * (t.opt?.type === 'PE' ? -1 : 1), under = t.kind === 'option' && t.u0 != null && t.u1 != null ? r2((t.u1 - t.u0) * way) : null, planned = e?.plannedSlPts && e.plannedSlPts > 0 ? e.plannedSlPts : null;
   // his own way of counting comes first: index points gained ÷ index points planned; without index levels, the prices of what was traded
   const own = t.sl != null && t.sl > 0 ? Math.abs(t.entry - t.sl) : null, stop = planned ?? own, r = planned != null ? rOf(under ?? (t.kind === 'option' ? null : pts), planned) : rOf(pts, own), exp = t.expiry ? Date.parse(t.expiry) : null;
-  return { key: 'real:' + t.id, book: 'real', id: t.id, no, note: realNotes + t.id, from: 'Real', kind: t.kind, symbol: t.symbol, name: realName(t), opt: t.kind === 'option' ? t.opt?.type : undefined, strike: t.opt?.strike, dte: exp == null ? null : Math.max(0, Math.round((exp - Date.parse(dayOf(t.at0, 'Asia/Kolkata'))) / DAY)),
+  return { key: 'real:' + t.id, book: 'real', id: t.id, no, note: realNotes + t.id, from: 'Real', pf: pfOf(t), kind: t.kind, symbol: t.symbol, name: realName(t), opt: t.kind === 'option' ? t.opt?.type : undefined, strike: t.opt?.strike, dte: exp == null ? null : Math.max(0, Math.round((exp - Date.parse(dayOf(t.at0, 'Asia/Kolkata'))) / DAY)),
     dir: t.dir, qty, lots: t.lot ? r6(qty / t.lot) : t.kind === 'forex' || t.kind === 'other' || t.kind === 'commodity' ? qty : null, entry: t.entry, exit: t.exit, pts, under, cur: t.cur, rate: t.rate, gross: r2(realGross(t) * t.rate), fees: r2(t.fees * t.rate), at0: t.at0, at1: t.at1, timed: !t.dayOnly, stop, r, e, real: t, why: '' };
 }
 

@@ -1,5 +1,7 @@
 // The documents the terminal saves (R1). New fields get defaults automatically;
 // changes in shape bump the version and add a migration.
+import type { ClockPrefs } from '../clocks';
+import type { MoneyPrefs } from '../money';
 import type { DocDef } from './docs';
 import type { Timeframe } from '../data/DataSource';
 import { SMART_DEFAULTS, type WorldAction } from '../sim/lab';
@@ -69,6 +71,12 @@ export interface SettingsV2 {
   layout: { dockWidth: number; dockOpen: boolean; chartHeight: number; /** the side panel's side (0.32.0; right unless set) */ dockSide?: 'left' | 'right' };
   /** Real charts (0.53.0): the one that was opened last, and those he keeps at hand. */
   real?: { last?: string; favs?: string[] };
+  /** The clocks at the bottom (0.55.0); absent: New York and London beside his own. */
+  clocks?: ClockPrefs;
+  /** How amounts are written (0.55.0): the currency he reads in, in full or in words, his own rates. Accounts stay in ₹. */
+  money?: MoneyPrefs;
+  /** The Journal (0.55.0): how it looks; absent: Liquid Glass. */
+  journal?: { look?: string };
   /** Which market SIM shows (0.43.0), the same on every device; absent: NIFTY. */
   market?: MarketId;
   /** A market in dollars (0.43.0): the rate, lot, margin, commission and contracts a day that a new one, or a new competition, starts with (Master Control). */

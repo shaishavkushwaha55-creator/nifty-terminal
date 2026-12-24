@@ -3,6 +3,7 @@
 // in whatever order the files come. What cannot be understood is said line by line; nothing is guessed in silence.
 import { type Fill, type Kind, type RealTrade } from './book';
 import { realCharges } from './calc/realCharges';
+import { MAIN } from './portfolio';
 import { MON, utcOf } from './time';
 
 // ---------------------------------------------------------------- a table out of text
@@ -97,7 +98,10 @@ export interface Problem { line: number; why: string }
 export interface FileTrades {
   /** fills: a tradebook. trades: one trade in each line. none: neither. */ form: 'fills' | 'trades' | 'none';
   trades: RealTrade[]; /** what the file's own notes column says about a trade, by its number */ notes: Record<number, { setup?: string; notes?: string }>; problems: Problem[]; lines: number; /** the names of its columns, when it was not understood */ head: string[];
+  /** The fills that stand in this file, by contract: only its own, not those that were here before (0.55.0). */ refs: Record<string, string[]>;
 }
+/** o.zone: whose clocks the file was written by. o.usd: ₹ for one $. o.have: the trades of that account that are in the Journal already. o.pf: the portfolio that new trades go into. */
+interface Reading { zone: string; usd: number; have: RealTrade[]; now: number; pf?: string }
 const key = (s: string) => s.toLowerCase().replace(/&/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const FILL_COLS: Record<string, string[]> = { symbol: ['symbol', 'tradingsymbol', 'trading symbol', 'instrument', 'scrip', 'contract'], date: ['trade date', 'date'], time: ['order execution time', 'execution time', 'trade time', 'fill time', 'time', 'fill timestamp', 'exchange timestamp'], side: ['trade type', 'transaction type', 'type', 'side', 'buy sell'], qty: ['quantity', 'qty', 'filled quantity', 'traded quantity'], price: ['price', 'average price', 'trade price', 'avg price', 'avg'], id: ['trade id', 'trade no', 'trade number', 'fill id', 'execution id'], order: ['order id', 'order no', 'order number'], expiry: ['expiry date', 'expiry'] };
 const TRADE_COLS: Record<string, string[]> = {
@@ -111,9 +115,8 @@ type Cols = Record<string, number>;
 const columns = (head: string[], want: Record<string, string[]>): Cols => { const H: string[] = []; for (const h of head.map(key)) { let n = 2, k = h; while (H.includes(k)) k = `${h} ${n++}`; H.push(k); } const out: Cols = {}, used = new Set<number>(); for (const [k, names] of Object.entries(want)) for (const w of names) { const i = H.indexOf(w); if (i >= 0 && !used.has(i)) { out[k] = i; used.add(i); break; } } return out; };
 const sideOf = (s: string): 1 | -1 | 0 => (/^\s*(b|buy|bought|long|l)\b/i.test(s) ? 1 : /^\s*(s|sell|sold|short)\b/i.test(s) ? -1 : 0);
 
-/** o.zone: whose clocks the file was written by. o.usd: ₹ for one $. o.have: the trades that are in the Journal already. */
-export function readFile(text: string, o: { zone: string; usd: number; have: RealTrade[]; now: number }): FileTrades {
-  const T = readTable(text), none = (head: string[] = []): FileTrades => ({ form: 'none', trades: [], notes: {}, problems: [], lines: 0, head }); if (T.length < 2) return none(T[0]);
+export function readFile(text: string, o: Reading): FileTrades {
+  const T = readTable(text), none = (head: string[] = []): FileTrades => ({ form: 'none', trades: [], notes: {}, problems: [], lines: 0, head, refs: {} }); if (T.length < 2) return none(T[0]);
   // the names of the columns stand in the first line, or (MetaTrader, reports) a little further down
   for (let i = 0; i < Math.min(15, T.length - 1); i++) {
     const F = columns(T[i], FILL_COLS); if (F.symbol != null && F.side != null && F.qty != null && F.price != null && (F.id != null || F.order != null) && (F.time != null || F.date != null)) return fills(T, i, F, o);
@@ -123,7 +126,7 @@ export function readFile(text: string, o: { zone: string; usd: number; have: Rea
 }
 const rateOf = (cur: string, usd: number) => (cur === '₹' ? 1 : usd);
 
-function fills(T: string[][], h: number, C: Cols, o: { zone: string; usd: number; have: RealTrade[]; now: number }): FileTrades {
+function fills(T: string[][], h: number, C: Cols, o: Reading): FileTrades {
   const problems: Problem[] = [], rows = T.slice(h + 1), order = orderOf(rows.map(r => r[C.time ?? C.date] ?? '')), by = new Map<string, { fills: Fill[]; expiry?: string; dayOnly?: boolean }>();
   rows.forEach((r, i) => {
     const line = h + i + 2, code = (r[C.symbol] ?? '').trim().toUpperCase(), side = sideOf(r[C.side] ?? ''), qty = Math.abs(readNumber(r[C.qty])), price = readNumber(r[C.price]), when = C.time != null ? readMoment(r[C.time], o.zone, order) : null, day = C.date != null ? readMoment(r[C.date], o.zone, order) : null; if (!code && !(qty > 0)) return;
@@ -132,23 +135,33 @@ function fills(T: string[][], h: number, C: Cols, o: { zone: string; usd: number
     const m = by.get(code) ?? { fills: [] }, d8 = new Date(at.at + 330 * 60_000).toISOString().slice(0, 10).replace(/-/g, ''), id = (C.id != null && r[C.id]) || `${r[C.order]}/${qty}/${price}`, exp = C.expiry != null ? readMoment(r[C.expiry], o.zone, order) : null;
     m.fills.push([`${d8}-${id}`, side, qty, price, at.at, (C.order != null && r[C.order]) || '']); if (exp) m.expiry = new Date(exp.at + 43_200_000).toISOString().slice(0, 10); if (!at.time) m.dayOnly = true; by.set(code, m);
   });
-  const trades: RealTrade[] = []; for (const [code, m] of by) trades.push(...tradesOf(code, m.fills, o, m)); return { form: 'fills', trades: trades.sort((a, b) => a.at0 - b.at0 || a.id - b.id), notes: {}, problems, lines: rows.length, head: T[h] };
+  const trades: RealTrade[] = []; for (const [code, m] of by) trades.push(...tradesOf(code, m.fills, o, m)); return { form: 'fills', trades: trades.sort((a, b) => a.at0 - b.at0 || a.id - b.id), notes: {}, problems, lines: rows.length, head: T[h], refs: Object.fromEntries([...by].map(([code, m]) => [code, [...new Set(m.fills.map(f => f[0]))]])) };
+}
+/** The fills behind a trade, also when its numbers were typed over since. */
+export const fillsOf = (t: Pick<RealTrade, 'fills' | 'read'>): Fill[] => t.fills ?? t.read ?? [];
+/** Every fill that these trades hold, by its number; whole again where one lies in two of them, because it closed one position and opened the next. */
+export function wholeFills(trades: RealTrade[]): Map<string, Fill> {
+  const out = new Map<string, Fill>(); for (const t of trades) for (const f of fillsOf(t)) { const had = out.get(f[0]); out.set(f[0], had ? [f[0], f[1], tidy(had[2] + f[2]), f[3], f[4], f[5]] : f); } return out;
 }
 /** Everything that is known about one instrument, old fills and new ones, as trades. */
-function tradesOf(code: string, more: Fill[], o: { usd: number; have: RealTrade[]; now: number }, x: { expiry?: string; dayOnly?: boolean }): RealTrade[] {
-  const old = o.have.filter(t => t.code === code && t.fills?.length), all = new Map<string, Fill>(), whole = new Map<string, Fill>();
-  for (const t of old) for (const f of t.fills!) { const had = whole.get(f[0]); whole.set(f[0], had ? [f[0], f[1], tidy(had[2] + f[2]), f[3], f[4], f[5]] : f); }      // a fill that turned a position around lies in two trades
-  for (const f of [...whole.values(), ...more]) if (!all.has(f[0])) all.set(f[0], f);
+function tradesOf(code: string, more: Fill[], o: Reading, x: { expiry?: string; dayOnly?: boolean }): RealTrade[] {
+  const old = o.have.filter(t => t.code === code), all = wholeFills(old); for (const f of more) if (!all.has(f[0])) all.set(f[0], f); return buildTrades(code, all, old, o, x);
+}
+const alike = (a: Fill[], b: Fill[]) => a.length === b.length && a.every((f, i) => f[0] === b[i][0] && f[2] === b[i][2]);
+/** The trades that these fills make. old: what the Journal has of the instrument; a trade that is made of the same fills stays the very same, and what he wrote about one that changed stays with it. */
+export function buildTrades(code: string, all: Map<string, Fill>, old: RealTrade[], o: { usd: number; now: number; pf?: string }, x: { expiry?: string; dayOnly?: boolean } = {}): RealTrade[] {
   const w = whatIs(code), expiry = x.expiry ?? w.expiry ?? old.find(t => t.expiry)?.expiry, lot = INDEX_LOTS[w.symbol];
   return roundTrips([...all.values()]).map(p => {
-    const id = hash53(code + '|' + p.fills[0][0] + (p.fills[0][2] < (all.get(p.fills[0][0])?.[2] ?? 0) ? '|turn' : '')), was = old.find(t => t.id === id), new26 = p.at0 >= SINCE, t: RealTrade = { id, kind: w.kind, symbol: w.symbol, ...(w.opt ? { opt: w.opt } : {}), ...(expiry && w.kind !== 'stock' ? { expiry } : {}), dir: p.dir, qty: p.qty, ...(p.left > EPS && p.exit != null ? { left: p.left } : {}),
-      ...((w.kind === 'option' || w.kind === 'future') && lot && new26 && Number.isInteger(tidy(p.qty / lot)) ? { lot } : {}), ...(w.unit ? { unit: w.unit } : {}), entry: p.entry, exit: p.exit, at0: p.at0, at1: p.at1, ...(x.dayOnly ? { dayOnly: true as const } : {}), cur: w.cur, rate: rateOf(w.cur, o.usd), fees: 0, code, fills: p.fills, saved: o.now };
-    t.fees = realCharges({ ...t, qty: t.qty - (t.left ?? 0), orders: ordersOf(t) })?.total ?? 0; if (!was) return t;
-    const same = was.fills!.length === t.fills!.length && was.fills!.every((f, i) => f[0] === t.fills![i][0] && f[2] === t.fills![i][2]); return same ? was : { ...t, ...(was.own ? { own: true as const, fees: was.fees } : {}), sl: was.sl, tp: was.tp, u0: was.u0, u1: was.u1 };      // what he wrote about it stays
+    const first = p.fills[0], id = hash53(code + '|' + first[0] + (first[2] < all.get(first[0])![2] ? '|turn' : '')), was = old.find(t => t.id === id), new26 = p.at0 >= SINCE;
+    if (was && (!fillsOf(was).length || alike(fillsOf(was), p.fills))) return was;      // typed over by hand (0.54.0 kept no fills then), or nothing new
+    const mine = new Set(p.fills.map(f => f[0])), from = was ?? old.find(t => fillsOf(t).length && mine.has(fillsOf(t)[0][0])), pf = from ? from.pf : o.pf === MAIN ? undefined : o.pf, t: RealTrade = { id, kind: w.kind, symbol: w.symbol, ...(w.opt ? { opt: w.opt } : {}), ...(expiry && w.kind !== 'stock' ? { expiry } : {}), dir: p.dir, qty: p.qty, ...(p.left > EPS && p.exit != null ? { left: p.left } : {}),
+      ...((w.kind === 'option' || w.kind === 'future') && lot && new26 && Number.isInteger(tidy(p.qty / lot)) ? { lot } : {}), ...(w.unit ? { unit: w.unit } : {}), entry: p.entry, exit: p.exit, at0: p.at0, at1: p.at1, ...(x.dayOnly || from?.dayOnly ? { dayOnly: true as const } : {}), cur: w.cur, rate: from?.rate ?? rateOf(w.cur, o.usd), fees: 0, code, fills: p.fills, ...(pf ? { pf } : {}), ...(from?.into ? { into: from.into } : {}), saved: o.now };
+    t.fees = realCharges({ ...t, qty: t.qty - (t.left ?? 0), orders: ordersOf(t) })?.total ?? 0; if (from) for (const k of ['sl', 'tp', 'u0', 'u1'] as const) if (from[k] != null) t[k] = from[k];
+    if (was?.own) { t.own = true; t.fees = was.fees; } return t;
   });
 }
 
-function lines(T: string[][], h: number, C: Cols, o: { zone: string; usd: number; have: RealTrade[]; now: number }): FileTrades {
+function lines(T: string[][], h: number, C: Cols, o: Reading): FileTrades {
   const problems: Problem[] = [], notes: FileTrades['notes'] = {}, rows = T.slice(h + 1), order = orderOf(rows.flatMap(r => [r[C.at0] ?? '', r[C.at1] ?? ''])), trades: RealTrade[] = [], seen = new Map<string, number>(), lotsCol = C.qty != null && /^lots?$/.test(key(T[h][C.qty]));
   rows.forEach((r, i) => {
     const line = h + i + 2, code = (r[C.symbol] ?? '').trim(), entry = readNumber(r[C.entry]), exit = readNumber(r[C.exit]), pnl = C.pnl != null ? readNumber(r[C.pnl]) : NaN, a0 = C.at0 != null ? readMoment(r[C.at0], o.zone, order) : null, a1 = readMoment(r[C.at1], o.zone, order); if (!code || /^(total|balance|deposit|withdrawal|credit)/i.test(code)) return;
@@ -161,13 +174,13 @@ function lines(T: string[][], h: number, C: Cols, o: { zone: string; usd: number
     let unit = w.unit, cur = w.cur; const cross = w.kind === 'forex' && w.cur !== '$' && w.cur !== '₹'; if (Number.isFinite(pnl) && Math.abs(move * qty) > 0) { const u = pnl / (move * qty), known = unit ?? 1; if (cross) { cur = '$'; unit = tidy(Math.abs(u)); } else if (u / known > 1.5 || (u > 0 && u / known < 0.67)) { const round = Number(u.toPrecision(2)); unit = Math.abs(u / round - 1) < 0.02 ? round : tidy(u); } }
     else if (cross) { problems.push({ line, why: `the result of ${w.symbol} in $ does not stand in the file` }); return; }
     const fees = Math.abs((C.fees != null && readNumber(r[C.fees])) || 0) + (C.swap != null ? -(readNumber(r[C.swap]) || 0) : 0), at0 = a0?.at ?? a1.at, base = `${code}|${at0}|${a1.at}|${side}|${qty}|${entry}|${exit}`, n = (seen.get(base) ?? 0) + 1; seen.set(base, n); const exp = C.expiry != null ? readMoment(r[C.expiry], o.zone, order) : null;
-    const id = hash53('line|' + base + (n > 1 ? '|' + n : '')), sl = C.sl != null ? readNumber(r[C.sl]) : NaN, tp = C.tp != null ? readNumber(r[C.tp]) : NaN, t: RealTrade = { id, kind: w.kind, symbol: w.symbol, ...(w.opt ? { opt: w.opt } : {}), ...(exp ? { expiry: new Date(exp.at + 43_200_000).toISOString().slice(0, 10) } : w.expiry ? { expiry: w.expiry } : {}), dir: side as 1 | -1, qty, ...(lot ? { lot } : {}), ...(unit && unit !== 1 ? { unit } : {}), entry, exit, at0: Math.min(at0, a1.at), at1: Math.max(at0, a1.at), ...(!a1.time || (a0 && !a0.time) ? { dayOnly: true as const } : {}), cur, rate: rateOf(cur, o.usd), fees: 0, ...(sl > 0 ? { sl } : {}), ...(tp > 0 ? { tp } : {}), saved: o.now };
+    const id = hash53('line|' + base + (n > 1 ? '|' + n : '')), sl = C.sl != null ? readNumber(r[C.sl]) : NaN, tp = C.tp != null ? readNumber(r[C.tp]) : NaN, t: RealTrade = { id, kind: w.kind, symbol: w.symbol, ...(w.opt ? { opt: w.opt } : {}), ...(exp ? { expiry: new Date(exp.at + 43_200_000).toISOString().slice(0, 10) } : w.expiry ? { expiry: w.expiry } : {}), dir: side as 1 | -1, qty, ...(lot ? { lot } : {}), ...(unit && unit !== 1 ? { unit } : {}), entry, exit, at0: Math.min(at0, a1.at), at1: Math.max(at0, a1.at), ...(!a1.time || (a0 && !a0.time) ? { dayOnly: true as const } : {}), cur, rate: rateOf(cur, o.usd), fees: 0, ...(sl > 0 ? { sl } : {}), ...(tp > 0 ? { tp } : {}), ...(o.pf && o.pf !== MAIN ? { pf: o.pf } : {}), saved: o.now };
     if (C.fees != null && fees) { t.fees = tidy(fees); t.own = true; } else t.fees = realCharges(t)?.total ?? 0; trades.push(o.have.find(x => x.id === id) ?? t); const setup = C.setup != null ? (r[C.setup] ?? '').trim() : '', note = C.notes != null ? (r[C.notes] ?? '').trim() : ''; if (setup || note) notes[id] = { ...(setup ? { setup } : {}), ...(note ? { notes: note } : {}) };
   });
-  return { form: 'trades', trades: trades.sort((a, b) => a.at0 - b.at0 || a.id - b.id), notes, problems, lines: rows.length, head: T[h] };
+  return { form: 'trades', trades: trades.sort((a, b) => a.at0 - b.at0 || a.id - b.id), notes, problems, lines: rows.length, head: T[h], refs: {} };
 }
 /** What reading a file would change: new trades, trades that go on (closed now, or closed further), trades that are there already, and trades that fall away because the file completes them. */
 export function compare(f: FileTrades, have: RealTrade[]): { add: RealTrade[]; change: RealTrade[]; same: number; drop: RealTrade[] } {
   const by = new Map(have.map(t => [t.id, t])), ids = new Set(f.trades.map(t => t.id)), codes = new Set(f.form === 'fills' ? f.trades.map(t => t.code) : []);
-  return { add: f.trades.filter(t => !by.has(t.id)), change: f.trades.filter(t => by.has(t.id) && by.get(t.id) !== t), same: f.trades.filter(t => by.get(t.id) === t).length, drop: have.filter(t => t.code && t.fills?.length && codes.has(t.code) && !ids.has(t.id)) };
+  return { add: f.trades.filter(t => !by.has(t.id)), change: f.trades.filter(t => by.has(t.id) && by.get(t.id) !== t), same: f.trades.filter(t => by.get(t.id) === t).length, drop: have.filter(t => t.code && fillsOf(t).length > 0 && codes.has(t.code) && !ids.has(t.id)) };
 }

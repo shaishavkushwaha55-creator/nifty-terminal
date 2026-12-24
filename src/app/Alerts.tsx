@@ -2,6 +2,7 @@
 import { SaveNote } from './inputs';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { moneyText } from '../core/money';
 import { ALERT_KINDS, type AlertEvent, type AlertPrefs } from '../core/alerts';
 import { askDesktopPermission, desktopPermission } from './sound';
 
@@ -28,7 +29,7 @@ export function AlertToasts({ items, onDismiss, onPick, live, at }: { items: Ale
       {items.map(a => (
         <div key={a.key} className={'alert-toast ' + a.tone} role="status">
           <button className="at-body" onClick={() => onPick(a)} title={live ? 'Leave the replay and open this patch' : 'Open this patch'}>
-            <b>{live ? 'Live market · ' : ''}{a.title}</b><span>{a.text}</span><small className="mono">{a.when}</small>
+            <b>{live ? 'Live market · ' : ''}{a.title}</b><span>{moneyText(a.text)}</span><small className="mono">{a.when}</small>
           </button>
           <button className="pp-x" aria-label={`Dismiss the alert ${a.title}`} onClick={() => onDismiss(a.key)}>×</button>
         </div>
@@ -65,7 +66,7 @@ export function AlertBell({ log, unread, onOpen, onClear, onPick, on, sounds }: 
             ? <p className="muted small al-empty">Nothing yet. Every patch rings at its entry, Gann 0.5, halfway to SL, TP, SL and when its time is up. Choose which in Settings → Alerts; the bell on a patch turns its alerts off.</p>
             : <ul>{log.map(a => (
                 <li key={a.key + a.seq} className={a.tone}><button onClick={() => { onPick(a); setOpen(false); }}>
-                  <small className="mono">{a.when}</small><b>{a.title}</b><span>{a.text}</span></button></li>))}</ul>}
+                  <small className="mono">{a.when}</small><b>{a.title}</b><span>{moneyText(a.text)}</span></button></li>))}</ul>}
         </div>
       )}
     </>

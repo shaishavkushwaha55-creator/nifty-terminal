@@ -3,6 +3,7 @@
 // It is linked to one option contract and shows that contract's premium and ₹ P&L. It is a calculation, not an order.
 // One formula for the chart labels, the panel and (later) the dock planner: everything goes through PatchMarket.
 // 0.35.0: a futures trade has a futures patch: its price is the chart's price, ₹ = (price − entry) × quantity, no strike, premium, theta or Greeks.
+import { amount, inDollars } from './money';
 import { futuresCharges, roundTripCharges, type ChargeRates } from './calc/charges';
 import { hitTimes, pDecided, type HitTimes } from './calc/timeModel';
 import { suggestLots, type LotResult } from './calc/lots';
@@ -255,12 +256,13 @@ export function sigmaFromBars(bars: { g: number; c: number }[], day = 375): numb
 }
 
 // ----- display helpers (terminal UI is English) -----
-export const rupees = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
-export const signedRupees = (v: number) => (v > 0 ? '+₹' : v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
+/** Amounts in ₹, written as this player reads them (0.55.0). */
+export const rupees = (v: number) => amount(v);
+export const signedRupees = (v: number) => amount(v, { plus: true });
 /** +$40, −$12.50: a result in a market priced in $ (0.43.0). */
 export const signedDollars = (v: number) => { const r = Math.round(v * 100) / 100; return (r > 0 ? '+$' : r < 0 ? '−$' : '$') + Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(r) ? 0 : 2, maximumFractionDigits: 2 }); };
-/** A result in ₹; where the market is priced in $, in both. */
-export const signedMoney = (v: number, m: Pick<PatchMarket, 'fx'>) => (m.fx ? `${signedDollars(v / m.fx.rate)} · ${signedRupees(v)}` : signedRupees(v));
+/** A result in ₹; where the market is priced in $, in both, unless he reads in $ anyway. */
+export const signedMoney = (v: number, m: Pick<PatchMarket, 'fx'>) => (m.fx ? `${signedDollars(v / m.fx.rate)}${inDollars() ? '' : ` · ${signedRupees(v)}`}` : signedRupees(v));
 export const minutesText = (m: number) => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
 export const pts = (v: number) => Math.round(v * 100) / 100 === Math.round(v) ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 

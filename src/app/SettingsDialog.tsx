@@ -3,7 +3,9 @@ import type { SettingsV2, ThemeName } from '../core/storage/schemas';
 import { THEME_NAMES, palette } from '../chart/themes';
 import { APP_VERSION } from '../core/storage/docs';
 import { selfCheck } from '../selfcheck';
+import { sign, type DayRates } from '../core/money';
 import { inr } from './format';
+import { MoneySettings } from './MoneySettings';
 import { DRIVE } from '../core/storage/driveConfig';
 import { AccountTab } from './AccountTab';
 import { Invites } from './Invites';
@@ -22,6 +24,7 @@ type Tab = 'general' | 'chart' | 'alerts' | 'sounds' | 'simulation' | 'data' | '
 interface Props {
   /** The part to begin with (the sign "Saved to Drive" opens Data & Backup). */
   start?: 'data';
+  /** ₹ for one $, €, … of the day (0.55.0) */ rates: DayRates | null;
   settings: SettingsV2; seed: number; storageKind: string; account: Account | null; /** the market SIM shows (0.43.0) */ def: MarketDef;
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
@@ -39,7 +42,7 @@ interface Props {
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ start, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, cupTime, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ start, rates, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, cupTime, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>(start ?? 'general'), [say, setSay] = useState<string | null>(null);
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
@@ -70,7 +73,7 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
   const saveRow = (key: string, label: ReactNode, ok: boolean, same: boolean, primary = true) => (
     <div className="save-row"><button className={'btn' + (primary ? ' primary' : '')} type="submit" disabled={!ok || same}>{label}</button><SaveNote changed={!same} ok={ok} saved={savedKey === key} /></div>);
 
-  const cap = Number(capital.replace(/[,₹\s]/g, ''));
+  const cap = Number(capital.replace(/[,₹\s]/g, '')), as = (v: number) => sign() !== '₹' && Number.isFinite(v) && <small className="muted mono">= {inr(v)}</small>;      // what is typed in ₹, as he reads it
   const capOk = Number.isFinite(cap) && cap >= 10000 && cap <= 100000000;
   const checks = tab === 'diagnostics' ? selfCheck() : [];
 
@@ -88,10 +91,11 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
           <div className="tab-body">
             {tab === 'invite' && owner && (<><div className="mc-top">{say && <p className="note" role="status" aria-live="polite">{say}</p>}</div><Invites gate={owner.gate} v4={owner.profile.version >= 4} say={setSay} /></>)}
             {tab === 'general' && (<>
+              <MoneySettings money={settings.money} rates={rates} onChange={money => onChange({ ...settings, money })} />
               <h3>Paper trading capital</h3>
               <form onSubmit={saver('cap', capOk && cap !== settings.paper.capital, () => onChange({ ...settings, paper: { capital: cap } }))}>
                 <label className="field">Starting balance (₹)
-                  <input inputMode="numeric" value={capital} onChange={e => setCapital(e.target.value)} aria-invalid={!capOk} />
+                  <input inputMode="numeric" value={capital} onChange={e => setCapital(e.target.value)} aria-invalid={!capOk} />{as(cap)}
                 </label>
                 {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
                 {saveRow('cap', 'Save capital', capOk, cap === settings.paper.capital)}
@@ -100,8 +104,8 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
               <h3>Risk and RR (Long/Short patch)</h3>
               <form onSubmit={saver('risk', riskOk && !riskSame, () => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } }))}>
               <div className="row-gap">
-                <label className="field">Minimum loss at SL (₹)<input inputMode="numeric" value={minLoss} onChange={e => setMinLoss(e.target.value)} aria-invalid={!riskOk} /></label>
-                <label className="field">Maximum loss at SL (₹)<input inputMode="numeric" value={maxLoss} onChange={e => setMaxLoss(e.target.value)} aria-invalid={!riskOk} /></label>
+                <label className="field">Minimum loss at SL (₹)<input inputMode="numeric" value={minLoss} onChange={e => setMinLoss(e.target.value)} aria-invalid={!riskOk} />{as(mn)}</label>
+                <label className="field">Maximum loss at SL (₹)<input inputMode="numeric" value={maxLoss} onChange={e => setMaxLoss(e.target.value)} aria-invalid={!riskOk} />{as(mx)}</label>
                 <label className="field">My RR (1 : …)<input inputMode="decimal" value={rr} onChange={e => setRr(e.target.value)} aria-invalid={!riskOk} /></label>
               </div>
               {!riskOk && <p className="err">The minimum must not be above the maximum (at least ₹1,000), and RR must be between 0.1 and 10.</p>}
@@ -113,7 +117,7 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
               <p className="note tight">Your own numbers for one trading day. Empty or 0 = off. Checked before every new order (never before an exit), in Sim and in Multiplayer.</p>
               <form onSubmit={saver('day', dayOk && !daySame, () => onChange({ ...settings, risk: { ...settings.risk, day: { maxLoss: dl, maxTrades: dt, rule: dayRule } } }))}>
               <div className="row-gap">
-                <label className="field">Max loss per day (₹)<input inputMode="numeric" value={dayLoss} placeholder="off" onChange={e => setDayLoss(e.target.value)} aria-invalid={!dayOk} /></label>
+                <label className="field">Max loss per day (₹)<input inputMode="numeric" value={dayLoss} placeholder="off" onChange={e => setDayLoss(e.target.value)} aria-invalid={!dayOk} />{dl > 0 && as(dl)}</label>
                 <label className="field">Max trades per day<input inputMode="numeric" value={dayTrades} placeholder="off" onChange={e => setDayTrades(e.target.value.replace(/\D/g, ''))} aria-invalid={!dayOk} /></label>
                 <label className="field">When reached
                   <select value={dayRule} onChange={e => setDayRule(e.target.value as 'warn' | 'block')}>
@@ -142,7 +146,7 @@ export function SettingsDialog({ start, def, settings, seed, storageKind, accoun
                 })}
               </div>
               <p className="note">The theme colours the whole terminal. Candle colours, borders, scales, grid, crosshair and templates are in the chart settings, where you see the change on the chart at once.</p>
-              {onLook && <button className="btn primary" onClick={onLook}>Chart settings…</button>}
+              {onLook && <div className="row-gap"><button className="btn primary" onClick={onLook}>Chart settings…</button></div>}
             </>)}
             {tab === 'alerts' && <AlertsTab prefs={alertPrefsOf(settings.alerts)} onChange={a => onChange({ ...settings, alerts: a })} onSounds={() => setTab('sounds')} />}
             {tab === 'sounds' && <SoundsTab prefs={soundPrefsOf(settings.sounds, settings.alerts)} onChange={s => onChange({ ...settings, sounds: s })} />}

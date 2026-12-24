@@ -11,6 +11,7 @@ import { Filling } from './Exits';
 import { liveSides, switchExit, whyNot, type Pos, type Trades } from './tradeLines';
 import { futuresCharges } from '../core/calc/charges';
 import { contractText, futuresContract, geoOf, minutesText, planPatch, pts, rupees, signedDollars, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { bare, inDollars, sign } from '../core/money';
 
 interface Props {
   d: Drawing; ds: DrawingSet; m: PatchMarket; risk: RiskPrefs; onRisk: (r: Partial<RiskPrefs>) => void;
@@ -39,7 +40,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   const setData = (p: Partial<PatchData>) => ds.update(d.id, { patch: { ...data, ...p } });
   const setContract = (c: Partial<PatchContract>) => setData({ contract: { ...r.c, ...c } });
   const when = (g: number) => whenText(m, g, geo.g0), L = (v: number) => Math.round(v).toLocaleString('en-IN');
-  const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked, fut = r.c.type === 'FUT', x = trade?.x ?? null, dir = short ? -1 : 1, name = m.name ?? 'NIFTY', fx = m.fx, one = fx?.step ?? 1, few = fx?.min ?? 1, by = (n: number) => Math.round(n * 1e4) / 1e4, $ = (v: number) => (fx ? <small className={'mono ' + (v >= 0 ? 'up' : 'dn')}>{signedDollars(v / fx.rate)}</small> : null);
+  const linked = r.mode === 'POSITION', inTrade = data.inTrade || linked, fut = r.c.type === 'FUT', x = trade?.x ?? null, dir = short ? -1 : 1, name = m.name ?? 'NIFTY', fx = m.fx, one = fx?.step ?? 1, few = fx?.min ?? 1, by = (n: number) => Math.round(n * 1e4) / 1e4, $ = (v: number) => (fx && !inDollars() ? <small className={'mono ' + (v >= 0 ? 'up' : 'dn')}>{signedDollars(v / fx.rate)}</small> : null);
   const nowPts = (m.spot - r.pe) * dir, nowRs = nowPts * r.q * r.w, fee = fx ? 2 * fx.fee * r.q * fx.rate : fut ? futuresCharges(short ? m.spot : r.pe, short ? r.pe : m.spot, r.q, m.rates).total : 0, far = (v: number) => `${v >= 0 ? '+' : '−'}${pts(Math.abs(v))} pts`;
   const muted = data.alerts === false, L2 = x ? liveSides(x) : null, no = trade ? whyNot(trade.t) : '', state = (k: 'tp' | 'sl') => (!L2 ? '' : L2[k] ? ' · LIVE' : ' · ONLY DRAWN');
   const [goTp, setGoTp] = useState(false), [goSl, setGoSl] = useState(false);      // "Trade this patch": which sides go into the ticket; none unless the player says so (0.40.0)
@@ -106,7 +107,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
         <button className="pp-x" aria-label="Minimize the patch details" title="Minimize" onClick={() => onPrefs({ ...prefs, min: true })}>–</button>
         <button className="pp-x" aria-label="Close the patch details" onClick={onClose}>×</button>
       </div>
-      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)}{fx ? ` · in $ and ₹, $1 = ₹${fx.rate}` : fut ? ' · futures: the price is the chart’s price' : <> · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}</>}{r.isDefault ? ' · default contract' : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
+      <div className="pp-sub">{data.note ? `${data.note} · ` : ''}patch {when(geo.g0)} → {when(geo.g1)}{fx ? ` · in $${inDollars() ? '' : ` and ${sign()}`}, $1 = ₹${fx.rate}` : fut ? ' · futures: the price is the chart’s price' : <> · expiry {m.expiryLabel(r.c.exp)} · P&amp;L {risk.charges ? 'after charges' : 'before charges'}</>}{r.isDefault ? ' · default contract' : ''}{linked ? ' · your paper position' : data.closed ? ' · position closed' : ''}{d.hidden ? ' · hidden on the chart' : ''}</div>
       {progress && (
         <div className={'pp-progress ' + (progress.decided === 'tp' ? 'tp' : progress.decided === 'sl' ? 'sl' : progress.decided ? 'both' : '')}>
           {!progress.started ? <span>Entry pending: {name} {pts(m.spot)} is {pts(Math.abs(m.spot - geo.en))} pts from the entry.</span> : (<>
@@ -163,9 +164,9 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
               </div>
             )}
             {fut && <div className="pp-row small"><span className="muted">Margin {linked ? 'used' : 'needed'}</span><b className="mono pp-right">{rupees(r.need)}</b></div>}
-            <div className="pp-row small"><span className="muted">{fut ? 'Loss at SL (no charges)' : `Loss at SL by ${when(geo.g1)} (no charges)`}</span><b className="mono dn pp-right">{fut && r.slNet >= 0 ? '₹0' : `−${rupees(r.grossRisk)}`}</b></div>
+            <div className="pp-row small"><span className="muted">{fut ? 'Loss at SL (no charges)' : `Loss at SL by ${when(geo.g1)} (no charges)`}</span><b className="mono dn pp-right">{fut && r.slNet >= 0 ? rupees(0) : `−${rupees(r.grossRisk)}`}</b></div>
             <div className="pp-band" aria-hidden="true"><i style={{ left: pc(risk.minLoss), width: `calc(${pc(risk.maxLoss)} - ${pc(risk.minLoss)})` }} /><s style={{ left: pc(r.grossRisk) }} className={r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? 'ok' : 'warn'} /></div>
-            <div className="pp-row tiny muted"><span>₹0</span><span>{rupees(risk.minLoss)}–{L(risk.maxLoss)} {r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? '✓' : r.grossRisk < risk.minLoss ? 'below the range' : 'above the range'}</span><span>{rupees(scale)}</span></div>
+            <div className="pp-row tiny muted"><span>{rupees(0)}</span><span>{rupees(risk.minLoss)}–{bare(risk.maxLoss)} {r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? '✓' : r.grossRisk < risk.minLoss ? 'below the range' : 'above the range'}</span><span>{rupees(scale)}</span></div>
             {r.mode === 'AUTO' && !r.lot.inRange && (
               <p className="pp-warn">{r.lot.below && r.lot.bind === 'paise'
                 ? `The balance ${rupees(m.balance ?? 0)} ${fut ? 'is margin for' : 'buys'} ${r.lot.nFund} lots only, so the risk is ${rupees(risk.minLoss - r.grossRisk)} below the range.`
@@ -179,7 +180,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
           <div className="pp-3">
             <div className="pp-card tp"><b>At TP, {at(r.tpLate, r.tpT)}</b><span className={'mono big ' + (r.tpNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.tpNet)}</span><small className="mono">prem ₹{r.tpPrem.toFixed(2)}</small><small className="mono muted">theta {signedRupees(r.tpTheta)}</small></div>
             <div className="pp-card sl"><b>At SL, {at(r.slLate, r.slT)}</b><span className={'mono big ' + (r.slNet >= 0 ? 'up' : 'dn')}>{signedRupees(r.slNet)}</span><small className="mono">prem ₹{r.slPrem.toFixed(2)}</small><small className="mono muted">theta {signedRupees(r.slTheta)}</small></div>
-            <div className={'pp-card' + (r.rrOk ? '' : ' warn')}><b>{r.rrOk ? '₹ RR ✓' : '⚠ ₹ RR LOW'}</b><span className="mono big">RR {Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}</span><small>chosen 1:{risk.rr}</small><small className="mono muted">NIFTY pts {r.ptsRR.toFixed(2)}</small></div>
+            <div className={'pp-card' + (r.rrOk ? '' : ' warn')}><b>{r.rrOk ? `${sign().trim()} RR ✓` : `⚠ ${sign().trim()} RR LOW`}</b><span className="mono big">RR {Number.isFinite(r.rr) ? r.rr.toFixed(2) : '∞'}</span><small>chosen 1:{risk.rr}</small><small className="mono muted">NIFTY pts {r.ptsRR.toFixed(2)}</small></div>
           </div>
 
           <div className="pp-box">
@@ -246,7 +247,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
           </div>}
 
           <div className="pp-box">
-            <div className="pp-row"><b>My risk</b><span className="muted pp-right">{rupees(risk.minLoss)}–{L(risk.maxLoss)} · change in Settings</span></div>
+            <div className="pp-row"><b>My risk</b><span className="muted pp-right">{rupees(risk.minLoss)}–{bare(risk.maxLoss)} · change in Settings</span></div>
             <div className="pp-row small">
               <span className="muted">RR</span>
               <span className="seg small">{RR_CHOICES.map(v => <button key={v} className={!custom && risk.rr === v ? 'on' : ''} aria-pressed={!custom && risk.rr === v} onClick={() => { setCustomOn(false); onRisk({ rr: v }); }}>1:{v}</button>)}

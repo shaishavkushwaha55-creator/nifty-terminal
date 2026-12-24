@@ -1,6 +1,7 @@
 // The glass of the Journal (0.54.0): the bar that floats over the page, the drop of light that runs to the chosen tab, and the plates that the numbers lie on.
 // The bar bends what lies behind it at its rim, like a real piece of glass (an SVG displacement map in backdrop-filter: Chrome and Edge on a computer); elsewhere it only blurs.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLook } from './looks';
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Browsers that can use an SVG filter behind an element. A phone gets the plain blur: scrolling stays smooth. */
@@ -13,12 +14,12 @@ function rimMap(w: number, h: number, bezel: number): string {
 }
 /** A floating piece of glass. */
 export function GlassBar({ className, label, children }: { className?: string; label: string; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null), id = 'jr-rim' + useId().replace(/:/g, ''), [map, setMap] = useState<{ w: number; h: number; url: string } | null>(null);
+  const glass = useLook().id === 'glass', ref = useRef<HTMLDivElement>(null), id = 'jr-rim' + useId().replace(/:/g, ''), [map, setMap] = useState<{ w: number; h: number; url: string } | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current; if (!el || !bends()) return; let t: ReturnType<typeof setTimeout> | null = null;
+    const el = ref.current; if (!el || !glass || !bends()) { setMap(null); return; } let t: ReturnType<typeof setTimeout> | null = null;
     const make = () => { const w = Math.round(el.offsetWidth), h = Math.round(el.offsetHeight); if (w > 40 && h > 20 && h < 120) setMap(m => (m && m.w === w && m.h === h ? m : { w, h, url: rimMap(w, h, Math.min(20, h / 2.4)) })); }; make();
     const o = new ResizeObserver(() => { if (t) clearTimeout(t); t = setTimeout(make, 120); }); o.observe(el); return () => { o.disconnect(); if (t) clearTimeout(t); };
-  }, []);
+  }, [glass]);
   return (<div ref={ref} className={'glass ' + (className ?? '')} role="group" aria-label={label} style={map ? { backdropFilter: `url(#${id}) saturate(1.5) brightness(1.08)` } : undefined}>
     {map && <svg className="jr-defs" width="0" height="0" aria-hidden="true"><filter id={id} x="0" y="0" width={map.w} height={map.h} filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" colorInterpolationFilters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b" /><feImage href={map.url} x="0" y="0" width={map.w} height={map.h} preserveAspectRatio="none" result="m" /><feDisplacementMap in="b" in2="m" scale="44" xChannelSelector="R" yChannelSelector="G" /></filter></svg>}
     {children}</div>);

@@ -1,5 +1,6 @@
 // Waiting orders and closed trades in the side panel (moved here from TradePanel, 0.43.0): the same for every market's trading panel.
 import { useEffect, useState } from 'react';
+import { inDollars, moneyText } from '../core/money';
 import type { ClosedTrade, SimSource } from '../core/data/SimSource';
 import { NSE_RATES } from '../core/calc/charges';
 import { JOURNAL_ENTRY, rMultiple } from '../core/journal';
@@ -25,7 +26,7 @@ export function OpenOrders({ src, t }: { src: SimSource; t: Trades }) {
           <button className="btn small" disabled={!t.can} onClick={() => { if (src.multi) void src.cancelRemote(o.id).then(r => { if (!r.ok) setMsg({ ok: false, text: r.message || 'Not cancelled.' }); }); else src.cancelOrder(o.id); }}>Cancel</button>
         </div>
       ))}
-      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
     </section>);
 }
 
@@ -46,9 +47,9 @@ export function ClosedTrades({ src, charges, onCharges, replay, marks }: { src: 
           <div className="t-row" key={c.id}>
             <div><b>{c.name}</b><br /><small className="muted mono">{c.dir > 0 ? 'Long' : 'Short'} {lotsWord(c.lots)} · {f2(c.entry)} → {f2(c.exit)} · {src.shown(c.closedAt, c.at1)}</small>
               {c.exitWhy && c.exitWhy !== 'Manual exit' && <><br /><small className="muted">{c.exitWhy}</small></>}</div>
-            <div className="t-right"><span className={'mono ' + tone(net(c))}>{inr(net(c))}</span>{$ != null && <><br /><small className={'mono ' + tone($)}>{usd($, true)}</small></>}<br /><small className={'mono ' + tone(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
+            <div className="t-right"><span className={'mono ' + tone(net(c))}>{inr(net(c))}</span>{$ != null && !inDollars() && <><br /><small className={'mono ' + tone($)}>{usd($, true)}</small></>}<br /><small className={'mono ' + tone(c.pts)} title={c.inst?.type === 'FUT' ? 'Points' : 'Premium points'}>{c.inst?.type === 'FUT' ? 'pts' : 'prem'} {sgn(c.pts)}</small>
               {r != null && <><br /><small className={'mono ' + tone(r)} title={`${src.def.name} points ÷ the stop planned at entry`}>{sgn(r)}R</small></>}</div>
-            {(!fx || !!c.charges) && <div className="t-fees">{fx ? <small className="muted mono">Commission {usd((c.charges ?? 0) / (c.rate || fx.rate))} ({inr(c.charges ?? 0)})</small> : <TradeFees charges={c.charges} fees={c.fees} />}</div>}
+            {(!fx || !!c.charges) && <div className="t-fees">{fx ? <small className="muted mono">Commission {usd((c.charges ?? 0) / (c.rate || fx.rate))}{inDollars() ? '' : ` (${inr(c.charges ?? 0)})`}</small> : <TradeFees charges={c.charges} fees={c.fees} />}</div>}
             {marks && (openMark === c.id ? <TradeMarks id={jid} book={marks} />
               : <span className="tm"><button className={'link-btn tm-tag' + (marksText(je) ? '' : ' muted')} onClick={() => setMarkId(c.id)} title="Change the entry type or the rules mark">{marksText(je) || 'Mark setup'}</button>
                   {marksText(je) && <button className="link-btn" onClick={() => marks.onReview(jid)} title="The full review in the Journal">Review</button>}<Star id={jid} book={marks} /></span>)}

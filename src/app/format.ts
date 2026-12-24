@@ -1,5 +1,7 @@
 import { USUAL, tfName, type TF } from '../chart/timeframes';
-export const inr = (v: number) => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN');
+import { amount, amountWords } from '../core/money';
+/** An amount of an account (it comes in ₹) as this player reads it: ₹5,00,000, or in the currency he chose (0.55.0, core/money.ts). */
+export const inr = (v: number) => amount(v);
 export const f2 = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** $1, $0.50, $1,234: an amount in a sentence. */
 export const usdText = (v: number) => '$' + v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(Math.round(v * 100) / 100) ? 0 : 2, maximumFractionDigits: 2 });
@@ -16,8 +18,8 @@ export const TF_LIST: { tf: TF; label: string }[] = USUAL.map(tf => ({ tf, label
 /** Simulation speeds as multiples of real time (1x = one sim minute per real minute). */
 export const SPEEDS = [1, 5, 10, 60, 300, 3600, 18000];
 export const speedLabel = (s: number) => s === 1 ? '1x (real)' : s.toLocaleString('en-IN') + 'x';
-/** Large amounts in the words people use: ₹5 lakh, ₹2.5 crore; below one lakh the full number. */
-export const inrWords = (v: number) => { const a = Math.abs(v), s = v < 0 ? '−' : '', n = (x: number) => x.toLocaleString('en-IN', { maximumFractionDigits: x < 10 ? 2 : x < 100 ? 1 : 0 }); return a >= 9_999_500 ? `${s}₹${n(a / 1e7)} crore` : a >= 99_995 ? `${s}₹${n(a / 1e5)} lakh` : inr(v); };
+/** Large amounts in the words people use: ₹5 lakh, ₹2.5 crore; below one lakh the full number; with every digit when he chose that. */
+export const inrWords = (v: number) => amountWords(v);
 /** The sign of a closed market as part of a sentence: "opens Thu 24 Dec, 20:00 · in 0:55". */
 export const opensWords = (sign: string) => sign.replace(/^(MARKET )?CLOSED · (opens )?/, 'opens ');
 /** A number of lots: 0.5, 12, 36,000 (parts of a lot without the dust of binary fractions). */

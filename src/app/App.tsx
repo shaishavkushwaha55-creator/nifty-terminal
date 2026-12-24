@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { askRates, keptRates, moneyKey, moneyText, showMoney } from '../core/money';
 import { type ClosedTrade, SimSource } from '../core/data/SimSource';
 import type { Tick } from '../core/data/DataSource';
 import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
@@ -44,6 +45,7 @@ import { isLight } from '../chart/look';
 import { comboOf, keyOf } from './keys';
 import { ChartPanel, chartActions, type SavedLayouts } from './ChartPanel';
 import { Dock } from './Dock';
+import { Clocks } from './Clocks';
 import { SettingsDialog } from './SettingsDialog';
 import { createPortal } from 'react-dom';
 import { ContextMenu, type MenuItem } from './ContextMenu';
@@ -368,6 +370,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     }
   }, [cups]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ws, setWs] = useState<Place>('trade'), [find, setFind] = useState(false);      // find: the search window (0.53.0)
+  // amounts as he reads them: his currency, in full or in words (0.55.0). While a market in $ is on the screen, its $ are worth what they are worth there.
+  const [rates, setRates] = useState(keptRates), money = settings.money, market$ = ws === 'trade' ? src.fx?.rate ?? null : null; useMemo(() => showMoney(money, rates, market$), [money, rates, market$]);
+  useEffect(() => { const c = money?.cur; if (!c || c === 'INR' || money?.own?.[c] || (rates && Date.now() - rates.at < 12 * 3_600_000)) return; let live = true; void askRates().then(r => { if (live && r) setRates(r); }); return () => { live = false; }; }, [money, rates]);
   // drawing tools (one set per market; saved one row per drawing)
   const wk = worldKey(world.seed, world.createdAt);
   const { ds, version: dsVersion, ready: dsReady, applyRemote: applyRemoteDrawing, applyFolders } = useDrawings(store, wk);
@@ -900,13 +905,13 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       )}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={() => openSettings()}>Open Settings</button></div>}
-      {ws === 'journal' && <JournalView st={jst} onSt={setJst} store={store} notes={notes} real={real} sim={picks} cups={cupsBook} here={here} signed={!!account} phone={narrow && winW <= 760}
+      {ws === 'journal' && <JournalView st={jst} onSt={setJst} store={store} notes={notes} real={real} sim={picks} cups={cupsBook} here={here} signed={!!account} phone={narrow && winW <= 760} look={settings.journal?.look} onLook={look => update({ ...settings, journal: { ...settings.journal, look } })}
         charges={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })} download={(n, t, m) => void download(n, t, m)} say={(text, act) => setToast({ text, act })}
         canReplay={w => w === wk} onReplay={(_, id) => { const t = rp.book.trades.find(x => x.id === id); if (t && rp.openSaved(t.replay)) setWs('trade'); }} />}
       {ws === 'real' && <RealView id={settings.real?.last ?? null} favs={settings.real?.favs ?? []} onFavs={favs => update({ ...latest.current, real: { ...latest.current.real, favs } })} onOpen={openReal} onBack={() => setWs('trade')} back={`${def.name} ${multi ? 'MULTI' : 'SIM'}`} onNifty={() => goMarket('nifty')} zone={settings.zone ?? HOME_ZONE} dark={!isLight(pal.bg)} bg={pal.bg} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={ws !== 'trade'}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
-        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
+        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} money={moneyKey()} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : session} onOpenNow={openNow} src={view} multi={mpLabel}
           marks={marks} replay={rp} behind={{ spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following ? { speed: followSpeed, heard } : null}
           onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}
@@ -936,7 +941,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq}
           risk={riskPrefs} openTab={dockOpenTab} />}
       </main>
-      <footer className="statusbar" hidden={ws === 'real'}>
+      <footer className={'statusbar' + (ws === 'real' ? ' only' : '')}>{ws === 'real' ? <><span className="muted">Real charts, only to look at. Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : <>
         <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
         {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
         <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
@@ -945,12 +950,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {arena && arena.ms !== undefined && multi?.status !== 'error' && <span className="pill open" title="This competition runs on the live server: the time that a message needs to get there and back">Live server{arena.ms == null ? '' : ` · ${arena.ms} ms`}</span>}
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         {!rp.src && <TurnoverLine src={src} />}
-        <span className="muted">{multi ? `Shared simulated market. Not real ${def.name} data.` : `Simulated market. Not real ${def.name} data.`}</span>
-        <span className="spacer" />
-        <span className="muted">{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span>
+        <span className="muted sb-note" title={`Not real ${def.name} data`}>{multi ? `Shared simulated market. Not real ${def.name} data.` : `Simulated market. Not real ${def.name} data.`}</span>
+        <span className="muted sb-who"><span title={account ? `Signed in as ${account.profile.name} (${account.id}). Data in Google Drive` : undefined}>{account ? `Signed in as ${account.profile.name}${account.profile.name.toLowerCase() !== account.id.toLowerCase() ? ` (${account.id})` : ''}${account.profile.role === 'admin' && account.profile.version >= 3 ? ' · organizer' : ''} · Data in Google Drive` : sync ? 'Google Drive: My Drive › NIFTY_Terminal' : boot.drive ? 'Google Drive: not connected' : 'Google Drive: open the terminal inside Claude to sync'}</span></span></>}
+        <Clocks prefs={settings.clocks} onChange={clocks => update({ ...latest.current, clocks })} />
       </footer>
       {menu && menuItems.length > 0 && <ContextMenu key={menu.x + ':' + menu.y} x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
-      {toast && createPortal(<div className="toast" role="status"><span>{toast.text}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
+      {toast && createPortal(<div className="toast" role="status"><span>{moneyText(toast.text)}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
       {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
       {pack && <Front><ImportTools pack={pack} presets={presets} ready={presetsReady} id={account?.id ?? 'this terminal'} onImport={importTools} onClose={() => setPack(null)} /></Front>}
       {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
@@ -962,7 +967,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showModes && <ModeDialog mode={mode} real={ws === 'real'} onSearch={openSearch} onReal={() => setWs('real')} multi={multiStatus} market={!multi && !rp.src ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: goMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onCup={h => { setShowModes(false); setWs('trade'); if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} onComp={() => { setShowModes(false); openAbout(); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} cups={cups} first={about ?? hello?.id ?? null} here={arena?.mp.id ?? null} master={isOrganizer} onCups={l => onCups?.(l)} onOpen={openArena} onMaster={id => { setAbout(id ?? null); setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
-      {showSettings && <SettingsDialog def={def} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} cupTime={arena?.master && arena.view.st !== 'ended' ? <><h3>Multiplayer: time of {arena.name}</h3><p className="note tight">For all players in the same moment.</p><CupTime feed={arena} /></> : undefined} trades={src.closedTrades().length}
+      {showSettings && <SettingsDialog def={def} rates={rates} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rp.src ? 'replay' : null} cupTime={arena?.master && arena.view.st !== 'ended' ? <><h3>Multiplayer: time of {arena.name}</h3><p className="note tight">For all players in the same moment.</p><CupTime feed={arena} /></> : undefined} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
   );

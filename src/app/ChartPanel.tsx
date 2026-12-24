@@ -41,7 +41,7 @@ interface Props {
   feed: ChartFeed; pal: ChartPalette; chart: SettingsV2['chart']; tickKey: number;
   playing: boolean; speed: number; live: boolean; session: SessionInfo; onOpenNow: () => void; src: SimSource;
   /** A break with a countdown between two sessions of SIM, or none (0.35.1). */
-  timer: boolean; /** the time zone of all times on the screen (0.39.0) */ zone: string; onZone: (zone: string) => void; onTimer: (on: boolean) => void;
+  timer: boolean; /** the time zone of all times on the screen (0.39.0) */ zone: string; /** changes when amounts are written another way (0.55.0) */ money: string; onZone: (zone: string) => void; onTimer: (on: boolean) => void;
   /** Multiplayer (0.21.0): the gatekeeper runs the market on the real clock, so there is no play, pause or speed. */
   multi?: { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } | null;
   /** This device follows the market of another one (0.27.1): its state instead of play, speed and +1 min, which would move only this screen's copy. */
@@ -156,7 +156,7 @@ export function ChartPanel(p: Props) {
       let pnl: number | null = null;
       if (linked) {
         const ps = positions.find(x => x.type === r.c.type && (r.c.type === 'FUT' || (x.K === r.c.K && x.exp === r.c.exp)) && (x.qty > 0) === (r.c.side === 'buy'));
-        if (ps) pnl = Math.round(r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges));
+        if (ps) pnl = Math.round((r.c.type === 'FUT' ? ps.pnl : openPnl(ps, p.risk.charges)) * 100) / 100;
       } else if (pr.started) pnl = pnlAt(r, r.c.type === 'FUT' ? m.spot : m.prem(r.c, m.spot, m.now), p.risk.charges, m.rates);
       out.push({ id: d.id, pid: d.patch.pid, side: geo.side, contract: contractText(r.c, m.name).replace(' · Buy', '').replace(' · Sell', ' sell'), lots: r.lots,
         pending: !pr.started, away: Math.abs(m.spot - geo.en), decided: pr.decided, favPct: pr.favPct, advPct: pr.advPct, nowPct: pr.nowPct,
@@ -383,7 +383,7 @@ export function ChartPanel(p: Props) {
     }
   };
 
-  useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal, p.zone]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.setPalette(p.pal); }, [p.pal, p.zone, p.money]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const common = { look: lookOf(p.chart.look), inds, vol: p.chart.volume, vwap: p.chart.vwap, xray: p.chart.xray && bots, heat: !!p.chart.heat && flow, magnet: p.chart.magnet, magnetMode: magnetModeOf(p.chart) };
     charts.current[0]?.set({ ...viewOf(0), ...common });

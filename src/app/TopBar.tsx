@@ -1,4 +1,5 @@
-import { f2, inr, pct, inrWords } from './format';
+import { amountWords } from '../core/money';
+import { f2, inr, pct } from './format';
 import { FindButton } from './Search';
 import type { SaveSign } from './saveSign';
 
@@ -54,7 +55,7 @@ export function TopBar({ spot, change, paperBalance, save, onSave, onSettings, b
           <button className={multi && !real ? 'on multi' : multiOn || multi ? '' : 'off'} aria-pressed={multi && !real} onClick={() => (real && multi ? onWorkspace('trade') : multiOn && !multi ? onMode?.('multi') : onModes())}
             title={multi ? 'You are here. Click: all markets and competitions' : multiOn ? 'The shared Multiplayer market: the same simulated market for every player' : 'No Multiplayer market is open for you yet. Click for details.'}>MULTI</button>
         </div>
-        {paperBalance != null && !real && <span className="chip paper" title={equity ? 'Equity: your balance and the open position at the price now (simulated money)' : replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono" title={inr(paperBalance)}>{Math.abs(paperBalance) >= 1e7 ? inrWords(paperBalance) : inr(paperBalance)}</b></span>}
+        {paperBalance != null && !real && <span className="chip paper" title={equity ? 'Equity: your balance and the open position at the price now (simulated money)' : replay ? 'Balance of this replay\'s practice account' : 'Paper trading balance (simulated money)'}><span className="muted">{replay ? 'Replay' : 'Paper'}</span> <b className="mono" title={inr(paperBalance)}>{amountWords(paperBalance, 1e7)}</b></span>}
         <button type="button" className={'chip small save ' + (save.tone === 'ok' ? '' : save.tone === 'wait' ? 'waits' : 'warn')} title={save.tip} aria-label={save.text + '. Where your data is saved'} onClick={onSave}>
           <span className={'dot ' + save.tone} aria-hidden="true" /><span className="save-text">{save.text}</span>
         </button>

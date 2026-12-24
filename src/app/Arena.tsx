@@ -1,6 +1,7 @@
 // Competitions (0.30.0), what a player sees: the small sign in the top bar, the window to join one, the line under the top bar, and
 // the two side-panel tabs Ranking (with news, where the money went) and Desk (the tools of institutional and control roles).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { moneyText } from '../core/money';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
 import { isNews, runsFirst } from '../core/arena/cups';
 import type { PastItem } from '../core/arena/keeper';
@@ -107,7 +108,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
               {!h.ask && !h.codeOn && !master && <p className="note">This competition takes no new players at the moment.</p>}
             </>)}
           </>) : (<section className="comp-box"><h3>No competition is running now</h3>{master ? <><p>You can start one at any time, day or night. Everybody trades in the same simulated market.</p><button className="btn primary" onClick={() => onMaster()}>Create a competition</button></> : <p>When the Master starts one, a small sign appears in the top bar.</p>}</section>)}
-          {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>}
+          {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.msg ?? '')}</p>}
           <h3>Past competitions</h3>
           {!past ? <p className="note">Loading…</p> : !past.length ? <p className="note">None yet. Finished competitions stay here with their ranking and your trades.</p> : (
             <ul className="comp-past">{past.map(p => <li key={p.id}><div><b>{p.name}</b><br /><small className="muted">{p.market ? MARKETS[p.market].name + ' · ' : ''}{day(p.ended)} · {p.players} players{p.winners.length ? ` · best: ${p.winners.map(w => `${w.name} ${ret(w.ret)}`).join(', ')}` : ''}</small></div><button className="btn small" onClick={() => void openRec(p.id)}>Open</button></li>)}</ul>)}
@@ -204,7 +205,7 @@ export function DeskTab({ feed, only }: { feed: ArenaFeed; only?: 'role' }) {
   const t = (a?.tool ?? {}) as OldTools, mm = t.mm, [gap, setGap] = useState(String(mm?.gap ?? 4)), [size, setSize] = useState(String(mm?.size ?? scaled(10, feed.mp.market, feed.mp.fx?.lot))), [levels, setLevels] = useState(String(mm?.levels ?? 2)), [max, setMax] = useState(String(mm?.max ?? scaled(100, feed.mp.market, feed.mp.fx?.lot))), [lean, setLean] = useState(mm?.lean ?? true);
   useEffect(() => { if (!msg) return; said.current?.scrollIntoView({ block: 'nearest' }); if (!msg.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
   /** The answer stands right below the button that was pressed (before, at the top of the panel: out of sight on a phone). */
-  const say = (k: string) => msg?.k === k && <p ref={said} className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.msg}</p>;
+  const say = (k: string) => msg?.k === k && <p ref={said} className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.msg ?? '')}</p>;
   if (!role || !ROLES[role].tools.length) return only ? null : <section className="card"><p className="note">Your role has no tools of its own.</p></section>;
   const R = feed.roles[role], v = feed.view, like = (n: number) => scaled(n, feed.mp.market, feed.mp.fx?.lot), last = feed.src.tick().spot, fut = (a?.state.pos.FUT as { q: number; avg: number } | undefined), held = fut ? fut.q / feed.mp.lot : 0;
   const go = async (m: Record<string, unknown>, key: string) => { if (busy) return; setBusy(key); setMsg(null); const r = await feed.send({ a: 'tool', ...m }); setMsg({ ...r, k: key }); setBusy(''); };

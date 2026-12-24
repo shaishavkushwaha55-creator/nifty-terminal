@@ -19,6 +19,7 @@ export interface Notes {
   /** Every review that was read, by its path. */ all: Record<string, JournalEntryV1 | undefined>;
   /** Everything that was asked for is here. */ loaded: boolean; msg: string;
   edit: (path: string, patch: Partial<JournalEntryV1>) => void;
+  /** Many at once (0.55.0): one redraw. */ editAll: (list: [path: string, patch: Partial<JournalEntryV1>][]) => void;
   /** With the trade it belongs to. Gives what was there, for an Undo. */ remove: (path: string) => JournalEntryV1 | undefined;
   /** The reviews of one account: journal/paper/<market>/, journal/replay/<market>/. */ of: (prefix: string) => Journal;
   /** Live sync: takes a review that changed on another device; false when the path is not a review. */
@@ -60,11 +61,10 @@ export function useNotes(store: Store, first: string[], all: boolean): Notes {
     })().catch(() => { if (live) setMsg('Your reviews could not be read. Reload the page.'); });
     return () => { live = false; };
   }, [store, want, put, ready]);
-  const edit = useCallback((path: string, patch: Partial<JournalEntryV1>) => {
-    if (!ready(path)) { setMsg('Your reviews are still loading. Try again in a moment.'); return; }     // never over a review that was not read yet
-    put({ ...now.current, [path]: { ...(now.current[path] ?? JOURNAL_ENTRY.defaults()), ...patch, tradeId: noOf(path) } });
-    pending.current[path] ??= setTimeout(() => void flushOne(path), 400); setMsg('Saving…');
-  }, [put, flushOne, ready]);
+  const editAll = useCallback((list: [string, Partial<JournalEntryV1>][]) => {
+    if (!list.length) return; if (!list.every(x => ready(x[0]))) { setMsg('Your reviews are still loading. Try again in a moment.'); return; }     // never over a review that was not read yet
+    const m = { ...now.current }; for (const [path, patch] of list) { m[path] = { ...(m[path] ?? JOURNAL_ENTRY.defaults()), ...patch, tradeId: noOf(path) }; pending.current[path] ??= setTimeout(() => void flushOne(path), 400); } put(m); setMsg('Saving…');
+  }, [put, flushOne, ready]), edit = useCallback((path: string, patch: Partial<JournalEntryV1>) => editAll([[path, patch]]), [editAll]);
   const remove = useCallback((path: string) => {
     const was = now.current[path], t = pending.current[path]; if (t != null) { clearTimeout(t); delete pending.current[path]; } if (!was) return undefined;
     const { [path]: _, ...rest } = now.current; put(rest); void store.remove(path).catch(() => setMsg('Could not remove the review')); return was;
@@ -81,5 +81,5 @@ export function useNotes(store: Store, first: string[], all: boolean): Notes {
     const entries: Entries = {}; for (const [p, e] of Object.entries(map)) if (e && p.startsWith(prefix)) entries[noOf(p)] = e;
     const j: Journal = { entries, loaded: here, msg, edit: (id, patch) => edit(prefix + id, patch) }; cache.current.set(prefix, { all: map, loaded: here, j }); return j;
   }, [map, msg, edit, readN]); // eslint-disable-line react-hooks/exhaustive-deps
-  return useMemo(() => ({ all: map, loaded, msg, edit, remove, of, applyRemote }), [map, loaded, msg, edit, remove, of, applyRemote]);
+  return useMemo(() => ({ all: map, loaded, msg, edit, editAll, remove, of, applyRemote }), [map, loaded, msg, edit, editAll, remove, of, applyRemote]);
 }

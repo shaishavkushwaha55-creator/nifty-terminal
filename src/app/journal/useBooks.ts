@@ -17,6 +17,9 @@ import { REPLAY, replayPrefix, worldPath, type SimWorldV2 } from '../../core/sto
 import { replayBook, replayJournalPrefix } from '../../core/replayJournal';
 import { drawingsPrefix } from '../../chart/drawings';
 import { BOOK_SETUP, CUP_TRADES, REAL_MONTH, SIM_PICKS, cupsPrefix, isMarked, isOpen, mergeMonth, monthPath, picksPrefix, pickKey, realNotes, realPrefix, rowOfReal, rowOfSim, setupPath, type BookSetup, type CupTrades, type Expiries, type RealMonth, type RealTrade, type Row, type SimPicks } from '../../core/book';
+import { shownMoney } from '../../core/money';
+import { MAIN, pfOf, type Portfolio } from '../../core/portfolio';
+import { TRADE_FILE, filesPrefix, mergeFile, unlisted, type TradeFile } from '../../core/tradeFiles';
 import type { Notes } from '../useJournal';
 
 const readAll = async <T,>(store: Store, def: DocDef<T>, prefix: string): Promise<Record<string, T>> => { const out: Record<string, T> = {}; for (const p of await store.list(prefix)) out[p] = (await loadDoc(store, def, p)).data; return out; };
@@ -32,17 +35,20 @@ function useDocs<T>(store: Store, def: DocDef<T>, prefix: string, on: boolean) {
     readAll(store, def, prefix).then(d => { if (!live) return; have.current.read.add(prefix); put({ ...d, ...now.current }); setGot(prefix); setMsg(''); }, () => { if (live) setMsg('This journal could not be read. Reload the page.'); }); return () => { live = false; };
   }, [store, def, prefix, on, put, ready]);
   const save = useCallback((path: string, d: T) => { put({ ...now.current, [path]: d }); return saveDoc(store, def, path, d).then(() => setMsg(''), () => setMsg('Could not be saved on this device.')); }, [store, def, put]), loaded = on && got === prefix;
-  return useMemo(() => ({ docs, now, ready, loaded, msg, save, put }), [docs, ready, loaded, msg, save, put]);
+  const drop = useCallback((path: string) => { const { [path]: _, ...rest } = now.current; put(rest); void store.remove(path).catch(() => setMsg('Could not be removed on this device.')); }, [store, put]);
+  return useMemo(() => ({ docs, now, ready, loaded, msg, save, put, drop }), [docs, ready, loaded, msg, save, put, drop]);
 }
 
 // ---------------------------------------------------------------- Real Trades
 export interface RealBook {
   trades: RealTrade[]; loaded: boolean; msg: string; setup: BookSetup; change: (p: Partial<BookSetup>) => void;
   /** Adds and changes trades, and removes others (by number). */ put: (list: RealTrade[], gone?: number[]) => void;
+  /** The files that brought trades, the newest first (0.55.0, core/tradeFiles.ts). */ files: TradeFile[]; keepFile: (f: TradeFile) => void; dropFile: (f: TradeFile) => void;
   applyRemote: (path: string, data: unknown) => boolean;
 }
+const filePath = (f: TradeFile) => filesPrefix + f.id;
 export function useReal(store: Store, on: boolean): RealBook {
-  const D = useDocs<RealMonth>(store, REAL_MONTH, realPrefix, on), [setup, setSetup] = useState<BookSetup>(BOOK_SETUP.defaults()), setupNow = useRef(setup);
+  const D = useDocs<RealMonth>(store, REAL_MONTH, realPrefix, on), F = useDocs<TradeFile>(store, TRADE_FILE, filesPrefix, on), [setup, setSetup] = useState<BookSetup>(BOOK_SETUP.defaults()), setupNow = useRef(setup);
   useEffect(() => { if (!on) return; let live = true; loadDoc(store, BOOK_SETUP, setupPath).then(d => { if (live) { setupNow.current = d.data; setSetup(d.data); } }).catch(() => undefined); return () => { live = false; }; }, [store, on]);
   const change = useCallback((p: Partial<BookSetup>) => { const s = { ...setupNow.current, ...p }; setupNow.current = s; setSetup(s); void saveDoc(store, BOOK_SETUP, setupPath, s).catch(() => undefined); }, [store]);
   // one trade, one row, also when two devices filed it under two months
@@ -53,12 +59,20 @@ export function useReal(store: Store, on: boolean): RealBook {
     for (const t of list) { const x = of(monthPath(t.at0)); x.trades.push({ ...t, saved: at }); delete x.gone[t.id]; }
     for (const [p, m] of Object.entries(next)) { m.trades.sort((a, b) => a.at0 - b.at0 || a.id - b.id); for (const [id, t] of Object.entries(m.gone)) if (at - t > 90 * 86_400_000) delete m.gone[id]; void D.save(p, m); }
   }, [D]);
+  const files = useMemo(() => Object.values(F.docs).filter(f => f.id > 0).sort((a, b) => b.id - a.id), [F.docs]), keepFile = useCallback((f: TradeFile) => { void F.save(filePath(f), f); }, [F]), dropFile = useCallback((f: TradeFile) => F.drop(filePath(f)), [F]);
+  // files that 0.54.0 read stand in no list: they get their place in it once, when the Journal is opened. What another device read only just now is on its way with its name.
+  const listed = useRef<Store | null>(null), all = useRef(trades); all.current = trades;
+  useEffect(() => { if (!D.loaded || !F.loaded || listed.current === store) return; listed.current = store; for (const f of unlisted(all.current, Object.values(F.now.current), Date.now())) if (Date.now() - f.id > 600_000) void F.save(filePath(f), f); }, [D, F, store]);
   const applyRemote = useCallback((path: string, data: unknown) => {
+    if (path.startsWith(filesPrefix)) {
+      if (!F.ready(filesPrefix)) return true; const mine = F.now.current[path]; if (!data) { const { [path]: _, ...rest } = F.now.current; F.put(rest); return true; }
+      const theirs = { ...TRADE_FILE.defaults(), ...(data as TradeFile) }, f = mine && !theirs.name && mine.name ? mergeFile(mine, theirs) : theirs; F.put({ ...F.now.current, [path]: f }); if (f !== theirs) void F.save(path, f); return true;
+    }
     if (path === setupPath) { if (data) { const s = { ...BOOK_SETUP.defaults(), ...(data as BookSetup) }; setupNow.current = s; setSetup(s); } return true; } if (!path.startsWith(realPrefix)) return false; if (!D.ready(realPrefix)) return true;
     const mine = D.now.current[path], theirs = { ...REAL_MONTH.defaults(), ...((data as RealMonth | null) ?? {}) }, m = mine ? mergeMonth(mine, theirs) : theirs; D.put({ ...D.now.current, [path]: m });
     if (mine && data && JSON.stringify(m.trades) !== JSON.stringify(theirs.trades)) void D.save(path, m); return true;                  // both devices had something new: now both have both
-  }, [D]);
-  return useMemo(() => ({ trades, loaded: D.loaded, msg: D.msg, setup, change, put, applyRemote }), [trades, D.loaded, D.msg, setup, change, put, applyRemote]);
+  }, [D, F]);
+  return useMemo(() => ({ trades, loaded: D.loaded && F.loaded, msg: D.msg || F.msg, setup, change, put, files, keepFile, dropFile, applyRemote }), [trades, D.loaded, D.msg, F.loaded, F.msg, setup, change, put, files, keepFile, dropFile, applyRemote]);
 }
 
 // ---------------------------------------------------------------- Sim Trades
@@ -144,7 +158,11 @@ export function useCups(store: Store, gate: Gateway | null, uid: string, open: b
 
 // ---------------------------------------------------------------- rows
 const numbered = (rows: Row[]) => { [...rows].sort((a, b) => a.at1 - b.at1 || a.at0 - b.at0 || a.id - b.id).forEach((r, i) => { r.no = i + 1; }); return rows; };
-export const realRows = (trades: RealTrade[], notes: Record<string, JournalEntryV1 | undefined>): { rows: Row[]; open: RealTrade[] } => ({ rows: numbered(trades.flatMap(t => rowOfReal(t, notes[realNotes + t.id], 0) ?? [])), open: trades.filter(isOpen) });
+/** Amounts are kept in ₹; what is written is ₹ ÷ rate. A trade that was made in the money he reads in is turned so that its own amount comes out. */
+export function asRead(rows: Row[]): Row[] { const { c, rate } = shownMoney(); return c.id === 'INR' ? rows : rows.map(x => (x.cur === c.sign && x.rate > 0 && x.rate !== rate ? { ...x, gross: x.gross * rate / x.rate, fees: x.fees * rate / x.rate } : x)); }
+/** The portfolio that a trade stands in; one that was deleted on another device meanwhile: the first. */
+export const pfIn = (t: RealTrade, list: Portfolio[]) => (list.some(p => p.id === pfOf(t)) ? pfOf(t) : MAIN);
+export const realRows = (trades: RealTrade[], notes: Record<string, JournalEntryV1 | undefined>, list: Portfolio[]): { rows: Row[]; open: RealTrade[] } => ({ rows: numbered(trades.flatMap(t => { const r = rowOfReal(t, notes[realNotes + t.id], 0); return r ? { ...r, pf: pfIn(t, list) } : []; })), open: trades.filter(isOpen) });
 /** live: the accounts on the screen, whose trades are newer than the copies that were kept. */
 export function simRows(docs: Record<string, SimPicks>, live: Source[], notes: Record<string, JournalEntryV1 | undefined>): Row[] {
   const out: Row[] = [];

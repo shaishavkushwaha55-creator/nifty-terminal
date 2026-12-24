@@ -1,6 +1,7 @@
 // The trading panel of a market priced in dollars (0.43.0; the owner's document of 22 Dec 2026, 16:01, section 7). NIFTY's panel (TradePanel) stays as it is.
 // Lots from 0.1; target and stop as a price, in points or in $; margin and the result in $ and ₹ before the order; the margin account in ₹ at one fixed rate.
 import { useEffect, useState } from 'react';
+import { bare, inDollars, moneyText } from '../core/money';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import type { SimSource } from '../core/data/SimSource';
 import type { DrawingSet } from '../chart/drawings';
@@ -97,23 +98,23 @@ export function FxPanel({ src, tickKey, canTrade, chargesInPnl, onCharges, ds, o
               <input className="mono" inputMode="decimal" aria-labelledby="fx-lots" value={lots} aria-invalid={!okLots || undefined} onFocus={e => e.target.select()} onChange={e => setLots(e.target.value.replace(/[^\d.]/g, '').slice(0, 7))} />
               <button type="button" aria-label="More lots" onClick={() => setLots(String(Math.min(fx.max, snap((n || 0) + fx.step))))}>+</button></span></div>
             {waits ? <label>{type === 'LMT' ? 'Limit price' : 'Stop price'}<input className="mono" inputMode="decimal" value={price} onFocus={e => e.target.select()} onChange={e => setPrice(e.target.value.replace(/[^\d.]/g, ''))} /></label>
-              : <p className="note tight fx-one">1 lot = {usdText(fx.usd)} a point<br /><span className="mono">{inr(fx.value * (L || 1))}</span> a point for {L ? lotsWord(L) : '1 lot'}</p>}
+              : <p className="note tight fx-one">1 lot = {usdText(fx.usd)} a point{(!inDollars() || (L && L !== 1)) && <><br /><span className="mono">{inDollars() ? usdText(fx.usd * (L || 1)) : inr(fx.value * (L || 1))}</span> a point for {L ? lotsWord(L) : '1 lot'}</>}</p>}
           </div>
           <div className="fx-exits"><div className="fx-exits-head"><span>Target and stop</span><div className="seg small" role="group" aria-label="Target and stop in">{UNITS.map(([u, l, tip]) => <button key={u} type="button" className={unit === u ? 'on' : ''} aria-pressed={unit === u} title={tip} onClick={() => setUnit(u)}>{l}</button>)}</div></div>
             {field('tp', 'TP', tp, setTp, tpAt)}{field('sl', 'SL', sl, setSl, slAt)}</div>
           <AutoPatchSwitch a={autoPatch} />
           <dl className="kv est fx-est" aria-label="Before the order">
-            <dt>Margin needed</dt><dd className={'mono' + (need > acc.free + 0.5 ? ' down' : '')}>{L ? `${inr(need)} · ${usd(need / fx.rate)}` : '–'}</dd>
-            {([['At target', tpAt, 'no target'], ['At stop', slAt, 'no stop']] as const).map(([k, level, none]) => { const v = level == null || !L ? null : made(level); return <div key={k}><dt>{k}</dt><dd className={'mono ' + (v == null || only ? 'muted' : tone(v))}>{only ? 'only closes' : v == null ? none : `${usd(v, true)} · ${inr(v * fx.rate)}`}</dd></div>; })}
+            <dt>Margin needed</dt><dd className={'mono' + (need > acc.free + 0.5 ? ' down' : '')}>{L ? (inDollars() ? usd(need / fx.rate) : `${inr(need)} · ${usd(need / fx.rate)}`) : '–'}</dd>
+            {([['At target', tpAt, 'no target'], ['At stop', slAt, 'no stop']] as const).map(([k, level, none]) => { const v = level == null || !L ? null : made(level); return <div key={k}><dt>{k}</dt><dd className={'mono ' + (v == null || only ? 'muted' : tone(v))}>{only ? 'only closes' : v == null ? none : inDollars() ? usd(v, true) : `${usd(v, true)} · ${inr(v * fx.rate)}`}</dd></div>; })}
             {fx.fee > 0 && <><dt>Commission</dt><dd className="mono">{usd(fx.fee * L)} now{closes ? '' : ` · ${usd(2 * fx.fee * L)} with the exit`}</dd></>}
           </dl>
           <p className="note tight">{closes ? `This order closes ${closes === Math.abs(had) ? 'your' : `${closes} of your`} ${had > 0 ? 'long' : 'short'} ${lotsWord(Math.abs(had))}${opens ? ` and opens ${lotsWord(opens)} the other way` : ''}.` : `Free margin ${inr(acc.free)}: up to ${lotsWord(Math.max(0, most))} now.`}</p>
-          {byRisk && <p className={'note tight risk-lots' + (byRisk.inRange ? '' : ' warn-t')}><span>By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{lotsWord(byRisk.lots)}</b>, loss {inr(byRisk.risk)} at the stop{byRisk.bind === 'paise' ? ' (limited by the margin)' : ''}{byRisk.inRange ? '' : ' · outside your range'}</span>{byRisk.lots >= fx.min && byRisk.lots !== n && <button type="button" className="btn small" onClick={() => setLots(String(byRisk.lots))}>Use {byRisk.lots}</button>}</p>}
+          {byRisk && <p className={'note tight risk-lots' + (byRisk.inRange ? '' : ' warn-t')}><span>By your risk {inr(risk.minLoss)}–{bare(risk.maxLoss)}: <b>{lotsWord(byRisk.lots)}</b>, loss {inr(byRisk.risk)} at the stop{byRisk.bind === 'paise' ? ' (limited by the margin)' : ''}{byRisk.inRange ? '' : ' · outside your range'}</span>{byRisk.lots >= fx.min && byRisk.lots !== n && <button type="button" className="btn small" onClick={() => setLots(String(byRisk.lots))}>Use {byRisk.lots}</button>}</p>}
           {day.on && <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">Today: <b className={'mono ' + tone(day.pnl)}>{inr(day.pnl)}</b>{dayLimits.maxLoss > 0 && <> of −{inr(dayLimits.maxLoss)}</>}{dayLimits.maxTrades > 0 && <> · <b className="mono">{day.trades}</b> of {dayLimits.maxTrades} trades</>}{(day.lossHit || day.tradesHit) && <> · <b>limit reached</b></>}</p>}
-          {ask && <div className="guard-ask" role="alertdialog" aria-label="Daily limit reached"><p>{ask} Your rule says stop for today.</p><div className="row-gap tight"><button type="button" className="btn primary" onClick={() => { setAsk(null); setMsg({ ok: true, text: 'Stopped for today. Your limit worked.' }); }}>Stop for today</button><button type="button" className="btn danger" onClick={() => place(true)}>Place anyway</button></div></div>}
+          {ask && <div className="guard-ask" role="alertdialog" aria-label="Daily limit reached"><p>{moneyText(ask)} Your rule says stop for today.</p><div className="row-gap tight"><button type="button" className="btn primary" onClick={() => { setAsk(null); setMsg({ ok: true, text: 'Stopped for today. Your limit worked.' }); }}>Stop for today</button><button type="button" className="btn danger" onClick={() => place(true)}>Place anyway</button></div></div>}
           <button type="button" className={'btn place ' + (side > 0 ? 'buy' : 'sell')} disabled={sending} onClick={() => place()}>{sending ? 'Sending… ' : ''}{side > 0 ? 'Buy' : 'Sell'} {lotsWord(L)} · {type === 'MKT' ? 'market' : `${type === 'LMT' ? 'limit' : 'stop'} ${at > 0 ? px(at) : ''}`}</button>
         </fieldset>
-        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
       </section>
 
       <PositionsCard t={trades} arena={arena} charges={chargesInPnl} sending={sending} onChanged={() => onTraded?.()} />

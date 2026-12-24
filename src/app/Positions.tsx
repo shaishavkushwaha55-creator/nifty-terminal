@@ -1,6 +1,7 @@
 // The Positions card (Trade tab, and the panel of players with a role): what is held, its result, target and stop, and every way out of it.
 // For players with a role also: turn a futures position round, and a stop that follows the price (0.37.0).
 import { useState } from 'react';
+import { inDollars, moneyText } from '../core/money';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { openPnl } from '../core/calc/pnl';
 import { ExitBoxes } from './ExitBoxes';
@@ -24,7 +25,7 @@ export function PositionsCard({ t, arena, charges, sending = false, onChanged }:
       {!list.length ? <p className="note">No open positions.</p> : list.map(p => (
         <div className="t-row" key={p.key}>
           <div><b>{p.name}</b><br /><small className="muted mono">{p.qty > 0 ? 'Long' : 'Short'} {lotsWord(Math.abs(p.lots))} · {f2(p.avg)} → {f2(p.ltp)}</small><br /><PatchToggle t={t} x={p} onSay={say} onChanged={onChanged} /></div>
-          <div className="t-right" title={fx ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty} lots × ${usdText(fx.usd)} = ${usd(p.usd ?? 0)}; ₹${fx.rate} for one $${charges && fx.fee ? `; after commission ${inr(openPnl(p, true))}` : ''}` : p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span>{p.usd != null && <><br /><small className={'mono ' + tone(p.usd)}>{usd(p.usd, true)}</small></>}<br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
+          <div className="t-right" title={fx ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty} lots × ${usdText(fx.usd)} = ${usd(p.usd ?? 0)}; ₹${fx.rate} for one $${charges && fx.fee ? `; after commission ${inr(openPnl(p, true))}` : ''}` : p.type === 'FUT' ? `(${f2(p.ltp)} − ${f2(p.avg)}) × ${p.qty.toLocaleString('en-IN')}${charges ? `; after charges ${inr(openPnl(p, true))}` : ''}` : undefined}><span className={'mono ' + tone(row(p))}>{inr(row(p))}</span>{p.usd != null && !inDollars() && <><br /><small className={'mono ' + tone(p.usd)}>{usd(p.usd, true)}</small></>}<br /><small className={'mono ' + tone(p.pts)} title={p.type === 'FUT' ? 'Points' : 'Premium points'}>{p.type === 'FUT' ? 'pts' : 'prem'} {sgn(p.pts)}</small></div>
           <ExitControl key={'e' + p.key + (p.n ?? '')} t={t} x={p} disabled={sending} onSay={say} onChanged={onChanged} />
           <Filling t={t} x={p} onSay={say} onChanged={onChanged} />
           <ExitBoxes key={p.key + (p.n ?? '')} t={t} x={p} onSay={say} onChanged={onChanged} />
@@ -32,7 +33,7 @@ export function PositionsCard({ t, arena, charges, sending = false, onChanged }:
         </div>
       ))}
       <ExitAll t={t} positions={list.length} waiting={waiting} onSay={say} onChanged={onChanged} />
-      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+      {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
     </section>
   );
 }

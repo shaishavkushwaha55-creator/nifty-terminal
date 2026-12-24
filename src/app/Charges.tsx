@@ -1,8 +1,9 @@
 // What a trade costs beside its price (0.41.0): before an order is sent, in the trade history, and the rates that the Master of a competition sets.
 import { useState } from 'react';
+import { amount } from '../core/money';
 import { FEE_NAMES, NSE_RATES, RATE_FIELDS, addFees, fillFees, readRates, sameRates, sumFees, type ChargeRates, type Rates } from '../core/calc/charges';
 
-const money = (v: number) => '₹' + (Math.round(v * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v: number) => amount(v, { fine: true });
 /** 0.0000183 → "0.00183" (a share of the value, written in %). */
 const pct = (v: number) => String(Math.round(v * 1e10) / 1e8);
 

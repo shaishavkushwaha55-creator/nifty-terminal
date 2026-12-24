@@ -1,4 +1,5 @@
 // Side panel › Trade (R4): paper order ticket, positions, open orders and closed trades. SIM only.
+import { bare, moneyText } from '../core/money';
 import type { ArenaFeed } from '../core/arena/ArenaFeed';
 import { marginOf } from '../core/arena/margin';
 import { myPrices } from './Arena';
@@ -220,7 +221,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
           <AutoPatchSwitch a={autoPatch} />
           {riskLots && (
             <p className={'note tight risk-lots' + (riskLots.inRange ? '' : ' warn-t')}>
-              <span>By your risk {inr(risk.minLoss)}–{inr(risk.maxLoss).replace('₹', '')}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>
+              <span>By your risk {inr(risk.minLoss)}–{bare(risk.maxLoss)}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
@@ -234,7 +235,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
             </p>)}
           {guardAsk && (
             <div className="guard-ask" role="alertdialog" aria-label="Daily limit reached">
-              <p>{guardAsk} Your rule says stop for today.</p>
+              <p>{moneyText(guardAsk)} Your rule says stop for today.</p>
               <div className="row-gap tight">
                 <button className="btn primary" onClick={() => { setGuardAsk(null); setMsg({ ok: true, text: 'Stopped for today. Your limit worked.' }); }}>Stop for today</button>
                 <button className="btn danger" onClick={() => place(true)}>Place anyway</button>
@@ -242,7 +243,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
             </div>)}
           <button className={'btn place ' + (side > 0 ? 'buy' : 'sell')} disabled={sending} onClick={() => place()}>{sending ? 'Sending… ' : ''}{sideWord(side)} {lotsWord(lotN > 0 ? lotN : 0)} · {kind === 'FUT' ? 'FUT' : `${strike.toLocaleString('en-IN')} ${kind}`}</button>
         </fieldset>
-        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{msg.text}</p>}
+        {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
       </section>
 
       {!replay && <OrderBook src={src} contract={inst} name={kind === 'FUT' ? 'Futures' : `${strike.toLocaleString('en-IN')} ${kind}`} order={otype === 'MKT' && lotN > 0 ? { side, lots: lotN } : null}
