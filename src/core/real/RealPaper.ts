@@ -90,7 +90,7 @@ export class RealPaper {
   /** ₹ that sold options tie up: each on its own, with the rule of the competitions (NIFTY 10% against it, and 2% of the value). */
   margin(): number { let sum = 0; for (const p of Object.values(this.A.pos) as any[]) if (p.q < 0) sum += this.unit(p.inst) * -p.q; for (const o of this.A.orders) if (!o.exit && o.side < 0) sum += this.unit(o.inst) * Math.max(0, o.qty - Math.max(0, this.A.pos[this.mk.ikey(o.inst)]?.q ?? 0)); return sum; }
   /** … for one unit. */
-  unit(i: { type: 'CE' | 'PE'; K: number; exp: number }): number { return marginOf({ K: i.K, type: i.type, prem: this.mk.quote(i).bid, value: S => this.mk.premAt(i, S, this.mk.S.cursor).p }, this.mk.spot()); }
+  unit(i: { type: 'CE' | 'PE'; K: number; exp: number }): number { return marginOf({ K: i.K, type: i.type, prem: this.mk.quote(i).bid, value: S => this.mk.worthIf(i, S) }, this.mk.spot()); }
   /** Free for new trades, ₹. */
   free(): number { return freeCash(this.A) - this.margin(); }
 
@@ -144,10 +144,10 @@ export class RealPaper {
     for (const x of pts) { s = x; const v = A.ver; check(A, view, Math.max(was, s), Math.min(was, s)); was = s; if (A.ver !== v) { const born = A.orders.filter((o: any) => o.at == null); for (const o of born) o.at = t0 + MIN; if (born.length) { late.push(...born); A.orders = A.orders.filter((o: any) => !born.includes(o)); } } }
     A.orders = [...A.orders, ...late]; tidy(A); this.stamp(t0 + MIN);
   }
-  /** Half past three on the last day of an option: it is settled at what it is worth against the index. */
+  /** Half past three on the last day of an option: it is settled at what it is worth against the average of the index from 15:00 to 15:30 (0.63.0), or against its close when the minutes of that half hour are not here. */
   private expire(d: number, next: number | null): void {
     const mk = this.mk, A = this.A; if (!(Object.values(A.pos) as any[]).some(p => p.q && p.inst.exp === d) && !A.orders.some((o: any) => o.inst.exp === d)) return;
-    const l = mk.bars('D').bars.find(b => b.d === d), S = l?.c ?? next ?? mk.spot(), g = d * mk.DAY + INDEX_DAY - 1, view: PaperMarket = { spot: () => S, quote: () => ({ ltp: 0.05, bid: 0.05, ask: 0.05 }), T: e => (e <= d ? 0 : 1), over: e => e <= d, stamp: () => `${mk.dlabel(d)} 15:30`, utc: () => mk.openAt(d) + INDEX_DAY * MIN, cursor: () => g, iname: mk.iname, strict: true };
+    const l = mk.bars('D').bars.find(b => b.d === d), S = l?.c ?? next ?? mk.spot(), g = d * mk.DAY + INDEX_DAY - 1, view: PaperMarket = { spot: () => S, quote: () => ({ ltp: 0.05, bid: 0.05, ask: 0.05 }), T: e => (e <= d ? 0 : 1), over: e => e <= d, stamp: () => `${mk.dlabel(d)} 15:30`, utc: () => mk.openAt(d) + INDEX_DAY * MIN, cursor: () => g, iname: mk.iname, strict: true, settles: mk.settles };
     const others = A.orders.filter((o: any) => o.inst.exp !== d); A.orders = A.orders.filter((o: any) => o.inst.exp === d); check(A, view, S, S); A.orders = [...A.orders, ...others];
   }
   /** Charges paid so far, and the booked result before them, ₹. */

@@ -81,6 +81,29 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Undo | Naya ✓ | Galat candle par click ho jaye to wapas wahin. |
 | Aage ki candles crop karte waqt nahi dikhti | Waisa hi | Aage ka dikh gaya to test jhootha ho jata hai. Aage jaane ke liye Play, Next ya "Go to". |
 
+## Bar Replay: chhoda wahin se shuru, aur 3 logs (0.64.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Refresh, SIM, MULTI, REAL, BACKTEST ke baad replay wahin khula | Naya ✓ | Pehle save to hota tha par khulta nahi tha. Ab usi second par, paused, trades aur drawings ke saath. |
+| Replay button par window: 3 logs, Continue ya Start new | Naya ✓ | TradingView jaisa. Har instrument ke apne 3: NIFTY SIM, NAS100 SIM, har competition, asli NIFTY, BACKTEST ke NIFTY aur NAS100. |
+| Log ka naam, neeche ki neeli patti mein | Naya ✓ | "REPLAY" likha hua hata diya: wahi baat upar, chart par aur status bar mein pehle se likhi hai. Uski jagah kaam ki cheez: kaunsa log khula hai, aur dabane par baaki do. |
+| Teeno bhare hon to "All three logs are in use": kaunsa log khaali karna hai | Naya ✓ | Khud se kuch nahi mitta. Jo hata wo Older replays mein, trades Journal ke liye bache. |
+| "Resume" button | Remove ✓ | Window ne uski jagah le li. Pehle sirf aakhri replay khulta tha. |
+| "Save" button | Nahi banaya | Log khud save hota hai. Bhool jaane wala button nuksaan karta. |
+| Aakhri candle ke baad bhi date aur time | Naya ✓ | Cursor ke neeche aur axis par, chhutti aur market ke ghante dekh kar. |
+| Monthly chart par saal | Naya ✓ | Pehle neeche sirf "Aug, Aug, Aug" likha aata tha. |
+| Line ka alert usi minute mein bhi bajta hai jisme line lagayi | Theek kiya ✓ | Pehle pehla minute chup rehta tha: tez market mein alert chhoot jaata. |
+
+## BACKTEST aur REAL mein bhi average par (0.63.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| BACKTEST: "Settled at the average… So far 18,351.38" ticket aur chain mein | Naya ✓ | Wahi jagah, wahi shabd jo SIM mein hain. Har din apne time ke asli niyam se. |
+| REAL: "The exchange settles it at the average… So far about 24,085.52" | Naya ✓ | "About" isliye ki exchange shares ke trades se ginta hai, MAARG NIFTY ki candles se. |
+| BACKTEST ka pehla page: ek line ki expiry kaise settle hoti hai | Naya ✓ | Jo result dekhega usse pata ho ki kis niyam se bana hai. |
+| Paper account ka note | Badla ✓ | Pehle "index ka aakhri daam" likha tha. |
+
 ## Expiry ka settlement average par (0.62.0)
 
 | Cheez | Faisla | Kyun |

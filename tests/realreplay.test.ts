@@ -6,7 +6,7 @@ import { RealSource } from '../src/core/real/RealSource';
 import { keptBy } from '../src/core/real/kept';
 import { INDEX_DAY, makeReal } from '../src/core/real/market';
 import { TICKS } from '../src/core/sim/replay';
-import { bsFull } from '../src/core/sim/pricing';
+import { SIM_VOL, bsFull, modelOf } from '../src/core/sim/pricing';
 import { geoOf, planPatch } from '../src/core/patch';
 import { istTime, type Candle, type Contract } from '../src/core/broker/types';
 
@@ -43,7 +43,8 @@ describe('a replay of real NIFTY', () => {
 describe('options and patches in it', () => {
   it('a premium is worked out from India VIX of that day, and the patch says so', () => {
     const r = rig('2026-12-14'), x = start(r, '2026-12-17 11:07'), m = x.patchMarket(), e = r.mk.dayIndex('2026-12-22')!; expect(x.vix).toBeCloseTo(11.5, 6); expect(m.note).toBe('premium worked out from India VIX of that day (11.5)'); expect(m.expiryFor(x.rm.S.cursor)).toBe(e);
-    const t = (T('2026-12-22 15:30') - T('2026-12-17 11:07')) / 31_536e6, S = x.rm.spot(), p = bsFull(S * (1 + 0.06 * t), 24_150, t, 0.115, 'CE').p; expect(m.prem({ type: 'CE', K: 24_150, exp: e, side: 'buy' }, S, x.rm.S.cursor)).toBeCloseTo(p, 1); expect(m.balance).toBeNull(); expect(m.place).toBeUndefined(); expect(m.still).toBe(true); expect(m.greeks({ type: 'CE', K: 24_150, exp: e, side: 'buy' }, S, x.rm.S.cursor)).toMatchObject({ iv: 11.5 });
+    const t = (T('2026-12-22 15:30') - T('2026-12-17 11:07')) / 31_536e6, S = x.rm.spot(), M = modelOf(SIM_VOL), d = x.rm.now().d, m0 = x.rm.now().m, less = M.mean!(e, d, m0) / M.time(e, d, m0), p = bsFull(S * (1 + 0.06 * t), 24_150, t * less, 0.115, 'CE').p; expect(less).toBeGreaterThan(0.97); expect(less).toBeLessThan(0.99);      // settled at an average (0.63.0)
+    expect(m.prem({ type: 'CE', K: 24_150, exp: e, side: 'buy' }, S, x.rm.S.cursor)).toBeCloseTo(p, 1); expect(m.balance).toBeNull(); expect(m.place).toBeUndefined(); expect(m.still).toBe(true); expect(m.greeks({ type: 'CE', K: 24_150, exp: e, side: 'buy' }, S, x.rm.S.cursor)).toMatchObject({ iv: 11.5 });
     const ds = new DrawingSet(), g = x.rm.S.cursor, en = Math.round(S); ds.add({ id: 'p', kind: 'long', pts: [{ g, p: en }, { g: g + 60, p: en + 40 }, { g: g + 60, p: en - 20 }], patch: { pid: 'P1', contract: null, lots: null, inTrade: false }, style: {}, folder: null, hidden: false, locked: false, tfs: null, tf0: 5, created: '', updated: '' } as unknown as Drawing); const q = planPatch(geoOf('long', ds.items.p.pts), ds.items.p.patch, m, { minLoss: 20_000, maxLoss: 30_000, rr: 2, charges: true }); expect(q.lots).toBeGreaterThan(5); expect(q.tpNet).toBeGreaterThan(0); expect(q.slNet).toBeLessThan(0);
   });
   it('without India VIX it says that too', () => { const r = rig('2026-12-14'); (r.mk as any).setVix([]); const x = new RealReplay(makeBare()); expect(x.vix).toBeNull(); expect(x.patchMarket().note).toMatch(/India VIX of that day is not here/); });

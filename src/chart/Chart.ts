@@ -3,7 +3,8 @@
 // The chart reads data only through ChartFeed, so a Kite feed can replace the sim later.
 import { HeatMap, type HeatShown, type HeatView } from './heat';
 import type { Heat } from '../core/arena/flow';
-import { setSession, tfMinutes, tfName, type TF } from './timeframes';
+import { nextCandle } from './ahead';
+import { SESSION, setSession, tfMinutes, tfName, type TF } from './timeframes';
 import { INDS, IndCache, showsOn, titleOf, type Indicator } from './indicators';
 import { drawOnPrice, drawPane, lineNear, paneRange, valuesAt, type IndEnv, type LowPane } from './drawInd';
 import type { ChartPalette } from './themes';
@@ -45,6 +46,8 @@ export interface ChartFeed {
   edge?(side: 'old' | 'new'): void; still?: boolean; /** its candles have no volume: neither bars nor the VWAP can be drawn */ dry?(): boolean;
   label: string;
 }
+/** So many candles after the last one are named on the time axis. */
+const MOST_AHEAD = 3000;
 /** A price label on the axis, 18 pixels high. */
 export interface AxisTag { y: number; col: string; txt: string }
 /** Where the labels stand (0.43.0): the last price keeps its place (low: how far its label and countdown reach down), the others move just so far that they stand
@@ -282,7 +285,7 @@ export class Chart {
   private niceStep(range: number, target: number) { const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
   private timeLabel(b: FeedBar, first: boolean, coarse = false) {
     const d = this.feed.days[b.d], tf = this.st.tf, MON = this.feed.MON;
-    if (tf === 'M') return d.getMonth() === 0 ? String(d.getFullYear()) : MON[d.getMonth()];
+    if (tf === 'M') return d.getMonth() === 0 ? String(d.getFullYear()) : MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2);      // always with its year: a label at every twelfth month was "Aug" all along the axis
     if ((tf === 'D' || tf === 'W') && coarse) return MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2);
     if (tf === 'W' || tf === 'D') return (d.getDate() <= 7 && tf === 'W') || first ? MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2) : d.getDate() + ' ' + MON[d.getMonth()];
     if (b.m !== 0 && !first) return this.feed.clock(b.g); const w = wallOf(shownZone(), this.feed.utc(b.g)); return w.d + ' ' + MON[w.mo - 1];      // the day of its opening, as the player's clock shows it
@@ -292,6 +295,15 @@ export class Chart {
     const f = this.feed; if (typeof this.st.tf === 'number') { const u = f.utc(b.g); return `${WD[wallOf(shownZone(), u).wd]} ${f.date(b.g, true)}${gap}${f.clock(b.g)}`; }
     const d = f.days[b.d]; return `${WD[d.getDay()]} ${two(d.getDate())} ${MON_[d.getMonth()]} '${two(d.getFullYear() % 100)}`;
   }
+  /** Candles that are still to come (0.64.0): the time axis and the label at the cursor go on in the empty space on the right, as in TradingView. Only their time is known: the hours and the calendar of the
+   *  market say where the next ones will stand. n: how many after the last candle, from 1 on. */
+  private coming(n: number): FeedBar | null {
+    const z = this.B[this.NB - 1], f = this.feed, tf = this.st.tf; if (!z || n < 1 || n > MOST_AHEAD) return null; const c = this.ahead; if (c.feed !== f || c.g !== z.g || c.tf !== tf) this.ahead = { feed: f, g: z.g, tf, l: [] };
+    const l = this.ahead.l; while (l.length < n) { const x = nextCandle(f, l[l.length - 1] ?? z, tf, SESSION.len); if (!x) return null; l.push({ ...z, ...x }); } return l[n - 1];
+  }
+  private ahead: { feed: ChartFeed | null; g: number; tf: TF | null; l: FeedBar[] } = { feed: null, g: -1, tf: null, l: [] };
+  /** The candle at a place of the time axis, also one that is still to come. */
+  private slot(i: number): FeedBar | null { return i < 0 ? null : i < this.NB ? this.B[i] : this.coming(i - this.NB + 1); }
   priceAt(y: number) { return this.G ? this.pOfY(y) : null; }
   private span = () => tfMinutes(this.st.tf);
   /** Magnet now: the chosen mode, flipped while Ctrl (⌘ on Mac) is held (off ↔ strong), as in TradingView. */
@@ -389,13 +401,14 @@ export class Chart {
     if (K.hGrid) for (const p of marks) { const y = Math.round(this.yOfP(p)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); }
     const lstep = Math.max(1, Math.ceil(90 / view.bw));
     // The first candle of a day always carries its date, like TradingView: with 75 candles a day the regular steps rarely fell on it (0.30.0).
-    const tlabels: [number, string, boolean][] = [], intra = typeof st.tf === 'number'; let dayX = -1e9;
-    if (intra) for (let i = Math.max(1, i0); i <= i1; i++) if (B[i - 1].d !== B[i].d) { const x = Math.round(this.xOfI(i)) + 0.5; if (x - dayX > 60) { tlabels.push([x, this.timeLabel(B[i], true), true]); dayX = x; } }
+    const tlabels: [number, string, boolean][] = [], intra = typeof st.tf === 'number'; let dayX = -1e9, i2 = i1; { const r = Math.ceil(this.iOfX(pw)); if (NB && r >= NB && this.coming(Math.min(MOST_AHEAD, r - NB + 1))) i2 = Math.min(r, NB - 1 + MOST_AHEAD); }      // i2: the last place, also after the last candle
+    if (intra) for (let i = Math.max(1, i0); i <= i2; i++) { const a = this.slot(i - 1)!, b = this.slot(i)!; if (a.d !== b.d) { const x = Math.round(this.xOfI(i)) + 0.5; if (x - dayX > 60) { tlabels.push([x, this.timeLabel(b, true), true]); dayX = x; } } }
     const nd = tlabels.length; let k = 0;
-    for (let i = Math.max(0, i0); i <= i1; i++) if (i % lstep === 0) {
+    for (let i = Math.max(0, i0); i <= i2; i++) if (i % lstep === 0) {
       const x = Math.round(this.xOfI(i)) + 0.5; while (k < nd - 1 && tlabels[k + 1][0] <= x) k++;
       if (nd && (Math.abs(x - tlabels[k][0]) <= 60 || (k < nd - 1 && tlabels[k + 1][0] - x <= 60))) continue;   // no room next to a date
-      tlabels.push([x, this.timeLabel(B[i], i > 0 && B[i - 1].d !== B[i].d && intra, lstep >= (st.tf === 'W' ? 4 : 15)), false]);
+      const b = this.slot(i)!, was = this.slot(i - (intra ? 1 : lstep)), turn = !!was && (intra ? was.d !== b.d : st.tf === 'D' && this.feed.days[was.d].getFullYear() !== this.feed.days[b.d].getFullYear());      // the first label of a year says which one
+      tlabels.push([x, this.timeLabel(b, turn, lstep >= (st.tf === 'W' ? 4 : 15)), false]);
     }
     tlabels.sort((p, q) => p[0] - q[0]);
     if (K.vGrid) for (const [x] of tlabels) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); }
@@ -491,8 +504,8 @@ export class Chart {
       if (pane) this.axisTag(0, C.lbl, this.fmtP(pane.v(y)), true, y); else if (here) this.axisTag(this.pOfY(y), C.lbl, this.axisText(tickP(this.pOfY(y))), true);
       if (heat && here && !ext && !this.drag && !this.tool) this.heatNote(heat);
       if (K.plus && here && !ext && !this.tool && !this.drag && !this.pointerTouch) this.drawPlus(y);
-      if (bi >= 0 && bi < NB) {
-        const t = this.whenOf(B[bi]);
+      const at = this.slot(bi); if (at) {      // after the last candle too: when the one of this place will stand there (0.64.0)
+        const t = this.whenOf(at);
         ctx.font = '11px "JetBrains Mono", Consolas, monospace'; const tw = ctx.measureText(t).width + 12;
         ctx.fillStyle = C.lbl; ctx.fillRect(Math.min(pw - tw, Math.max(0, cx - tw / 2)), ax + 2, tw, axisH - 4);
         ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(t, Math.min(pw - tw / 2, Math.max(tw / 2, cx)), ax + axisH / 2); ctx.textAlign = 'left';

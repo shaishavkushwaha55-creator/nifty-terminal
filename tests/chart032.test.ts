@@ -36,6 +36,16 @@ describe('alerts on lines', () => {
     const s = new LineAlerts(); s.check([line({ alert: undefined })], C, 1, 1, 24015); C.push(bar(3, 23990, 24020)); expect(s.check([line({ alert: undefined })], C, 3, 3, 23995)).toEqual([]);
   });
   it('many minutes at once (a fast market): every line that was passed, and time that goes back starts over', () => { const e = new LineAlerts(), L = [line({}), line({ id: 'k', pts: [{ g: 0, p: 23900 }] }), line({ id: 'far', pts: [{ g: 0, p: 25000 }] })], B = [bar(1, 24100, 24110)]; e.check(L, B, 1, 1, 24105); for (let g = 2; g < 40; g++) B.push(bar(g, 24100 - g * 8, 24106 - g * 8)); expect(e.check(L, B, B.length, 39, 23790).map(x => x.id).sort()).toEqual(['k', 'l']); expect(e.check(L, B, 5, 5, 24000)).toEqual([]); });
+  it('a line that is passed in the very minute in which it was drawn rings too (0.64.0)', () => {
+    const l = [line({ pts: [{ g: 0, p: 24021 }] })], B = [bar(1, 24000, 24030)], e = new LineAlerts(); expect(e.check(l, B, 1, 1, 24015)).toEqual([]);      // the candle was up there before: that is older than the line
+    expect(e.check(l, B, 1, 1, 24019)).toEqual([]); expect(e.check(l, B, 1, 1, 24022.5).map(x => [x.id, x.g, x.level])).toEqual([['l', 1, 24021]]); expect(e.check(l, B, 1, 1, 24020)).toEqual([]);      // once
+    for (const x of [AWAY, AWAY + 1]) expect(e.check(l, B, 1, 1, 24021 + x)).toEqual([]); expect(e.check(l, B, 1, 1, 24020.5)).toHaveLength(1);                                                // gone away and back
+    B.push(bar(2, 24018, 24024)); expect(e.check(l, B, 2, 2, 24019)).toEqual([]);                                                                                // still at the line
+    // passed between the last look of that minute and the next minute, whose candle does not touch it any more
+    const f = new LineAlerts(), C = [bar(1, 24000, 24030)]; f.check(l, C, 1, 1, 24015); C.push(bar(2, 24040, 24050)); expect(f.check(l, C, 2, 2, 24045).map(x => [x.g, x.level])).toEqual([[2, 24021]]); C.push(bar(3, 24040, 24050)); expect(f.check(l, C, 3, 3, 24045)).toEqual([]);
+    // dragged across the price: every new place is only noted
+    const g = new LineAlerts(); g.check(l, B, 1, 1, 24015); expect(g.check([line({ pts: [{ g: 0, p: 24010 }] })], B, 1, 1, 24015)).toEqual([]);
+  });
   it('older alert settings have the new kind on', () => { expect(alertPrefsOf({ on: true, kinds: { entry: false } as never }).kinds.line).toBe(true); });
 });
 

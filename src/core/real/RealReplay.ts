@@ -19,7 +19,7 @@ export class RealReplay extends ReplaySource {
   /** India VIX on the day where the replay stands; null: not there. */
   get vix(): number | null { return this.real.rk.vixAt(this.rm.now().d); }
   patchMarket(): PatchMarket {
-    const g0 = this.rm.S.cursor, P = this.real.rk.past, one = (c: PatchContract) => ({ type: c.type as 'CE' | 'PE', K: c.K, exp: c.exp }), at = (c: PatchContract, S: number, g: number) => P.prem(one(c), S, g, g0), v = this.vix;
+    const g0 = this.rm.S.cursor, P = this.real.rk.past, one = (c: PatchContract) => ({ type: c.type as 'CE' | 'PE', K: c.K, exp: c.exp }), S0 = this.rm.spot(), at = (c: PatchContract, S: number, g: number) => P.prem(one(c), S, g, g0, S0), v = this.vix;
     return { ...super.patchMarket(), still: true, balance: null, positionLots: () => 0, positionAvg: () => null, note: v != null ? `premium worked out from India VIX of that day (${v.toFixed(1)})` : 'premium worked out at today’s volatility: India VIX of that day is not here',
       prem: (c, S, g) => r05(Math.max(0.05, at(c, S, g).p)), greeks: (c, S, g) => { const x = at(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: at(c, S, g + this.rm.DAY).p - x.p, vega: x.vega, iv: x.iv * 100 }; } };
   }

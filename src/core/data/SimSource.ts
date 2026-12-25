@@ -296,10 +296,12 @@ export class SimSource implements DataSource {
   }
   get playing() { return this.timer !== null; }
 
+  /** What expires on that day is settled at the average of its last half hour. */
+  endsAtAverage(exp: number | null | undefined): boolean { return exp != null && !!this.def.mean && this.mk.means(exp); }
   /** An expiry of today that is settled at the average of the last half hour (0.62.0), from 15:00 on: that average so far, and between which times it is taken. null: any other expiry or time. */
   settling(exp: number): { avg: number; from: string; to: string } | null {
-    const mk = this.mk; if (!this.def.mean) return null; const { d, m } = mk.now(); if (exp !== d || m < MEAN_FROM || m >= MEAN_FROM + MEAN_MIN || !mk.means(d)) return null;
-    const g = d * mk.DAY + MEAN_FROM; return { avg: (mk.meanSum(d, m) + mk.spot()) / (m - MEAN_FROM + 1), from: mk.clock(g), to: mk.clock(g + MEAN_MIN) };
+    const mk = this.mk as Market & { /** a file has days that were shorter or longer (0.63.0) */ usual?(d: number, m: number): number }; if (!this.def.mean) return null; const { d, m } = mk.now(), u = mk.usual ? mk.usual(d, m) : m; if (exp !== d || u < MEAN_FROM || u >= MEAN_FROM + MEAN_MIN || !mk.means(d)) return null;
+    const g = d * mk.DAY + m - u + MEAN_FROM; return { avg: (mk.meanSum(d, u) + mk.spot()) / (u - MEAN_FROM + 1), from: mk.clock(g), to: mk.clock(g + MEAN_MIN) };
   }
   /** The chain for an expiry (0 = nearest; 0.19.0: any listed expiry). */
   getOptionChain(width = 6, expIndex = 0): OptionChain {

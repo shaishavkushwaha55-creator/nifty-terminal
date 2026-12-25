@@ -23,7 +23,7 @@ export class RealSource extends SimSource {
   /** Free for new trades at the broker, ₹; null: not known. */ money: number | null = null;
   /** The paper account on these prices; null: this broker does not allow it. */ paper: RealPaper | null = null;
   /** Whose money a patch counts with, when both are there: the paper account's, or his own at the broker. */ purse: 'paper' | 'own' = 'paper';
-  /** When prices came last, ms. */ fed = 0;
+  /** When prices came last, ms. */ fed = 0; /** No older candles are on their way any more (0.64.0). */ whole = false;
   constructor(readonly rk: RealMarket, /** the broker the prices come from */ readonly from: string, /** the exchange's time, ms */ private at: () => number) { super(0, undefined, null, rk as unknown as Market); }
 
   // ---------------------------------------------------------------- the clock is the exchange's

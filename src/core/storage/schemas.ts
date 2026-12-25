@@ -157,6 +157,10 @@ export interface ReplayDoc {
   capital: number; paper: unknown; drawings: Drawing[]; folders: Folder[];
   /** For the list: closed trades, and "Thu 14 Mar '24 · 10:35". */
   trades: number; label: string;
+  /** Which of the three logs of its market it is (0.64.0, core/replayLogs.ts), and his name for it. 0: its log was given to a newer one. Absent: from before. */
+  slot?: 0 | 1 | 2 | 3; name?: string;
+  /** How he played it: steps a second, and what one step shows. */
+  rate?: number; unit?: 'candle' | 'minute';
 }
 export const REPLAY: DocDef<ReplayDoc> = { schema: 'replay', version: 1,
   defaults: () => ({ id: '', created: '', updated: '', startG: 0, g: 0, lockG: null, capital: 500000, paper: null, drawings: [], folders: [], trades: 0, label: '' }), migrations: {} };

@@ -1,11 +1,12 @@
 // The Bar Replay strip under the chart (0.27.0): where to start, then play, step, speed and exit. It has its own row, so it
 // never covers candles. Keys on the chart, as in TradingView: Shift+↓ play or pause, Shift+→ next candle; Shift+← back. Crop (0.61.0, Shift+↑): an earlier candle
-// becomes the last one, as often as he likes, without leaving the replay.
+// becomes the last one, as often as he likes, without leaving the replay. The name of the open log (0.64.0) leads to the other two.
 import { useEffect, useRef, useState } from 'react';
 import type { TF } from '../chart/Chart';
 import { REPLAY_RATES } from '../core/data/ReplaySource';
 import type { ReplayCtl } from './useReplay';
 import { replayTradeId } from '../core/replayJournal';
+import { logName } from '../core/replayLogs';
 import { TradeMarks, type MarkBook } from './TradeMarks';
 import { tfName } from '../chart/timeframes';
 import { f2, inr } from './format';
@@ -55,18 +56,19 @@ export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF
   if (r.state === 'pick') return (
     <div className="replay-bar pick" role="region" aria-label="Bar Replay">
       <span className="rp-tag">REPLAY</span>
-      <span className="rp-hint">{s ? 'Crop: choose the last candle to keep.' : 'Choose the candle to start from.'}</span>
+      <span className="rp-hint">{s ? 'Crop: choose the last candle to keep.' : <>Choose the candle to start from.{r.log && <span className="rp-into"> {r.logs[r.log.no - 1] ? 'It replaces' : 'It becomes'} {logName(r.log.no, r.logs[r.log.no - 1])}.</span>}</>}</span>
       <GoTo r={r} label="Date or random" />
-      {!s && r.saved && <button className="btn rp-resume" onClick={r.resume} title={`${r.saved.trades} closed trade${r.saved.trades === 1 ? '' : 's'}, ${r.saved.drawings.length} drawing${r.saved.drawings.length === 1 ? '' : 's'}`}>Resume {r.saved.label}</button>}
       {r.note && <span className="rp-note" role="status">{r.note.text}</span>}
       <button className="btn rp-exit" onClick={r.cancelPick}>Cancel</button>
     </div>
   );
   if (!s) return null;
+  // on a phone the first row has to hold the log, the moment, scissors and Exit: without the day of the week, and what happens stands in the place of the time
+  const at = s.label(), waits = !!(s as { waiting?: boolean }).waiting, moment = narrow ? at.slice(4).replace(/ · .*/, waits ? ' · loading' : '$&') : at + (waits ? ' · loading' : s.atClose ? ' · day over' : '');
   return (
     <div className="replay-bar" role="region" aria-label="Bar Replay">
-      <span className="rp-tag">REPLAY</span>
-      <span className="mono rp-when" role="status" aria-label="Replay time">{s.label()}{(s as { waiting?: boolean }).waiting ? ' · loading' : s.atClose ? ' · day over' : ''}</span>
+      {r.log && <button className="rp-tag rp-log" onClick={r.openBox} aria-haspopup="dialog" aria-label={`${r.log.name}: the logs of this market`} title={`Replay: ${r.log.name}. Click for your logs: go on with another one, give it a name, or start new`}><span>{r.log.name}</span> <span aria-hidden="true">▾</span></button>}
+      <span className="mono rp-when" role="status" aria-label="Replay time">{moment}</span>
       <span className="rp-ctl" role="group" aria-label="Replay controls">
         <button className="icon-btn" onClick={r.back} aria-label={`Back one ${s.unit === 'minute' ? 'minute' : 'candle'}`} title="Back (Shift+←); not past your last trade">{I('M7 5h2v14H7zM19 5v14L10 12z')}</button>
         <button className={'icon-btn' + (s.playing ? ' on' : ' rp-play')} onClick={r.playPause} aria-label={s.playing ? 'Pause the replay' : 'Play the replay'} title={(s.playing ? 'Pause' : 'Play') + ' (Shift+↓)'}>{s.playing ? I('M7 5h4v14H7zM13 5h4v14h-4z') : I('M7 4.5v15l12-7.5z')}</button>
@@ -84,7 +86,7 @@ export function ReplayBar({ r, tf, live, narrow, marks }: { r: ReplayCtl; tf: TF
         ? <span className="rp-ask" role="alertdialog" aria-label="Start a new replay?">{r.ask.text} <button className="btn small primary" onClick={() => { const f = r.ask!.run; r.clearAsk(); f(); }}>{r.ask.yes}</button> <button className="btn small" onClick={r.clearAsk}>Stay</button></span>
         : r.note && <span className={'rp-note' + (r.note.good ? ' good' : '')} role="status"><span>{r.note.text}</span>{r.note.undo && <button className="btn small" onClick={r.note.undo}>Undo</button>}{marks && r.note.trade != null && <TradeMarks compact id={replayTradeId(r.created, r.note.trade)} book={marks} />}</span>}
       {live && (!narrow || live.open > 0) && <span className="rp-live muted" title="The live market goes on behind the replay">{narrow ? 'Live' : <>Live <b className="mono">{f2(live.spot)}</b></>}{live.open > 0 && <>{narrow ? ' ' : ` · ${live.open} open `}<b className={'mono ' + (live.pnl >= 0 ? 'up' : 'down')}>{inr(live.pnl)}</b></>}</span>}
-      <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title={live ? 'Back to the live market. This replay is saved.' : 'Back to all candles. This backtest is saved.'}>{narrow ? 'Exit' : 'Exit replay'}</button>
+      <button className="btn rp-exit" onClick={r.close} aria-label="Exit replay" title={`${live ? 'Back to the live market' : 'Back to all candles'}. ${r.log?.no ? `This replay waits in ${r.log.name}` : 'This replay is saved'}.`}>{narrow ? 'Exit' : 'Exit replay'}</button>
     </div>
   );
 }

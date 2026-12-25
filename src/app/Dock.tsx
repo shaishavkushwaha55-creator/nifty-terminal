@@ -7,7 +7,7 @@ import { CupTab, DeskTab } from './Arena';
 import { pro } from './Positions';
 import { useEffect, useState } from 'react';
 import type { OptionChain, Tick } from '../core/data/DataSource';
-import { f2, speedLabel } from './format';
+import { f2, leftText, speedLabel } from './format';
 import { ContractsToday, Turnover, lotsShort } from './Market';
 import type { SimSource } from '../core/data/SimSource';
 import { SimClock } from './SimClock';
@@ -93,7 +93,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   useEffect(() => { src.shared?.look({ ch: chainExp }); return () => src.shared?.look({ ch: null }); }, [src, chainExp]);
   const atmRow = ch.rows.find(r => r.K === ch.atm), atmIv = atmRow?.ce.iv != null ? `${(atmRow.ce.iv * 100).toFixed(1)}%` : '–';
   const tYears = atmRow?.ce.T, exp = expiries[expIdx]?.d, today = exp != null && exp === src.mk.now().d, secs = src.sessionSeconds(), mins = today ? Math.max(0, src.mk.minsLeft(exp) + (secs == null || secs % 60 === 0 ? 0 : 1)) : 0;      // on its last day an expiry has minutes left (0.62.0); in a replay the minute shown is over
-  const daysLeft = today ? `${mins >= 60 ? `${Math.floor(mins / 60)} h ` : ''}${mins % 60 || mins < 60 ? `${mins % 60} min ` : ''}left` : tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
+  const daysLeft = today ? leftText(mins) : tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
   useEffect(() => { if (ticket) { setPreset(ticket); setTab('trade'); } }, [ticket?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const pick = (kind: 'CE' | 'PE', strike: number, exp?: number) => { setPreset({ kind, strike, nonce: Date.now(), ...(exp != null && expIdx > 0 ? { exp } : {}) }); onPick(kind, strike); setTab('trade'); };
   return (
@@ -117,7 +117,7 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <div className="seg" role="group" aria-label="Greek shown">
               {GREEKS.filter(g => g.k !== 'v' || lotsKnown).map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
             </div>
-            <span className="muted small mono" title={`At-the-money volatility, a year: how much NIFTY moved ${arena && !arena.mp.gen ? 'in the last hour' : 'in the last hours and days; a fall makes it higher'}. Then the time left to this expiry${today ? '' : ` in sessions; each night before it counts as 0.18 of one${src.def.mean ? ', and its last half hour less than its length, because it is settled at the average of it' : ''}`}`}>IV {atmIv} · {daysLeft}</span>
+            <span className="muted small mono" title={`At-the-money volatility, a year: how much NIFTY moved ${arena && !arena.mp.gen ? 'in the last hour' : 'in the last hours and days; a fall makes it higher'}. Then the time left to this expiry${today ? '' : ` in sessions; each night before it counts as 0.18 of one${src.endsAtAverage(exp) ? ', and its last half hour less than its length, because it is settled at the average of it' : ''}`}`}>IV {atmIv} · {daysLeft}</span>
           </div>
           <SettleNote src={src} exp={exp} />
           <div className="table-box">

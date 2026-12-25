@@ -9,7 +9,8 @@ import type { Bar, Instrument, Market, Quote } from './market';
 import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
-import { EVEN, averaged, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, optionQuote, planned, skewIv, stirOf, volAt, type OptModel } from './pricing';
+import { EVEN, MEAN_FROM, averaged, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, optionQuote, skewIv, stirOf, volAt, type OptModel } from './pricing';
+import { plannedAt } from './halfhour';
 import { atAsk, wayOf } from '../arena/prints';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
@@ -23,7 +24,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   /** The last finished minute of the market (the minute in progress is not a candle yet). */
   const last = () => { const e = mk.eng, n = M.length - 1; return e.step > 0 && e.step % e.SPC !== 0 ? n - 1 : n; };
   /** Real prices (core/real/market.ts, 0.57.0): what options cost in the past is worked out there, and older candles can come in front while a replay stands. */
-  const R = mk as unknown as { /** a market from a file (core/past/market.ts, 0.59.0): its own expiries, stamps and hours, and a way inside a minute that depends on its real time */ byTime?: boolean; expiriesOn?(d: number, m: number): { d: number; monthly: boolean; label?: string }[]; modelMin?(d: number, m: number): number; stampAt?(g: number, after?: number): string; /** a day as days since 1970 */ dayNo?(d: number): number; past?: { prem(c: { type: 'CE' | 'PE'; K: number; exp: number }, S: number, g: number, g0: number): ReturnType<Market['bsFull']> & { iv: number; T: number } }; firstEnd?: number; standing?: Set<() => () => void> }, real = R.past;
+  const R = mk as unknown as { /** a market from a file (core/past/market.ts, 0.59.0): its own expiries, stamps and hours, and a way inside a minute that depends on its real time */ byTime?: boolean; expiriesOn?(d: number, m: number): { d: number; monthly: boolean; label?: string }[]; modelMin?(d: number, m: number): number; /** the same without the rule that the last minute of a day is its end */ usual?(d: number, m: number): number; stampAt?(g: number, after?: number): string; /** a day as days since 1970 */ dayNo?(d: number): number; past?: { prem(c: { type: 'CE' | 'PE'; K: number; exp: number }, S: number, g: number, g0: number): ReturnType<Market['bsFull']> & { iv: number; T: number } }; firstEnd?: number; standing?: Set<() => () => void> }, real = R.past;
   /** The first minute a replay can stand on: the end of the first day that has 1-minute candles. */
   const first = () => R.firstEnd ?? DAY - 1;
   let i = Math.max(first(), last());               // the last minute shown
@@ -119,7 +120,9 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   /** Options cost here what they cost in the market that is replayed (0.46.0). */
   const model = (d: number): OptModel => settled(mk.base() ? modelOf(mk.baseOf(d), M[i].lv) : EVEN);
   /** An expiry that is settled at the average of its last half hour (0.62.0): the same candles as in the market, up to the minute shown. */
-  let kept: [OptModel, OptModel] | null = null; const settled = (P: OptModel): OptModel => { if (!mk.def.mean) return P; if (kept?.[0] !== P) kept = [P, averaged(P, mk.means, mk.meanSum)]; return kept![1]; };
+  let kept: [OptModel, OptModel] | null = null; const settled = (P: OptModel): OptModel => { if (!mk.def.mean) return P; if (kept?.[0] !== P) kept = [P, averaged(P, mk.means, sumTo)]; return kept![1]; };
+  /** What is behind of it: the closing prices of the minutes before the one that is shown. A day of a file can end before its last minute (0.63.0): for those that are missing its price stands, not the one at which this minute is going to close. */
+  const sumTo = (d: number, m: number) => { const c = M[i], u = c.d === d && R.usual ? R.usual(d, c.m) : m; return u >= m ? mk.meanSum(d, m) : mk.meanSum(d, u) + Math.max(0, m - Math.max(u, MEAN_FROM)) * spot(); };
   const T = (expD: number) => { const n = now(); return model(n.d).time(expD, n.d, mm(n.d, n.m)); };
   const timeAt = (expD: number, g: number) => { const d = Math.floor(g / DAY); return model(now().d).time(expD, d, mm(d, g - d * DAY)); };
   const ivMin = new Map<number, number>();
@@ -139,7 +142,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const ivIf = (Sp: number, a = ivAtm()) => (mk.base() ? volAt(a, spot(), Sp) : a);
   const iv = (K: number, Sp: number, expD: number) => { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, mm(n.d, n.m), model(n.d)); };
   /** The premium in minute g with NIFTY at Sp then, for a patch (market.ts: planAt). */
-  const planAt = (c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, g: number) => { const n = now(); return planned(model(n.d), c, Sp, { d: n.d, m: mm(n.d, n.m), g: M[i].g, last: spot(), vol: ivIf(Sp), t: timeAt(c.exp, g) }, g, DAY); };
+  const planAt = (c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, g: number) => { const n = now(), d = Math.floor(g / DAY), a = mm(n.d, n.m), b = mm(d, g - d * DAY); return plannedAt(model(n.d), c, Sp, { d: n.d, m: a, last: spot(), vol: ivIf(Sp) }, { d, m: b, ahead: d === n.d ? b - a : g - M[i].g, t: timeAt(c.exp, g) }); };
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };

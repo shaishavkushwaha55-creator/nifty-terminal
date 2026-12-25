@@ -202,7 +202,7 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
             </div>
           )}
           <div className="quote-line mono"><span>LTP <b>{f2(q.ltp)}</b></span><span className="muted">{real && (q as RealQuote).made ? 'Worked out: no price of the exchange yet' : <>Bid {f2(q.bid)} · Ask {f2(q.ask)}</>}</span></div>
-          {kind !== 'FUT' && <SettleNote src={src} exp={exp} />}
+          {kind !== 'FUT' && <SettleNote src={src} exp={exp} real={!!real} />}
           <div className="t-grid">
             <div className="seg buy-sell" role="group" aria-label="Side">
               <button className={side > 0 ? 'on buy' : ''} aria-pressed={side > 0} onClick={() => setSide(1)}>Buy</button>

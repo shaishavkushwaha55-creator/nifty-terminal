@@ -24,3 +24,5 @@ export const inrWords = (v: number) => amountWords(v);
 export const opensWords = (sign: string) => sign.replace(/^(MARKET )?CLOSED · (opens )?/, 'opens ');
 /** A number of lots: 0.5, 12, 36,000 (parts of a lot without the dust of binary fractions). */
 export const lots1 = (n: number) => (Math.round(n * 1e4) / 1e4).toLocaleString('en-IN');
+/** What is left of an expiry on its last day, in minutes: "2 h 5 min left". */
+export const leftText = (min: number) => { const h = Math.floor(min / 60), m = min % 60; return `${h ? `${h} h ` : ''}${m || !h ? `${m} min ` : ''}left`; };
