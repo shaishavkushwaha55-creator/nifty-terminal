@@ -17,7 +17,7 @@ const CHART: Row[] = [
   ['Stretch the price or time axis', 'Drag the axis'], ['Automatic price scale again', 'Double-click the price axis'], ['Order, line or alert at a price', 'Click ⊕ at the price axis'], ['Height of a pane (RSI, MACD…)', 'Drag its upper border'], ['Settings of an indicator', 'Double-click its line, or click its name'],
   ['Change the timeframe', 'Type 5, 15, 1H, 4H, D… then Enter']
 ];
-const REPLAY: Row[] = [['Play or pause', 'Shift+↓'], ['Next candle', 'Shift+→'], ['Back one candle', 'Shift+←']];
+const REPLAY: Row[] = [['Play or pause', 'Shift+↓'], ['Next candle', 'Shift+→'], ['Back one candle', 'Shift+←'], ['Crop: choose an earlier candle, as often as you like', 'Shift+↑']];
 const TOUCH: Row[] = [['Select a drawing', 'Tap it, then drag its sides, corners or inside'], ['Scroll, zoom', 'One finger, two fingers'], ['Crosshair', 'Tap a candle, or press and hold, then move'], ['Menu', 'Press and hold, then let go']];
 
 export function Shortcuts({ onClose, touch, keys, onKeys }: { onClose: () => void; touch: boolean; keys?: Record<string, string>; onKeys: (k: Record<string, string> | undefined) => void }) {

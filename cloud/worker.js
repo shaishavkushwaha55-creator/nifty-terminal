@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build fbc92f301854c1cc
+// build 8e50f1510d037f4a
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;

@@ -929,6 +929,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     { tf: settings.chart.tf, alerts: !rp.src && !pl, onObjects: openObjects, onRemoved: ids => setSelDrawing(s => s.filter(x => !ids.includes(x))), onNote: (text, act) => setToast({ text, act }) }) : [
     ...(chartActions.current?.canPaste() ? [{ label: 'Paste', hint: 'Ctrl+V', onClick: () => chartActions.current?.paste() }] : []),
     ...(!rp.src && (!rl || deep) && menu.g != null ? [{ label: 'Bar Replay from this candle', onClick: () => rp.startAt(menu.g as number) }] : []),
+    ...(rp.src && menu.g != null ? [{ label: 'Crop here', onClick: () => rp.startAt(menu.g as number) }] : []),
     ...(menu.price != null ? [{ label: `At ${f2(menu.price)}`, sub: atPrice(menu.price) }] : []),
     { label: 'Reset chart view', hint: keyText('reset'), onClick: () => chartRef.current?.reset() },
     { label: menu.price != null ? `Copy price ${f2(menu.price)}` : 'Copy price', disabled: menu.price == null, onClick: () => { if (menu.price != null) navigator.clipboard?.writeText(menu.price.toFixed(2)); } },

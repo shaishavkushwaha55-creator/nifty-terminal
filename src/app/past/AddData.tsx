@@ -1,7 +1,8 @@
 // Files with candles become market data (0.59.0): read here, looked at together, then kept. What is wrong is said before anything is kept.
 import { useMemo, useRef, useState } from 'react';
 import type { PastHub } from '../../core/past/PastHub';
-import { FILE_ZONES, aimed, dayWord, readFiles, reportOf, zoneName, type Piece, type Report } from '../../core/past/load';
+import { dropped } from '../../core/past/drop';
+import { FILE_ZONES, FileError, aimed, dayWord, readFiles, reportOf, zoneName, type Piece, type Report } from '../../core/past/load';
 import { MARKETS, type MarketId } from '../../core/markets';
 import { useDialog } from '../inputs';
 import './past.css';
@@ -12,10 +13,10 @@ export function AddData({ hub, n, by, onDone, onClose }: { hub: PastHub; n: numb
   void n; const shut = useRef(onClose), [step, setStep] = useState<Step>({ k: 'pick', msg: '' }), busy = step.k === 'read' || step.k === 'keep', dlg = useDialog(() => { if (!busy) shut.current(); }); shut.current = onClose;
   const [pieces, setPieces] = useState<Piece[]>([]), [left, setLeft] = useState<string[]>([]), [over, setOver] = useState(false), [all, setAll] = useState(true), [note, setNote] = useState(''), [err, setErr] = useState(''), pick = useRef<HTMLInputElement>(null), told = useRef(0);
   const toServer = hub.master && hub.server === 'on';
-  const take = async (l: FileList | null) => {
-    if (!l?.length || busy) return; const files = [...l]; setErr(''); setStep({ k: 'read', part: 0, name: files[0].name });
+  const take = async (l: ArrayLike<File> | null, folder = false) => {
+    if (!l || busy) return; const files = Array.from(l); setErr(''); if (!files.length) { setStep({ k: 'pick', msg: folder ? 'There is no CSV, text or ZIP file in this folder.' : 'Nothing that can be read was dropped here. Drop the file itself, or choose it.' }); return; } setStep({ k: 'read', part: 0, name: files[0].name });
     try { const r = await readFiles(files as never, (part, name) => { const t = Date.now(); if (t - told.current < 90 && part < 1) return; told.current = t; setStep({ k: 'read', part, name }); }); if (!r.pieces.length) { setStep({ k: 'pick', msg: `No candles were found in ${files.length === 1 ? files[0].name : 'these files'}. Each line has to have a date with its time, and open, high, low and close.` }); return; } setPieces(r.pieces); setLeft(r.left); setStep({ k: 'look' }); }
-    catch (e) { setStep({ k: 'pick', msg: (e as Error).message || 'This file could not be read.' }); }
+    catch (e) { setStep({ k: 'pick', msg: e instanceof FileError ? e.message : `${files.length === 1 ? files[0].name : 'One of these files'} could not be read to its end. Was it moved, or is another program writing to it? Choose it again.` }); }
   };
   const change = (i: number, p: Partial<Piece>) => setPieces(l => l.map((x, k) => (k !== i ? x : 'market' in p ? aimed({ ...x, ...p }) : { ...x, ...p })));
   // each market once: all its files together
@@ -29,8 +30,8 @@ export function AddData({ hub, n, by, onDone, onClose }: { hub: PastHub; n: numb
     <div className="dialog-head"><h2>Add market data</h2><button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="Close">×</button></div>
     <div className="ad-body">
       {step.k === 'pick' && <>
-        <button type="button" className={'ad-drop' + (over ? ' on' : '')} onClick={() => pick.current?.click()} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); void take(e.dataTransfer.files); }}><b>Drop your files here, or choose them</b><span>CSV, text or ZIP with candles of NIFTY 50 or NAS100. Several at once are fine.</span></button>
-        <input ref={pick} type="file" accept=".csv,.txt,.tsv,.zip,.gz,text/csv,text/plain,application/zip" multiple hidden aria-label="Files with candles" onChange={e => { void take(e.target.files); e.target.value = ''; }} />
+        <button type="button" className={'ad-drop' + (over ? ' on' : '')} onClick={() => pick.current?.click()} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); const d = e.dataTransfer, folder = Array.from(d.items).some(x => x.kind === 'file' && x.webkitGetAsEntry?.()?.isDirectory); void dropped(d.items as never, d.files).then(l => take(l, folder)); }}><b>Drop your files here, or choose them</b><span>CSV, text or ZIP with candles of NIFTY 50 or NAS100. Several at once are fine, and you can drop a whole folder.</span></button>
+        <input ref={pick} type="file" accept=".csv,.txt,.tsv,.zip,.gz,text/csv,text/plain,application/zip" multiple hidden aria-label="Files with candles" onChange={e => { const l = Array.from(e.target.files ?? []); e.target.value = ''; if (l.length) void take(l); }} />
         {step.msg && <p className="err" role="alert">{step.msg}</p>}
         <p className="muted">One-minute candles are best: MAARG makes every other timeframe from them. Candles of 5 to 60 minutes work too, daily ones do not. The files are read on this device.</p>
         <details className="ad-how"><summary>What a file has to look like</summary><ul><li>A line for each candle: date and time, open, high, low, close, and the volume if there is one. The names of the columns and their order do not matter.</li><li>So do the files of HistData, MetaTrader, TradingView (Export chart data), Kaggle, and what a broker’s API writes.</li><li>The time zone is found by itself from the hour at which the market opens.</li></ul></details></>}

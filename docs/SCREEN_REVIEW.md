@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.60.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.61.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -72,6 +72,14 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Patch: "Counts with" (0.58.0) | Naya ✓ | Lots paper ke paise se ginne hain ya Zerodha ke asli paise se, patch ke panel mein chuno. |
 | REAL mein Bar Replay (0.57.0) | Naya ✓ | Ek saal ki asli candles dobara banti hain. Account nahi hai (us din option kitne ka tha, yeh milta nahi), uski jagah "Patches" batata hai ki har patch ka kya hua: target ya stop, points, ₹. |
 | MULTI/SIM ka price jab REAL khula ho | Remove ✓ | Asli chart ke upar simulated price dikhna uljhan karta. |
+
+## Replay mein Crop (0.61.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Crop button (kainchi) replay bar mein | Naya ✓ | Pehle ye "Go to" menu ke andar tha, isliye lagta tha ki ek hi baar crop hota hai. Ab jitni baar chaho. |
+| Undo | Naya ✓ | Galat candle par click ho jaye to wapas wahin. |
+| Aage ki candles crop karte waqt nahi dikhti | Waisa hi | Aage ka dikh gaya to test jhootha ho jata hai. Aage jaane ke liye Play, Next ya "Go to". |
 
 ## NIFTY 15:45 tak (0.60.0)
 

@@ -1,6 +1,7 @@
 // BACKTEST (0.59.0): from a file to a data set. What programs and websites write, zones, bytes, quarters, and one file added to another.
 import { deflateRawSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { dropped } from '../src/core/past/drop';
 import { marketOf, niftyOpen, readText, shapeOf, stepOf, textsOf, toUtc, zoneOf } from '../src/core/past/files';
 import { aimed, filled, readFiles, reportOf } from '../src/core/past/load';
 import { emptyCols, mergeCols, packCols, packed, sliceCols, unpackCols, unpacked } from '../src/core/past/pack';
@@ -43,6 +44,12 @@ describe('what stands in a file', () => {
     const a = csvOf(sliceCols(x, 0, 375), 330), b = csvOf(sliceCols(x, 375, x.n), 330), z = chosen('NIFTY50_1min.zip', zip([['NIFTY50/one.csv', a], ['NIFTY50/two.csv', b], ['NIFTY50/readme.pdf', 'no'], ['__MACOSX/x.csv', 'no']]));
     const l = await textsOf([z as never]); expect(l.map(e => e.name)).toEqual(['one.csv', 'two.csv']); const r = await readFiles([z as never]); expect(r.pieces.map(p => [p.market, p.zone, p.step])).toEqual([['nifty', 'ist', 1], ['nifty', 'ist', 1]]);
     const rep = reportOf('nifty', r.pieces) as any; expect(sameCols(x, rep.cols)).toBe(true); const g = await readFiles([chosen('nifty.csv.gz', new Uint8Array(gzipSync(a))) as never]); expect(g.pieces[0].found.cols.n).toBe(375); await expect(textsOf([chosen('a.xlsx', zip([['x', 'y']])) as never])).rejects.toThrow('Excel');
+  });
+  it('a folder that is dropped is opened, with the folders in it; what cannot be read is said in plain words', async () => {
+    const F = (name: string, body = 'x') => ({ isFile: true, isDirectory: false, name, file: (ok: (f: unknown) => void) => ok(chosen(name, body)) }), D = (name: string, l: unknown[]) => ({ isFile: false, isDirectory: true, name, createReader: () => { const heaps = [l.slice(0, 2), l.slice(2), []]; return { readEntries: (ok: (l: unknown[]) => void) => ok(heaps.shift() ?? []) }; } }), item = (n: any, gone = false) => ({ kind: 'file', getAsFile: () => (gone ? null : n.isDirectory ? chosen(n.name, '') : chosen(n.name, 'x')), webkitGetAsEntry: () => n });
+    const names = async (l: any[], files: any[] = []) => (await dropped(l as never, files as never)).map(f => f.name), box = D('NAS100', [F('b.zip'), F('notes.docx'), F('.hidden.csv'), D('raw', [F('old.csv'), D('deeper', [F('z.txt')])]), F('a.csv'), D('__MACOSX', [F('no.csv')])]);
+    expect(await names([item(box)])).toEqual(['z.txt', 'old.csv', 'a.csv', 'b.zip']); expect(await names([item(F('one.csv')), item(box)])).toEqual(['one.csv', 'z.txt', 'old.csv', 'a.csv', 'b.zip']); expect(await names([item(D('empty', []))])).toEqual([]); expect(await names([item(F('one.csv'))], [chosen('one.csv', 'x')])).toEqual(['one.csv']); expect(await names([{ kind: 'string' }], [])).toEqual([]); expect(await dropped(null, null)).toEqual([]);
+    const gone = { name: 'NIFTY50', size: 0, slice: () => ({ arrayBuffer: () => Promise.reject(new DOMException('A requested file or directory could not be found', 'NotFoundError')) }) }; await expect(readFiles([gone as never])).rejects.toThrow(/^NIFTY50 cannot be read\. Is it a folder/);
   });
   it('the market is told by the name', () => { expect(['NIFTY 50 - Minute data.csv', 'NSEI.csv', 'NSXUSD_2024.csv', 'USTEC_M1.csv', 'NAS100.zip', 'BANKNIFTY.csv', 'india_vix.csv', 'gold.csv'].map(marketOf)).toEqual(['nifty', 'nifty', 'nas100', 'nas100', 'nas100', null, 'vix', null]); });
 });

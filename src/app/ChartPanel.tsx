@@ -283,7 +283,7 @@ export function ChartPanel(p: Props) {
   useEffect(() => { p.chartRef.current = charts.current[act] ?? charts.current[0]; });   // the active chart, after every change
   useEffect(() => { for (const c of allCharts()) if (c.tool !== p.tool) c.setTool(p.tool); }, [p.tool]); // eslint-disable-line react-hooks/exhaustive-deps
   const startRef = useRef(p.replay.startAt); startRef.current = p.replay.startAt;
-  useEffect(() => { for (const c of allCharts()) c.setPick(p.replay.state === 'pick' ? g => startRef.current(g) : null); if (p.replay.state === 'pick' && p.tool) p.onTool(null); }, [p.replay.state, p.feed, p.ds, two]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { for (const c of allCharts()) c.setPick(p.replay.state === 'pick' ? g => startRef.current(g) : null, p.replay.src ? 'Crop here' : undefined); if (p.replay.state === 'pick' && p.tool) p.onTool(null); }, [p.replay.state, p.feed, p.ds, two]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.select(p.selected); }, [p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.style = p.drawStyle; }, [p.drawStyle]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { for (const c of allCharts()) c.requestDraw(); }, [p.dsVersion, p.risk]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -332,6 +332,7 @@ export function ChartPanel(p: Props) {
       }
       const R = P.replay;
       if (R.state === 'pick' && e.key === 'Escape') { e.preventDefault(); R.cancelPick(); return; }
+      if (R.src && e.shiftKey && plain && e.key === 'ArrowUp') { e.preventDefault(); if (R.state === 'pick') R.cancelPick(); else R.pickAgain(); return; }
       if (R.state === 'on' && e.shiftKey && plain && /^Arrow(Right|Left|Down)$/.test(e.key)) { e.preventDefault(); if (e.key === 'ArrowRight') R.step(); else if (e.key === 'ArrowLeft') R.back(); else R.playPause(); return; }
       if (plain && !e.shiftKey && (/^[0-9]$/.test(e.key) || (/^[dwm]$/i.test(e.key) && !P.tool))) { e.preventDefault(); setIvText(e.key.toUpperCase()); resetIv(); return; }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'c' || e.key === 'C') && P.selected.length && !window.getSelection()?.toString()) {

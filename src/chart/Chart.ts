@@ -168,7 +168,8 @@ export class Chart {
   stay = false;
   /** Bar Replay (0.27.0): while set, a click chooses the candle to start from (its first minute); dragging still scrolls. */
   private pick: ((g: number) => void) | null = null;
-  setPick(f: ((g: number) => void) | null) { if (!f === !this.pick) { this.pick = f; return; } this.pick = f; if (f) { this.quick = null; this.hover = null; } this.setCursor(this.st.cross); this.requestDraw(); }
+  private pickText = '';
+  setPick(f: ((g: number) => void) | null, text = 'Replay from here') { this.pickText = text; if (!f === !this.pick) { this.pick = f; return; } this.pick = f; if (f) { this.quick = null; this.hover = null; } this.setCursor(this.st.cross); this.requestDraw(); }
   /** Quick measure (0.24.0): Shift + click, then click; the next click or Esc clears it. Never saved. */
   private quick: { a: Anchor; b: Anchor; done: boolean; x0: number; y0: number; dragged: boolean } | null = null;
   /** Each tool's saved default (0.18.0): used for a new drawing when no template was picked. */
@@ -478,7 +479,7 @@ export class Chart {
       const bi = Math.max(0, Math.min(NB - 1, Math.round(this.iOfX(st.cross.x)))), x = Math.round(this.xOfI(bi) + view.bw / 2) + 0.5;
       ctx.save(); ctx.fillStyle = C.bg; ctx.globalAlpha = 0.65; ctx.fillRect(x, 0, Math.max(0, pw - x), ax); ctx.globalAlpha = 1;
       ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ax); ctx.stroke();
-      ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle'; const t = 'Replay from here', w = ctx.measureText(t).width + 14, lx = x + w + 6 < pw ? x + 6 : x - w - 6;
+      ctx.font = '600 11px Manrope, Inter, sans-serif'; ctx.textBaseline = 'middle'; const t = this.pickText, w = ctx.measureText(t).width + 14, lx = x + w + 6 < pw ? x + 6 : x - w - 6;
       ctx.fillStyle = '#2962ff'; ctx.fillRect(lx, 34, w, 20); ctx.fillStyle = '#fff'; ctx.fillText(t, lx + 7, 44); ctx.restore();
     }
     const ext = st.cross ? null : this.extCross(), cr = st.cross ?? ext;

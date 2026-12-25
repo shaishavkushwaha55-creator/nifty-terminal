@@ -28,8 +28,8 @@ export interface ReplayCtl {
   started: string;
   /** Changes with every step, trade and drawing: what shows the replay redraws on it. */
   key: number;
-  /** trade: the closed trade it is about (its number in this replay), to mark its setup right there. */
-  note: { text: string; good: boolean; trade?: number } | null;
+  /** trade: the closed trade it is about (its number in this replay), to mark its setup right there. undo: back to where the replay stood before the chart was cropped (0.61.0). */
+  note: { text: string; good: boolean; trade?: number; undo?: () => void } | null;
   /** A choice to confirm (an open position would be left unfinished). */
   ask: { text: string; yes: string; run: () => void } | null; clearAsk: () => void;
   /** The last replay of this market, to go on with. */
@@ -49,7 +49,7 @@ export interface ReplayCtl {
   toggle: () => void; close: () => void;
   /** Stop choosing a candle: back to the replay, or to the live chart when none is open. */
   cancelPick: () => void;
-  startAt: (g: number) => void; goTo: (date: string, time: string) => void; random: () => void; firstDay: () => void; pickAgain: () => void; resume: () => void;
+  startAt: (g: number) => void; goTo: (date: string, time: string) => void; random: () => void; firstDay: () => void; /** Crop the chart again: choose an earlier candle, as often as he likes */ pickAgain: () => void; resume: () => void;
   step: () => void; back: () => void; playPause: () => void; setRate: (n: number) => void; setUnit: (u: ReplayUnit) => void;
 }
 
@@ -84,6 +84,8 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     const doc = docOf(s), { store, wk } = opt.current; putDoc(doc);
     try { await saveDoc(store, REPLAY, replayPrefix(wk) + s.id, doc); } catch { /* the next change tries again */ }
   }, [putDoc]);
+  /** One with no trade and no drawing is not worth keeping: whoever goes back to a saved replay from it leaves nothing behind (0.61.0). */
+  const part = useCallback(async (s: Session, toSaved: boolean) => { const d = docOf(s); if (!toSaved || !hasNothing(d)) { await write(s); return; } if (timer.current) { clearTimeout(timer.current); timer.current = null; } setAll(allRef.current.filter(x => x.id !== s.id)); await opt.current.store.remove(replayPrefix(opt.current.wk) + s.id).catch(() => undefined); }, [write, setAll]);
   /** While it plays: on this device at most every half second (0.33.0), in Google Drive every 10 s and at once with every trade, drawing and pause. */
   const keptAt = useRef(0);
   const keep = useCallback(() => { const s = curRef.current, now = Date.now(); if (!s || now - keptAt.current < 500) return; keptAt.current = now; void keepDoc(opt.current.store, REPLAY, replayPrefix(opt.current.wk) + s.id, docOf(s)); }, []);
@@ -113,7 +115,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     const last = curRef.current, { src, capital, store, wk, make, kept = null } = opt.current, at = (t: number) => (kept ? kept.g(t) : t); last?.src.pause(); last?.src.rm.leave();
     const id = doc ? doc.id : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     void (async () => {
-      if (last) await write(last);
+      if (last) await part(last, !!doc && last.id !== id);
       const old = allRef.current.filter(d => d.id !== id && hasNothing(d));      // earlier tries with no trade and no drawing are not worth keeping
       if (!doc && old.length) { setAll(allRef.current.filter(d => !old.includes(d))); for (const d of old) await store.remove(replayPrefix(wk) + d.id).catch(() => undefined); }
     })();
@@ -132,32 +134,37 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     curRef.current = s; setCur(s); setPicking(false); setAsk(null); setNote(null);
     opt.current.onSwitch();
     rs.subscribe(() => { bump(); if (quiet.current) return; if (rs.playing) keep(); soon(rs.playing ? 10_000 : 400); });
-  }, [soon, keep, write, setAll]);
-  const go = useCallback((j: number) => {
+  }, [soon, keep, part, setAll]);
+  /** An earlier start than a trade allows: a new replay. The one before is saved, and Undo opens it again. */
+  const again = useRef<(id: string) => void>(() => undefined), fresh = useCallback((j: number, was: string, text: string) => { open(j); setNote({ good: true, text, undo: () => again.current(was) }); }, [open]);
+  /** crop: he chose the candle on the chart while the replay was on (0.61.0). */
+  const go = useCallback((j: number, crop = false) => {
     j = Math.max(probe.FIRST, Math.min(probe.last(), j)); setPicking(false); setNote(null); setAsk(null);
     const s = curRef.current; if (!s) { open(j); return; }
     const at = s.src.rm.curIdx();
     if (j >= at) { s.src.goForward(j); return; }                 // later: time goes on, orders and expiries play on the way
-    if (s.src.rm.busy()) { setAsk({ text: 'A position or an order is open. An earlier start begins a new replay and leaves this one unfinished.', yes: 'Start a new replay', run: () => open(j) }); return; }
-    const lock = s.src.rm.lockedAt(); if (lock == null || (probe.M[j].g as number) >= lock) { s.src.seek(j); return; }
-    open(j); setNote({ good: true, text: 'New replay. The trades of the last one are saved.' });
-  }, [open, probe]);
+    if (s.src.rm.busy()) { setAsk({ text: 'A position or an order is open. An earlier start begins a new replay and leaves this one unfinished.', yes: 'Start a new replay', run: () => fresh(j, s.id, 'New replay. The last one is saved as it was.') }); return; }
+    const lock = s.src.rm.lockedAt(); if (lock != null && (probe.M[j].g as number) < lock) { fresh(j, s.id, 'New replay. The trades of the last one are saved.'); return; }
+    const from = s.src.rm.S.cursor as number; s.src.seek(j); if (crop) setNote({ good: true, text: `Cropped at ${s.src.label()}.`, undo: () => back.current(s, from) });
+  }, [open, fresh, probe]);
+  /** Undo of a crop: time goes on to where the replay stood. */
+  const back = useRef<(s: Session, g: number) => void>(() => undefined);
 
   /** Leaves the replay that is open: saved as it stands. */
-  const leave = useCallback(async () => { const s = curRef.current; if (!s) return; s.src.pause(); const w = write(s); s.src.rm.leave(); curRef.current = null; setCur(null); await w; }, [write]);
+  const leave = useCallback(async (toSaved = false) => { const s = curRef.current; if (!s) return; s.src.pause(); const w = part(s, toSaved); s.src.rm.leave(); curRef.current = null; setCur(null); await w; }, [part]);
   const trip = useRef(0);
   /** then(): with the minutes around g here. In a file they may have to be brought first (0.59.0); a replay that cannot go along is left before that. */
   const reach = useCallback((g: number, then: () => void) => {
     const far = opt.current.far; if (!far) { then(); return; } if (far.has(g)) { void far.aim(g, null); then(); return; } const s = curRef.current, my = ++trip.current;
     const travel = async (hold: number | null, out = false) => {
-      setAsk(null); setNote({ good: true, text: `Bringing the candles of ${opt.current.src.mk.date(g, true)}…` }); if (out) await leave(); const r = await far.aim(g, hold); if (my !== trip.current) return;
-      if (r === 'ok') { then(); if (out) setNote({ good: true, text: 'New replay. The trades of the last one are saved.' }); else setNote(n => (n?.text.startsWith('Bringing') ? null : n)); } else setNote({ good: false, text: r === 'far' ? 'A trade is open, and this date is too far away to play everything in between. Close it first.' : 'The candles of this date did not come. Try again.' });
+      const was = s?.id ?? ''; setAsk(null); setNote({ good: true, text: `Bringing the candles of ${opt.current.src.mk.date(g, true)}…` }); if (out) await leave(); const r = await far.aim(g, hold); if (my !== trip.current) return;
+      if (r === 'ok') { then(); if (out) setNote({ good: true, text: 'New replay. The trades of the last one are saved.', undo: () => again.current(was) }); else setNote(n => (n?.text.startsWith('Bringing') ? null : n)); } else setNote({ good: false, text: r === 'far' ? 'A trade is open, and this date is too far away to play everything in between. Close it first.' : 'The candles of this date did not come. Try again.' });
     };
     if (!s) { void travel(null); return; } const at = s.src.rm.S.cursor as number, busy = s.src.rm.busy(), lock = s.src.rm.lockedAt(); s.src.pause();
     if (g >= at) void travel(busy ? at : null); else if (busy) setAsk({ text: 'A position or an order is open. An earlier start begins a new replay and leaves this one unfinished.', yes: 'Start a new replay', run: () => void travel(null, true) }); else void travel(null, lock != null && g < lock);
   }, [leave]);
   /** Goes on with a saved replay. */
-  const openDoc = useCallback((d: ReplayDoc) => { const { far, kept } = opt.current; if (!far || !kept) { open(0, d); return; } const my = ++trip.current; setPicking(false); setNote({ good: true, text: `Opening ${d.label}…` }); void (async () => { await leave(); const r = await far.aim(kept.g(d.g), null); if (my !== trip.current) return; if (r === 'ok') open(0, d); else setNote({ good: false, text: 'Its candles did not come. Try again.' }); })(); }, [open, leave]);
+  const openDoc = useCallback((d: ReplayDoc) => { const { far, kept } = opt.current; if (!far || !kept) { open(0, d); return; } const my = ++trip.current; setPicking(false); setNote({ good: true, text: `Opening ${d.label}…` }); void (async () => { await leave(curRef.current?.id !== d.id); const r = await far.aim(kept.g(d.g), null); if (my !== trip.current) return; if (r === 'ok') open(0, d); else setNote({ good: false, text: 'Its candles did not come. Try again.' }); })(); }, [open, leave]);
 
   // another market (a new one, or this one opened again): its replay belongs to the old copy
   useEffect(() => () => { const s = curRef.current; if (s) { s.src.pause(); s.src.rm.leave(); void write(s); curRef.current = null; } }, [write]);
@@ -186,6 +193,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     return true;
   };
 
+  again.current = openSaved; back.current = (s, g) => { if (curRef.current !== s) return; setNote(null); reach(g, () => { if (curRef.current === s) s.src.goForward(o.src.mk.idxOfG(g)); }); };
   const candle = (j: number) => probe.candleEnd(tf.current as ReplayTf, Math.max(probe.FIRST, j));
   const close = () => {
     const s = curRef.current; if (s) { s.src.pause(); s.src.rm.leave(); void write(s); }
@@ -204,7 +212,8 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     close, cancelPick: () => { setPicking(false); setNote(null); },
     startAt: g => {
       if (!far && g < (mk.M[0].g as number)) { setNote({ good: false, text: `A replay needs 1-minute candles. They start on ${mk.date(mk.M[probe.FIRST].g, true)}: choose a later candle.` }); return; }
-      reach(g, () => go(candle(idxAt(g))));
+      const s = curRef.current; if (s && candle(idxAt(g)) >= s.src.rm.curIdx()) { setNote({ good: false, text: 'The replay stands at this candle already. Choose an earlier one.' }); return; }      // still choosing
+      reach(g, () => go(candle(idxAt(g)), true));
     },
     goTo: (date, time) => {
       // the clock stands at exactly the time that was asked for (0.34.0): 11:15 shows everything up to 11:15 on every timeframe, and a longer candle is unfinished.
@@ -217,7 +226,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     },
     random: () => { if (far) { const n = Math.floor(far.last / mk.DAY), d = Math.min(n, 20 + Math.floor(Math.random() * Math.max(1, n - 20))), g = d * mk.DAY + Math.floor(Math.random() * Math.max(1, mk.lenOf(d) - 45)); reach(g, () => go(candle(idxAt(g)))); return; } const d0 = mk.INTRA0 + 20, d1 = Math.max(d0, (mk.M[L].d as number) - 1), d = d0 + Math.floor(Math.random() * (d1 - d0 + 1)); go(candle(mk.idxOfG(d * mk.DAY + Math.floor(Math.random() * 330)))); },
     firstDay: () => (far ? reach(far.first, () => go(probe.FIRST)) : go(probe.FIRST)),
-    pickAgain: () => { setNote(null); setPicking(true); },
+    pickAgain: () => { if (cur?.src.playing) { cur.src.pause(); soon(400); } setNote(null); setAsk(null); setPicking(true); },
     resume: () => { if (saved) openDoc(saved); },
     step: () => { setNote(null); if (cur?.src.playing) cur.src.pause(); cur?.src.stepSmooth(); },
     back: () => { setNote(null); if (cur && !cur.src.canBack()) { setNote({ good: false, text: cur.src.rm.busy() ? 'Close the position (or cancel the order) before going back.' : 'A replay does not go back past your last trade. Choose an earlier start for a new one.' }); return; } cur?.src.back(); },
