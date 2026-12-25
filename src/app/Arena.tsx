@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { moneyText } from '../core/money';
 import { askArena, sendArena, type ArenaFeed, type Hello } from '../core/arena/ArenaFeed';
 import { isNews, runsFirst } from '../core/arena/cups';
+import type { Gen } from '../core/arena/world';
 import type { PastItem } from '../core/arena/keeper';
 import type { Closed, Reply, Row, Tools } from '../core/arena/host';
 import { BOT_NAMES, EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, rolesOf, scaled, type EventKind, type Group, type Role, type VolLevel } from '../core/arena/rules';
@@ -118,7 +119,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
       </div>
     </div>);
 }
-export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 | 3 | 4 | 5 }) {
+export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: Gen }) {
   const R = rolesOf(market, undefined, gen);
   return (
     <div className="role-pick" role="radiogroup" aria-label="Role">{roles.map(r => (

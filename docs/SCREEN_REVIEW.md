@@ -81,6 +81,16 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Undo | Naya ✓ | Galat candle par click ho jaye to wapas wahin. |
 | Aage ki candles crop karte waqt nahi dikhti | Waisa hi | Aage ka dikh gaya to test jhootha ho jata hai. Aage jaane ke liye Play, Next ya "Go to". |
 
+## Expiry ka settlement average par (0.62.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Settlement 15:00 se 15:30 ke average par | Naya ✓ | Exchange yahi karta hai. Sirf un SIM markets aur competitions mein jo ab se shuru hon; jo chal rahe hain wo purane tareeke se (15:30 ka aakhri daam) khatam honge. |
+| 15:00 ke baad us expiry ka premium average ke saath chalta hai | Naya ✓ | Warna 15:30 par premium achanak uchhalta. 15:15 ke baad NIFTY ki aadhi se bhi kam chaal premium tak pahunchti hai, delta yahi dikhata hai. |
+| Ticket aur chain mein "Settled at the average… So far 23,941.35" | Naya ✓ | 15:00 se 15:30 tak dikhta hai, sirf us din ki expiry par. Iske bina samajh nahi aata ki NIFTY bhaag raha hai aur premium kyun nahi. |
+| Closed trade par "Expiry settlement (average 23,941.35)" | Naya ✓ | Kis daam par settle hua, seedha likha hai. |
+| Chain: expiry ke aakhri din "1 h 20 min left" | Badla ✓ | Pehle "0.21 days left" likha tha, usse bacha hua waqt samajh nahi aata tha. Baaki dino mein days hi rehte hain. |
+
 ## NIFTY 15:45 tak (0.60.0)
 
 | Cheez | Faisla | Kyun |

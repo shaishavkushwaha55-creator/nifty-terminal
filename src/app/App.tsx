@@ -34,7 +34,7 @@ import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type Replay
 import { REAL_PRICES, REAL_SIZE, REAL_SPREAD, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
 import { CupMenu, MarketMenu, sawNifty } from './MarketMenu';
-import { FX_KEYS, MARKETS, NIFTY_LATE, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
+import { FX_KEYS, MARKETS, defOf, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar, type Place } from './TopBar';
@@ -129,7 +129,9 @@ const MODE_KEY = 'maarg-mode';
 const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
 /** A new SIM market: smart bots in the size of the real market. */
 const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES, ...REAL_SPREAD } : { ...SMART_DEFAULTS });
-const simOf = (seed: number, m: MarketId, fx?: FxPrefs, late?: boolean) => (m === 'nifty' ? (sawNifty(!!late), new SimSource(seed, undefined, null, undefined, late ? { def: NIFTY_LATE } : undefined)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(fx, MARKETS[m]) }));
+const simOf = (seed: number, m: MarketId, w: Pick<SimWorldV2, 'fx' | 'late' | 'mean'>) => (m === 'nifty' ? (sawNifty(!!w.late), new SimSource(seed, undefined, null, undefined, w.late ? { def: defOf(m, w.late, w.mean) } : undefined)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(w.fx, MARKETS[m]) }));
+/** A NIFTY market that begins now has the hours of today (0.60.0) and the settlement of the exchange (0.62.0). One that runs keeps what it began with. */
+const AS_TODAY: Pick<SimWorldV2, 'late' | 'mean'> = { late: true, mean: true };
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
 /** What this device had not sent the last time goes on from here (SyncStore.restore). Counted for the user: what he did himself, not where the running market was. */
@@ -187,8 +189,8 @@ async function boot(remote: RemoteStore | null, driveError: string | null, local
   const s = await loadDoc(store, SETTINGS, PATHS.settings);
   const market = marketOf(s.data), w = await loadDoc(store, SIM_WORLD, worldPath(market));
   if (market !== 'nifty') { w.data.market = market; w.data.fx = fxPrefsOf(w.data.fx ?? s.data.fx?.[market], MARKETS[market]); }      // the rate and the rules it starts with stay
-  if (w.status === 'new' && market === 'nifty') w.data.late = true;                                                                 // a first market has the hours of today (0.60.0)
-  const src = simOf(w.data.seed, market, w.data.fx, w.data.late);
+  if (w.status === 'new' && market === 'nifty') Object.assign(w.data, AS_TODAY);
+  const src = simOf(w.data.seed, market, w.data);
   src.setCapital(s.data.paper.capital);
   src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
   src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
@@ -799,8 +801,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const newWorld = async (seed: number, prefs?: FxPrefs) => {
     if (multi || rp.src) return;                                 // this market is not the device's own (0.30.0)
     src.pause(); setPlaying(false);
-    const fx = def.id === 'nifty' ? undefined : fxPrefsOf(prefs ?? settings.fx?.[def.id], def), late = def.id === 'nifty' || undefined, s2 = simOf(seed, def.id, fx, late); s2.setCapital(settings.paper.capital); s2.setControls(FRESH(def.id));
-    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null, ...(fx ? { market: def.id, fx } : {}), ...(late ? { late } : {}) };
+    const kind = def.id === 'nifty' ? AS_TODAY : { market: def.id, fx: fxPrefsOf(prefs ?? settings.fx?.[def.id], def) }, s2 = simOf(seed, def.id, kind); s2.setCapital(settings.paper.capital); s2.setControls(FRESH(def.id));
+    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null, ...kind };
     await saveDoc(store, SIM_WORLD, savedAt, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setToast({ text: `New simulated ${def.name} started (seed ${seed}).` });
   };

@@ -81,7 +81,7 @@ describe('the competition and its Master', () => {
   it('joining: the code (any letter case), a wrong code, asking and approving, turning down, only the Master decides', () => {
     const c = cup(21); expect(c.ask(who(1), { a: 'join', code: 'NOPE' }).ok).toBe(false); expect(c.ask(who(1), { a: 'join', code: ' test-1 ' }).ok).toBe(true); expect(c.ask(who(1), { a: 'join', code: 'test-1' }).ok).toBe(false);
     expect(c.ask(who(2), { a: 'join', role: 'hedge' }).ok).toBe(true); expect(c.h.s.accts.u2).toBeUndefined(); expect(c.h.hello(boss)!.asks).toBe(1); expect(c.ask(who(1), { a: 'approve', uid: 'u2', role: 'hedge' })).toEqual({ ok: false, msg: 'Only the Master can do that.' }); expect(c.ask(boss, { a: 'approve', uid: 'u2', role: 'hedge', cap: 3e8 }).ok).toBe(true); expect(c.A(2)).toMatchObject({ role: 'hedge', cap: 3e8 });
-    c.ask(who(3), { a: 'join', role: 'lab' }); c.ask(boss, { a: 'reject', uid: 'u3' }); expect(c.h.hello(who(3))!.asked).toBeNull(); expect(c.h.view(who(3), { G: -1, ver: -1, fn: 0, bn: -1, mk: 4 }, c.now)).toBeNull();      // somebody outside does not see the market
+    c.ask(who(3), { a: 'join', role: 'lab' }); c.ask(boss, { a: 'reject', uid: 'u3' }); expect(c.h.hello(who(3))!.asked).toBeNull(); expect(c.h.view(who(3), { G: -1, ver: -1, fn: 0, bn: -1, mk: 5 }, c.now)).toBeNull();      // somebody outside does not see the market
     for (const a of ['start', 'pause', 'resume', 'end', 'speed', 'assign', 'remove', 'conf']) expect(c.ask(who(1), { a, uid: 'u2', x: 10, role: 'lab' }).ok).toBe(false);
   });
   it('late joining changes nothing for the others', () => {
@@ -105,7 +105,7 @@ describe('the competition and its Master', () => {
     c.ask(boss, { a: 'remove', uid: 'u1' }); expect(c.ask(who(1), buy(FUT, 1)).ok).toBe(false); expect((c.ask(who(1), { a: 'join', code: 'TEST-1' }) as any).msg).toMatch(/removed you/); expect(c.ask(who(1), { a: 'join', role: 'retail' }).ok).toBe(true); expect(c.h.leak()).toBeCloseTo(0, 5);
   });
   it('every player sees the same steps; a trade moves the ranking\'s version at once, also on a server that forgets', () => {
-    const c = cup(27); c.join(1); c.join(2); c.go(7); const cur = { G: 0, ver: -1, fn: 0, bn: -1, mk: 4 as const }, a = c.h.view(who(1), cur, c.now) as any, b = c.h.view(who(2), cur, c.now) as any; expect(a.steps).toBe(b.steps); expect(a.acct.state.pos).toEqual({}); expect(JSON.stringify(a)).not.toContain(String(c.h.s.conf.seed)); expect(a.board.every((r: any) => r.n === 0)).toBe(true);
+    const c = cup(27); c.join(1); c.join(2); c.go(7); const cur = { G: 0, ver: -1, fn: 0, bn: -1, mk: 5 as const }, a = c.h.view(who(1), cur, c.now) as any, b = c.h.view(who(2), cur, c.now) as any; expect(a.steps).toBe(b.steps); expect(a.acct.state.pos).toEqual({}); expect(JSON.stringify(a)).not.toContain(String(c.h.s.conf.seed)); expect(a.board.every((r: any) => r.n === 0)).toBe(true);
     at(c.ask(who(1), buy(FUT, 1))); const h2 = new ArenaHost(c.h.dump()), x = h2.view(who(2), { ...cur, G: a.G, bn: a.bn }, c.now) as any; expect(x.board.find((r: any) => r.uid === 'u1').n).toBe(1); expect(h2.view(who(2), { ...cur, G: a.G, bn: x.bn }, c.now)!.board).toBeUndefined();
   });
   it('the same request sent twice is done once', () => {

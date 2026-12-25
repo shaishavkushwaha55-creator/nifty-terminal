@@ -9,10 +9,13 @@ import { CUP_VOL, TAIL, type VolBase } from '../sim/pricing';
 import { BASE_LOTS, NIFTY_WORLD, SPC, TOD_AVG, type EngineWorld } from './engine';
 
 /** What the screens of this version can show (`mk` of their questions). 2: another market than NIFTY, and its option prices since 0.46.0; 3: a gap between bid and ask like the real one (0.52.0); 4: futures and
- *  options until 15:45 (0.60.0). Every screen says the same, or the server gives it no picture of a competition that is newer than it. */
-export const SCREEN = 4 as const;
+ *  options until 15:45 (0.60.0); 5: expiries that are settled at the average of the last half hour (0.62.0). Every screen says the same, or the server gives it no picture of a competition that is newer than it. */
+export const SCREEN = 5 as const;
+/** What a NIFTY competition began with. 2: the market since 0.46.0; 3: and an option's last price is its last trade, at the bid or at the ask (0.51.0); 4: and the gap between an option's bid and ask is like the real one (0.52.0);
+ *  5: and futures and options trade after 15:30 as in the real market since August 2026 (0.60.0); 6: and what expires is settled at the average of NIFTY from 15:00 to 15:30 (0.62.0). Absent: the one before 0.46.0. */
+export type Gen = 2 | 3 | 4 | 5 | 6;
 
-export interface WorldConf { /** 2: the NIFTY market since 0.46.0; 3: and an option's last price is its last trade, at the bid or at the ask (0.51.0); 4: and the gap between an option's bid and ask is like the real one (0.52.0); 5: and futures and options trade after 15:30 as in the real market since August 2026 (0.60.0); absent: the one before */ gen?: 2 | 3 | 4 | 5; start: string; lot: number; /** absent: NIFTY */ market?: MarketId; /** rate, lot, margin, commission and contracts a day of a market in another currency, as they were when the competition was made */ fx?: FxPrefs }
+export interface WorldConf { gen?: Gen; start: string; lot: number; /** absent: NIFTY */ market?: MarketId; /** rate, lot, margin, commission and contracts a day of a market in another currency, as they were when the competition was made */ fx?: FxPrefs }
 export interface World extends EngineWorld {
   def: MarketDef; /** The minute at which the index closes and the options of the day end; as many as the day has, when nothing trades on after it (0.60.0). */ index: number; /** NIFTY: prices in ₹, options, margin and charges of the Indian exchange */ inr: boolean;
   /** Units of one lot; what an account counts for one unit (NIFTY: 65 of the index), and the ₹ that a point of one of those is worth. */

@@ -92,21 +92,23 @@ export class OptionMarket {
   private share(i: OptInst, S: number, wide: number): number { const z = Math.log(i.K / S) / wide * (i.type === 'CE' ? 1 : -1); return (z >= 0 ? Math.exp(-Math.pow(z / 1.35, 1.5)) : Math.exp(z / 0.4)) * (i.K % 500 === 0 ? 1.4 : i.K % 100 === 0 ? 1.15 : 0.75); }
   private T(exp: number) { return this.w.model().time(exp, this.d.day, this.d.tb![0]); }
   private wide(exp: number) { return Math.max(0.0035, 0.12 * Math.sqrt(this.T(exp))); }
+  /** Where the strikes that trade most lie: at NIFTY's price, or at the average that this expiry would end with (0.62.0). */
+  private heart(exp: number) { const d = this.d, [m, S] = d.tb!; return this.w.model().end?.(S, exp, d.day, m)?.F ?? S; }
   /** Which contracts trade, how fast, and how deep their books are. Everything comes from `tb`, so a market that was saved goes on with the same list.
    *  Only what moves the market on may renew it: whoever just looks at a book (`look`) changes nothing. */
   private table(look = false) {
     const d = this.d, m = Math.min(374, Math.floor(d.bt / 300)), now = this.w.spot(), b = d.tb, old = !b || (!look && (m >= b[0] + 3 || Math.abs(now - b[1]) > 12 || (m === 374 && b[0] !== 374))); if (!old && this.list.length) return; if (old) d.tb = [m, now, this.w.iv()];
-    const [m0, S, iv] = d.tb!, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500; if (this.exps.at !== at) this.exps = { at, e: this.w.expiries(m0) };      // step: points × lots of all options in 3 seconds
+    const [m0, , iv] = d.tb!, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500; if (this.exps.at !== at) this.exps = { at, e: this.w.expiries(m0) };      // step: points × lots of all options in 3 seconds
     this.list = []; this.sum = []; this.lines.clear(); this.part.clear(); let weeks = 0, months = 0, all = 0, n = 0;
     for (const e of this.exps.e) {
-      const T = this.T(e.d); if (T <= 0) continue; const part = n++ === 0 ? NEAREST : (e.monthly ? MONTHS[months++] : WEEKS[weeks++]) ?? 0.005, wide = this.wide(e.d), by = part > 0.1 ? 50 : part > 0.05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L: [OptInst, number, number][] = []; let sum = 0;
+      const T = this.T(e.d); if (T <= 0) continue; const S = this.heart(e.d), part = n++ === 0 ? NEAREST : (e.monthly ? MONTHS[months++] : WEEKS[weeks++]) ?? 0.005, wide = this.wide(e.d), by = part > 0.1 ? 50 : part > 0.05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L: [OptInst, number, number][] = []; let sum = 0;
       for (let K = mid - far; K <= mid + far; K += by) { const vol = skewIv(iv, K, S, e.d, d.day, m0, this.w.model()); for (const type of ['CE', 'PE'] as const) { const i: OptInst = { type, K, exp: e.d }, s = this.share(i, S, wide); if (s < 0.02) continue; const p = Math.max(0.05, bsFull(S, K, T, vol, type).p) * s; sum += p; L.push([i, s, p]); } }
       const per = step * part / Math.max(1e-6, sum); this.part.set(e.d, per);      // lots in 3 seconds of a contract with share 1
       for (const [i, s, p] of L) if (p / sum * part > 0.0006) { const x = this.make(i, s * per); all += p / sum * part; this.list.push(x); this.sum.push(all); }
     }
   }
   private make(i: OptInst, L: number): Line { const k = keyOf(i), x: Line = { i, k, L, unit: Math.max(1, L * 1.6) }; this.lines.set(k, x); return x; }
-  private line(i: OptInst, look = false): Line { this.table(look); return this.lines.get(keyOf(i)) ?? this.make(i, (this.part.get(i.exp) ?? 0) * this.share(i, this.d.tb![1], this.wide(i.exp))); }
+  private line(i: OptInst, look = false): Line { this.table(look); return this.lines.get(keyOf(i)) ?? this.make(i, (this.part.get(i.exp) ?? 0) * this.share(i, this.heart(i.exp), this.wide(i.exp))); }
   /** Who waits on the asks (n = 0) or on the bids (1) of a contract, as parts of it: whoever holds more than he wants offers more, and bids less. */
   private waits(x: Line, n: 0 | 1): number[] {
     const h = this.d.c[x.k], W = this.W, L = Math.max(0.5, x.L); W[0] = 1; for (let g = 1; g < 5; g++) { this.aim(g, x.i); const over = ((h ? h[1 + g] : 0) / L - this.to) / this.far, w = WAITS[g][n] * clamp(1 + (n ? -over : over), 0.1, 1.8); W[g] = w; W[0] -= w; } return W;
@@ -189,7 +191,7 @@ export class OptionMarket {
   }
   /** Whoever looks now comes a moment after the last trades: the market makers have filled every book again. */
   full() { this.d.eat = {}; }
-  /** An expiry is over: everybody gets or pays what the options are worth at NIFTY's last price. */
+  /** An expiry is over: everybody gets or pays what the options are worth at S, NIFTY's last price or the average it is settled at. */
   expire(exp: number, S: number) { for (const k of Object.keys(this.d.c)) { const i = open(k); if (i.exp !== exp) continue; const v = Math.round(Math.max(0, i.type === 'CE' ? S - i.K : i.K - S) * 20), r = this.d.c[k]; DESKS.forEach((g, n) => { this.d.cash[g] += r[1 + n] * v; }); delete this.d.c[k]; } }
 
   // ---------------------------------------------------------------- what the others want to know

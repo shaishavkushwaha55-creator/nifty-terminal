@@ -9,7 +9,7 @@ import type { Bar, Instrument, Market, Quote } from './market';
 import type { ExitChange } from '../exits';
 import { TICKS, minuteWay, type MinuteWay } from './ticks';
 export { TICKS, minutePath } from './ticks';
-import { EVEN, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, optionQuote, skewIv, stirOf, volAt, type OptModel } from './pricing';
+import { EVEN, averaged, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, optionQuote, planned, skewIv, stirOf, volAt, type OptModel } from './pricing';
 import { atAsk, wayOf } from '../arena/prints';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
 
@@ -117,7 +117,9 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const mm = R.modelMin ?? ((_d: number, m: number) => m);
   const minsLeft = (expD: number) => { const n = now(); return minsLeftAt(expD, n.d, mm(n.d, n.m)); };
   /** Options cost here what they cost in the market that is replayed (0.46.0). */
-  const model = (d: number): OptModel => (mk.base() ? modelOf(mk.baseOf(d), M[i].lv) : EVEN);
+  const model = (d: number): OptModel => settled(mk.base() ? modelOf(mk.baseOf(d), M[i].lv) : EVEN);
+  /** An expiry that is settled at the average of its last half hour (0.62.0): the same candles as in the market, up to the minute shown. */
+  let kept: [OptModel, OptModel] | null = null; const settled = (P: OptModel): OptModel => { if (!mk.def.mean) return P; if (kept?.[0] !== P) kept = [P, averaged(P, mk.means, mk.meanSum)]; return kept![1]; };
   const T = (expD: number) => { const n = now(); return model(n.d).time(expD, n.d, mm(n.d, n.m)); };
   const timeAt = (expD: number, g: number) => { const d = Math.floor(g / DAY); return model(now().d).time(expD, d, mm(d, g - d * DAY)); };
   const ivMin = new Map<number, number>();
@@ -136,6 +138,8 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   }
   const ivIf = (Sp: number, a = ivAtm()) => (mk.base() ? volAt(a, spot(), Sp) : a);
   const iv = (K: number, Sp: number, expD: number) => { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, mm(n.d, n.m), model(n.d)); };
+  /** The premium in minute g with NIFTY at Sp then, for a patch (market.ts: planAt). */
+  const planAt = (c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, g: number) => { const n = now(); return planned(model(n.d), c, Sp, { d: n.d, m: mm(n.d, n.m), g: M[i].g, last: spot(), vol: ivIf(Sp), t: timeAt(c.exp, g) }, g, DAY); };
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') return { mid: Sp, bid: Sp - 0.5, ask: Sp + 0.5, ltp: Sp };
@@ -164,7 +168,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const INDEX = mk.INDEX ?? DAY, ends = (j: number) => end(j) || M[j].m === INDEX - 1;
   /** An order placed between candles is stamped with the clock (10:35 after the 10:34 minute); a fill inside a minute with that minute. */
   const stamp = () => (R.stampAt ? R.stampAt(M[i].g, px == null ? 1 : 0) : dayStamp() + ' ' + hhmm(now().m + (px == null ? 1 : 0)));
-  const view: PaperMarket = { spot, quote: (x: any) => quote(x), range, T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true, over: exp => { const n = now(); return n.d > exp || n.m >= INDEX || (px == null && ends(i)); } };
+  const view: PaperMarket = { spot, quote: (x: any) => quote(x), range, T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true, over: exp => { const n = now(); return n.d > exp || n.m >= INDEX || (px == null && ends(i)); }, ...(mk.def.mean ? { settles: mk.settles } : {}) };
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) mark(); return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;
@@ -256,7 +260,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     S: { get cursor() { return M[i].g as number; }, gen: 0 },
     isLive: () => true, frontierG: () => M[i].g as number, curIdx: () => i,
     sync: off, liveSteps: off, fwdMinute: off, backMinute: off as () => boolean, setCursor: off, goLive: off,
-    bars, spot, now, vwapAt, prevClose, expiries, T, timeAt, minsLeft, iv, ivAtm, quote, chain, A,
+    bars, spot, now, vwapAt, prevClose, expiries, T, timeAt, planAt, minsLeft, iv, ivAtm, quote, chain, A,
     place: (x: any): string | null => lock(() => place(A, view, x)),
     check: () => lock(() => heed(spot(), spot())),
     cancelOrder: (id: number) => lock(() => cancelOrder(A, id)),

@@ -5,7 +5,7 @@ import { CONTROL_LIST } from '../src/core/arena/rules';
 import { FUT, R, boss, buy, ce, cup, nas, who } from './arenaCup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const CUR = { G: -2, ver: -1, fn: 0, bn: -1, F: 0, mk: 4 as const }, make = (c: ReturnType<typeof cup>, n: number, can: string[]) => c.ask(boss, { a: 'admin', uid: 'u' + n, can }), view = (c: ReturnType<typeof cup>, w = who(1)) => c.h.view(w, CUR, c.now) as any, news = (c: ReturnType<typeof cup>) => c.h.s.feed[c.h.s.feed.length - 1];
+const CUR = { G: -2, ver: -1, fn: 0, bn: -1, F: 0, mk: 5 as const }, make = (c: ReturnType<typeof cup>, n: number, can: string[]) => c.ask(boss, { a: 'admin', uid: 'u' + n, can }), view = (c: ReturnType<typeof cup>, w = who(1)) => c.h.view(w, CUR, c.now) as any, news = (c: ReturnType<typeof cup>) => c.h.s.feed[c.h.s.feed.length - 1];
 const pair = (can: string[]) => { const c = cup(); c.join(1); c.join(2); expect(make(c, 1, can)).toMatchObject({ ok: true }); return c; };
 describe('who may do what', () => {
   it('nobody but the Master does the work of the Master, and only he makes an admin', () => {

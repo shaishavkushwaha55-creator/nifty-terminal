@@ -60,7 +60,7 @@ describe('a competition', () => {
     for (let i = 0; i < 12; i++) { const c = cup(11); c.join(1); const x = ce(c); at(c.ask(who(1), buy(x, 3))); c.beat(40 + i); const q = c.h.P.traded(x); expect((c.ask(boss, { a: 'end' }) as any).ok).toBe(true); expect(c.A(1).closed[0].exit).toBe(q.mid); }
   });
   it('a screen is told which beat it is, and only then', () => {
-    const c = cup(12); c.join(1); const look = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 } as any; for (let i = 0; i < 45; i++) { c.beat(); const v = c.h.view(who(1), look, c.now) as any; if (c.h.E.d.bt) expect(v.part[4]).toBe(c.h.E.d.bt); else expect(v.part).toBeUndefined(); }
+    const c = cup(12); c.join(1); const look = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 5 } as any; for (let i = 0; i < 45; i++) { c.beat(); const v = c.h.view(who(1), look, c.now) as any; if (c.h.E.d.bt) expect(v.part[4]).toBe(c.h.E.d.bt); else expect(v.part).toBeUndefined(); }
   });
 });
 

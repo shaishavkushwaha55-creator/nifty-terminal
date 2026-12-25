@@ -1,5 +1,7 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 17 (25 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 18 (25 Dec 2026).
+ *   v18: in NIFTY competitions that begin now, what expires on a day is settled at the average of NIFTY from 15:00 to 15:30, as the exchange does it,
+ *        and the prices of these options follow that average from 15:00 on. A competition that is running goes on exactly as it began.
  *   v17: in NIFTY competitions that begin now futures and options trade until 15:45, as in the real market since 7 December 2026. The index closes at
  *        15:30: what expires on that day is settled at the price of 15:30. A competition that is running goes on exactly as it began.
  *   v16: the Master can make a player an admin of a competition and hand him single controls: speed, open and close the market, his own role,
@@ -51,7 +53,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 17;
+var GATE_VERSION = 18;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1164,7 +1166,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build ae8fa28a0da1171d from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build 13c25a8048e2df8f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -1339,22 +1341,55 @@ var MAARG_MP = (function (exports) {
         const had = of.get(lv);
         if (had)
             return had;
-        const left = new Array(375), night = 67 / Math.max(.2, lv) ** 2;
-        let sum = 0;
+        const left = new Array(375), mean = new Array(375), night = 67 / Math.max(.2, lv) ** 2;
+        let sum = 0, part = 0;
         for (let m = 374; m >= 0; m--) {
-            left[m] = sum * (1 - B.late * (1 - sum / 375) ** 2);
+            const f = 1 - B.late * (1 - sum / 375) ** 2;
+            left[m] = sum * f;
+            mean[m] = part * f;
             sum += COUNTS[m];
+            part += COUNTS[m] * countsAt(m) ** 2;
         }
+        const lost = 375 - part;
+        const at = (m) => inDay(Math.floor(m)), over = (expD, d, m) => minsLeftAt(expD, d, m) <= 0, year = 94500;
         const M = {
             near: .03,
             night,
-            time: (expD, d, m) => minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (375 + night) + left[inDay(Math.floor(m))]) / 94500
+            time: (expD, d, m) => over(expD, d, m) ? 0 : ((expD - d) * (375 + night) + left[at(m)]) / year,
+            mean: (expD, d, m) => over(expD, d, m) ? 0 : (expD > d ? (expD - d) * (375 + night) + left[at(m)] - lost : mean[at(m)]) / year
         };
         if (of.size > 60)
             of.clear();
         of.set(lv, M);
         return M;
     }
+    const countsAt = (m) => Math.max(0, Math.min(1, (375 - m) / 30));
+    function averaged(M, on, sum) {
+        const END = 375;
+        return Object.assign(Object.assign({}, M), { time: (e, d, m) => (M.mean && on(e) ? M.mean : M.time)(e, d, m), end: (S, e, d, m, last = S, ahead = 0) => {
+                const at = d > e ? END : d === e ? Math.min(END, Math.floor(m)) : -1;
+                if (at < 345 || !on(e))
+                    return null;
+                const known = ahead > 0 ? Math.max(345, Math.min(at, at - ahead)) : at, left = END - at;
+                let s = sum(e, known) + left * S;
+                for (let j = known; j < at; j++)
+                    s += last + (S - last) * (ahead - at + j + 1) / (ahead + 1);
+                return {
+                    F: s / 30,
+                    w: left / 30
+                };
+            } });
+    }
+    const settledAt = (sum) => r05(sum / 30);
+    const settledValue = (i, avg, last) => {
+        const S = avg !== null && avg !== void 0 ? avg : last, v = Math.max(0, i.type === "CE" ? S - i.K : i.K - S);
+        return avg == null ? v : r05(v);
+    };
+    const meanText = (avg) => avg.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+    const settledWhy = (avg) => avg == null ? "Expiry settlement (intrinsic value)" : `Expiry settlement (average ${meanText(avg)})`;
     const r05 = (x) => Math.round(x * 20) / 20;
     function stirOf(B, atm, m, move) {
         const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * countOf(m)) * level;
@@ -1368,8 +1403,9 @@ var MAARG_MP = (function (exports) {
         return Math.max(.05, r05((.04 + .11 * w * Math.pow(far, .6)) * stir));
     }
     function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN, stir) {
-        const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-        const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
+        var _a;
+        const e = (_a = M.end) === null || _a === void 0 ? void 0 : _a.call(M, Sp, expD, d, m), F = e ? e.F : Sp, w = e ? e.w : 1, t = M.time(expD, d, m), vol = skewIv(atm, K, F, expD, d, m, M), g = bsFull(F, K, t, vol, type);
+        const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, F, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
         const perDay = expD > d ? (375 + M.night) / 375 : 1;
         return {
             mid,
@@ -1377,12 +1413,24 @@ var MAARG_MP = (function (exports) {
             bid: low,
             ask: stir == null ? r05(mid + sp / 2) : r05(low + sp),
             iv: vol,
-            delta: g.d,
-            gamma: g.g,
-            theta: g.th * perDay,
+            delta: g.d * w,
+            gamma: g.g * w * w,
+            theta: g.th * perDay * w * w,
             vega: g.vega,
             T: t,
             expired: t <= 0
+        };
+    }
+    function planned$1(P, c, Sp, now, g, day) {
+        var _a;
+        const d = Math.floor(g / day), e = (_a = P.end) === null || _a === void 0 ? void 0 : _a.call(P, Sp, c.exp, d, g - d * day, now.last, g - now.g), F = e ? e.F : Sp, w = e ? e.w : 1, v = skewIv(now.vol, c.K, F, c.exp, now.d, now.m, P), x = bsFull(F, c.K, now.t, v, c.type);
+        return {
+            p: x.p,
+            d: x.d * w,
+            g: x.g * w * w,
+            th: x.th * w * w,
+            vega: x.vega,
+            iv: v
         };
     }
     function expiryDays(d, m, date, isTD) {
@@ -2922,8 +2970,9 @@ var MAARG_MP = (function (exports) {
             const n = foMinutes(d);
             return n < 390 ? n : null;
         } });
-    const defOf = (m, late) => (m !== null && m !== void 0 ? m : "nifty") === "nifty" && late ? NIFTY_LATE : MARKETS[m !== null && m !== void 0 ? m : "nifty"];
-    const defOfCup = (c) => { var _a; return defOf(c.market, ((_a = c.gen) !== null && _a !== void 0 ? _a : 0) >= 5); };
+    const NIFTY_MEAN = Object.assign(Object.assign({}, NIFTY_LATE), { mean: (d) => d < "2026-08-03" || d >= "2026-12-07" });
+    const defOf = (m, late, mean) => (m !== null && m !== void 0 ? m : "nifty") !== "nifty" ? MARKETS[m] : mean ? NIFTY_MEAN : late ? NIFTY_LATE : MARKETS.nifty;
+    const defOfCup = (c) => { var _a, _b; return defOf(c.market, ((_a = c.gen) !== null && _a !== void 0 ? _a : 0) >= 5, ((_b = c.gen) !== null && _b !== void 0 ? _b : 0) >= 6); };
     const USD_INR = 92.35;
     const FX_KEYS = [
         "rate",
@@ -3937,13 +3986,13 @@ var MAARG_MP = (function (exports) {
     }
     const held = (A, o) => { var _a; return o.exit ? Math.min(o.qty, Math.abs(((_a = A.pos[ikey(o.inst)]) === null || _a === void 0 ? void 0 : _a.q) || 0)) : o.qty; };
     function check(A, m, hi, lo) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d, _e;
         const sp = m.spot(), over = (exp) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
         for (const k in A.pos) {
             const p = A.pos[k];
             if (p.q && p.inst.type !== "FUT" && over(p.inst.exp)) {
-                const intr = p.inst.type === "CE" ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp);
-                fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, "Expiry settlement (intrinsic value)");
+                const avg = (_b = (_a = m.settles) === null || _a === void 0 ? void 0 : _a.call(m, p.inst.exp)) !== null && _b !== void 0 ? _b : null;
+                fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), settledValue(p.inst, avg, sp), settledWhy(avg));
             }
         }
         const stopFirst = (o) => o.exit && !isTarget(o) ? 0 : 1;
@@ -3972,7 +4021,7 @@ var MAARG_MP = (function (exports) {
                 }
             }
             else if (o.type === "SL") {
-                const [low, high] = fut ? [lo, hi] : (_b = (_a = m.range) === null || _a === void 0 ? void 0 : _a.call(m, o.inst)) !== null && _b !== void 0 ? _b : [q.ltp, q.ltp];
+                const [low, high] = fut ? [lo, hi] : (_d = (_c = m.range) === null || _c === void 0 ? void 0 : _c.call(m, o.inst)) !== null && _d !== void 0 ? _d : [q.ltp, q.ltp];
                 if (o.side > 0 ? high >= o.trig : low <= o.trig) {
                     A.orders = A.orders.filter((x) => x !== o);
                     const px = taken(m, o.inst, o.side, held(A, o), q);
@@ -3992,7 +4041,7 @@ var MAARG_MP = (function (exports) {
                     }
                 }
                 A.note = {
-                    n: (((_c = A.note) === null || _c === void 0 ? void 0 : _c.n) || 0) + 1,
+                    n: (((_e = A.note) === null || _e === void 0 ? void 0 : _e.n) || 0) + 1,
                     text: `Margin call: your equity (₹${Math.round(s.equity).toLocaleString("en-IN")}) fell below half of the margin in use (₹${Math.round(s.used).toLocaleString("en-IN")}). Every position was closed.`
                 };
                 A.ver++;
@@ -4680,6 +4729,11 @@ var MAARG_MP = (function (exports) {
         wide(exp) {
             return Math.max(.0035, .12 * Math.sqrt(this.T(exp)));
         }
+        heart(exp) {
+            var _a, _b, _c, _d;
+            const d = this.d, [m, S] = d.tb;
+            return (_d = (_c = (_b = (_a = this.w.model()).end) === null || _b === void 0 ? void 0 : _b.call(_a, S, exp, d.day, m)) === null || _c === void 0 ? void 0 : _c.F) !== null && _d !== void 0 ? _d : S;
+        }
         table(look = false) {
             var _a;
             const d = this.d, m = Math.min(374, Math.floor(d.bt / 300)), now = this.w.spot(), b = d.tb, old = !b || !look && (m >= b[0] + 3 || Math.abs(now - b[1]) > 12 || m === 374 && b[0] !== 374);
@@ -4691,7 +4745,7 @@ var MAARG_MP = (function (exports) {
                     now,
                     this.w.iv()
                 ];
-            const [m0, S, iv] = d.tb, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500;
+            const [m0, , iv] = d.tb, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500;
             if (this.exps.at !== at)
                 this.exps = {
                     at,
@@ -4706,7 +4760,7 @@ var MAARG_MP = (function (exports) {
                 const T = this.T(e.d);
                 if (T <= 0)
                     continue;
-                const part = n++ === 0 ? NEAREST : (_a = (e.monthly ? MONTHS[months++] : WEEKS[weeks++])) !== null && _a !== void 0 ? _a : .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
+                const S = this.heart(e.d), part = n++ === 0 ? NEAREST : (_a = (e.monthly ? MONTHS[months++] : WEEKS[weeks++])) !== null && _a !== void 0 ? _a : .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
                 let sum = 0;
                 for (let K = mid - far; K <= mid + far; K += by) {
                     const vol = skewIv(iv, K, S, e.d, d.day, m0, this.w.model());
@@ -4751,7 +4805,7 @@ var MAARG_MP = (function (exports) {
         line(i, look = false) {
             var _a, _b;
             this.table(look);
-            return (_a = this.lines.get(keyOf$1(i))) !== null && _a !== void 0 ? _a : this.make(i, ((_b = this.part.get(i.exp)) !== null && _b !== void 0 ? _b : 0) * this.share(i, this.d.tb[1], this.wide(i.exp)));
+            return (_a = this.lines.get(keyOf$1(i))) !== null && _a !== void 0 ? _a : this.make(i, ((_b = this.part.get(i.exp)) !== null && _b !== void 0 ? _b : 0) * this.share(i, this.heart(i.exp), this.wide(i.exp)));
         }
         waits(x, n) {
             const h = this.d.c[x.k], W = this.W, L = Math.max(.5, x.L);
@@ -5704,9 +5758,43 @@ var MAARG_MP = (function (exports) {
             const n = now();
             return minsLeftAt(expD, n.d, n.m);
         }
+        const meant = [], means = (d) => {
+            var _a;
+            if (!def.mean || d < INTRA0)
+                return false;
+            ensureDay(d);
+            return (_a = meant[d]) !== null && _a !== void 0 ? _a : (meant[d] = def.mean(dkey(days[d])));
+        };
+        let half = {
+            d: -1,
+            i: 0
+        };
+        const meanSum = (d, m) => {
+            const n = Math.min(m - 345, 30);
+            if (n <= 0)
+                return 0;
+            if (half.d !== d)
+                half = {
+                    d,
+                    i: idxOfG(d * DAY + 345)
+                };
+            let s = 0;
+            for (let j = 0; j < n; j++)
+                s += M[half.i + j].c;
+            return s;
+        };
+        let kept = null;
+        const settled = (P) => {
+            if (!def.mean)
+                return P;
+            if ((kept === null || kept === void 0 ? void 0 : kept[0]) !== P)
+                kept = [P, averaged(P, means, meanSum)];
+            return kept[1];
+        };
+        const settles = (expD) => means(expD) ? settledAt(meanSum(expD, 375)) : null;
         const base = () => { var _a; return !NIFTY || opt.history !== "realistic" ? null : opt.engine ? (_a = opt.prices) !== null && _a !== void 0 ? _a : null : eng.ctl.iv ? SIM_VOL : null; }, level = () => { var _a, _b; return opt.engine ? (_b = (_a = eng.vs) === null || _a === void 0 ? void 0 : _a[3]) !== null && _b !== void 0 ? _b : 1 : eng.ctl.vol; }, model = () => {
             const B = base();
-            return B ? modelOf(B, level()) : EVEN;
+            return settled(B ? modelOf(B, level()) : EVEN);
         };
         function T(expD) {
             const n = now();
@@ -5792,6 +5880,17 @@ var MAARG_MP = (function (exports) {
             const n = now();
             return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model());
         }
+        const planAt = (c, Sp, g) => {
+            const n = now();
+            return planned$1(model(), c, Sp, {
+                d: n.d,
+                m: n.m,
+                g: S.cursor,
+                last: spot(),
+                vol: ivIf(Sp),
+                t: timeAt(c.exp, g)
+            }, g, DAY);
+        };
         function quote(inst, atSpot) {
             var _a, _b;
             const Sp = atSpot == null ? spot() : atSpot;
@@ -6168,7 +6267,8 @@ var MAARG_MP = (function (exports) {
             iname,
             strict: true,
             deal: (i, side, qty, best) => dealAt(i, side, qty, best, true),
-            over: (exp) => now().d > exp || over() || closed()
+            over: (exp) => now().d > exp || over() || closed(),
+            settles
         };
         const place$1 = (o) => place(A, view, o);
         function check$1(inStep = false) {
@@ -6238,6 +6338,10 @@ var MAARG_MP = (function (exports) {
             expiries,
             T,
             timeAt,
+            means,
+            meanSum,
+            settles,
+            planAt,
             volIn,
             baseOf,
             base,
@@ -8132,12 +8236,42 @@ var MAARG_MP = (function (exports) {
                 lv: 1,
                 v: 0
             };
+            this.kept = null;
+            this.meant = [];
             this.W = W;
             this.mins = mins;
         }
         get M() {
-            const B = this.W.prices;
-            return B ? modelOf(B, this.mins.lv) : EVEN;
+            var _a;
+            const B = this.W.prices, P = B ? modelOf(B, this.mins.lv) : EVEN;
+            if (!this.W.def.mean)
+                return P;
+            if (((_a = this.kept) === null || _a === void 0 ? void 0 : _a[0]) !== P)
+                this.kept = [P, averaged(P, (d) => this.means(d), (d, m) => this.sum(d, m))];
+            return this.kept[1];
+        }
+        means(d) {
+            var _a;
+            var _b;
+            return (_a = (_b = this.meant)[d]) !== null && _a !== void 0 ? _a : (_b[d] = this.W.def.mean(this.date(d)));
+        }
+        sum(d, m) {
+            var _a, _b;
+            const n = Math.min(m - 345, 30), t = this.tape;
+            if (n <= 0)
+                return 0;
+            if (d !== this.k || !t)
+                return n * this.last;
+            const i = t.cs.length - Math.floor((t.step - d * this.W.steps) / 20) + 345;
+            let s = 0;
+            for (let j = 0; j < n; j++)
+                s += (_b = (_a = t.cs[i + j]) === null || _a === void 0 ? void 0 : _a[3]) !== null && _b !== void 0 ? _b : this.last;
+            return s;
+        }
+        ends(exp) {
+            var _a, _b;
+            const e = exp === this.k ? (_b = (_a = this.M).end) === null || _b === void 0 ? void 0 : _b.call(_a, this.last, exp, this.k, this.m) : null;
+            return e ? r05(e.F) : null;
         }
         at(steps, last) {
             const s = Math.max(1, steps), D = this.W.steps;
@@ -9528,7 +9662,7 @@ var MAARG_MP = (function (exports) {
             return false;
         }
         after(step, atClose) {
-            var _a;
+            var _a, _b;
             const s = this.s, E = this.E, hi = E.d.bh, lo = E.d.bl, moved = hi !== lo || s.look;
             E.d.bh = E.d.bl = E.d.last;
             if (!step && !moved && !this.hears)
@@ -9545,8 +9679,8 @@ var MAARG_MP = (function (exports) {
                 for (const k of keys) {
                     const p = A.pos[k];
                     if (p && p.inst.type !== "FUT" && this.over(p.inst.exp, atClose)) {
-                        const i = p.inst, v = Math.max(0, i.type === "CE" ? E.d.last - i.K : i.K - E.d.last), q = p.q;
-                        this.book(A, i, -Math.sign(q), Math.abs(q), v, "Expiry settlement (intrinsic value)");
+                        const i = p.inst, avg = this.P.ends(i.exp), q = p.q;
+                        this.book(A, i, -Math.sign(q), Math.abs(q), settledValue(i, avg, E.d.last), settledWhy(avg));
                     }
                 }
                 if (A.orders.some((o) => o.inst.type !== "FUT" && this.over(o.inst.exp, atClose))) {
@@ -9587,12 +9721,14 @@ var MAARG_MP = (function (exports) {
                     this.risk(A);
             }
             const bell = step && this.shut && this.inDay === this.W.index * 20;
-            if (bell)
-                this.say("close", `The index closed at ${fmt(E.d.last)}.${((_a = this.P.expiries(0)[0]) === null || _a === void 0 ? void 0 : _a.d) === this.P.k ? " What expires today is settled at this price." : ""} Futures and options trade on until ${this.P.clock(this.daySteps / 20)}.`);
+            if (bell) {
+                const avg = this.P.ends(this.P.k);
+                this.say("close", `The index closed at ${fmt(E.d.last)}.${((_a = this.P.expiries(0)[0]) === null || _a === void 0 ? void 0 : _a.d) !== this.P.k ? "" : avg == null ? " What expires today is settled at this price." : ` What expires today is settled at ${meanText(avg)}, the average of NIFTY from ${this.P.clock(345)} to ${this.P.clock(375)}.`} Futures and options trade on until ${this.P.clock(this.daySteps / 20)}.`);
+            }
             if ((atClose || bell) && this.W.def.options) {
                 for (const e of this.O.held())
                     if (this.over(e, atClose))
-                        this.O.expire(e, E.d.last);
+                        this.O.expire(e, (_b = this.P.ends(e)) !== null && _b !== void 0 ? _b : E.d.last);
             }
             if (atClose || !step)
                 return;
@@ -10194,7 +10330,7 @@ var MAARG_MP = (function (exports) {
                     this.book(A, p.inst, side, qty, L, why);
                 }
                 else {
-                    const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).mid;
+                    const v = this.P.T(p.inst.exp) <= 0 ? settledValue(p.inst, this.P.ends(p.inst.exp), L) : this.quoteOf(p.inst).mid;
                     this.O.hand("om", p.inst, -side, qty / this.s.conf.lot, v);
                     this.book(A, p.inst, side, qty, v, why);
                 }
@@ -11708,7 +11844,7 @@ var MAARG_MP = (function (exports) {
         view(w, cur, now) {
             var _a, _b, _c, _d, _e, _f, _g;
             const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-            if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2)))
+            if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.def.mean ? 5 : this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2)))
                 return null;
             const out = Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, st: s.st, now,
                 G, speed: s.clock.speed, can: 16, hours: this.time, range: (_a = s.conf.range) !== null && _a !== void 0 ? _a : 5, rates: (_b = s.conf.rates) !== null && _b !== void 0 ? _b : null }, this.W.inr ? {} : { fx: s.conf.fx }), this.E.d.bt ? { part: [
@@ -12507,7 +12643,7 @@ var MAARG_MP = (function (exports) {
                         const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(defOf(market, true), now).day : openDayFrom(def, dayAt(def, now));
                         const conf = Object.assign(Object.assign({ id: "a" + this.d.id(), name, seed: this.d.random() || 1, hseed,
                             start, price0: price, lot: inr ? 65 : 1, caps,
-                            code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 5 } : {
+                            code, codeOn: m.codeOn !== false, ask: m.ask !== false, breakMs: m.timer === false ? 0 : 6e4, days, created: now, by: w.uid }, inr ? { gen: 6 } : {
                             market,
                             fx
                         }), real ? { hours: "real" } : m.alone === true ? { alone: true } : {});

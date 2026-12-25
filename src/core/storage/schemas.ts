@@ -117,6 +117,8 @@ export interface SimWorldV2 extends SimWorldV1 {
   market?: MarketId; fx?: FxPrefs;
   /** NIFTY's futures and options trade after 15:30 as since August 2026 (0.60.0); absent: this market began before and closes at 15:30. */
   late?: true;
+  /** What expires is settled at the average of NIFTY from 15:00 to 15:30 (0.62.0); absent: this market began before and settles at NIFTY's last price. */
+  mean?: true;
 }
 
 export const SIM_WORLD: DocDef<SimWorldV2> = {

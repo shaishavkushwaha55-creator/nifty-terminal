@@ -2,7 +2,7 @@
 import type { Adv } from '../arena/advanced';
 import { HEAT_REACH, type Heat } from '../arena/flow';
 import { makeMarket, type Market } from '../sim/market';
-import type { VolBase } from '../sim/pricing';
+import { MEAN_FROM, MEAN_MIN, type VolBase } from '../sim/pricing';
 import type { ChartFeed, TF } from '../../chart/Chart';
 import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
@@ -296,6 +296,11 @@ export class SimSource implements DataSource {
   }
   get playing() { return this.timer !== null; }
 
+  /** An expiry of today that is settled at the average of the last half hour (0.62.0), from 15:00 on: that average so far, and between which times it is taken. null: any other expiry or time. */
+  settling(exp: number): { avg: number; from: string; to: string } | null {
+    const mk = this.mk; if (!this.def.mean) return null; const { d, m } = mk.now(); if (exp !== d || m < MEAN_FROM || m >= MEAN_FROM + MEAN_MIN || !mk.means(d)) return null;
+    const g = d * mk.DAY + MEAN_FROM; return { avg: (mk.meanSum(d, m) + mk.spot()) / (m - MEAN_FROM + 1), from: mk.clock(g), to: mk.clock(g + MEAN_MIN) };
+  }
   /** The chain for an expiry (0 = nearest; 0.19.0: any listed expiry). */
   getOptionChain(width = 6, expIndex = 0): OptionChain {
     if (!this.def.options) { const spot = this.mk.spot(); return { spot, atm: Math.round(spot), expiry: '', rows: [] }; }      // no options here (0.43.0)
@@ -466,14 +471,13 @@ export class SimSource implements DataSource {
       this.sigmaCache = { day: nowDay, v: sigmaFromBars(r.bars.slice(from, r.n), DAY) || 3 };
     }
     const r05 = (x: number) => Math.max(0.05, Math.round(x * 20) / 20);
-    const T = (exp: number, g: number) => mk.timeAt(exp, g);   // nights count too (0.19.1)
-    const raw = (c: PatchContract, S: number, g: number) => mk.bsFull(S, c.K, T(c.exp, g), mk.iv(c.K, S, c.exp), c.type as 'CE' | 'PE');
+    const raw = (c: PatchContract, S: number, g: number) => { const i = { type: c.type as 'CE' | 'PE', K: c.K, exp: c.exp }; if ('planAt' in mk) return mk.planAt(i, S, g); const v = (mk as Market).iv(c.K, S, c.exp); return { ...(mk as Market).bsFull(S, c.K, (mk as Market).timeAt(c.exp, g), v, i.type), iv: v }; };   // nights count too (0.19.1); a market from a file or from a broker has no plan of its own
     const prem = (c: PatchContract, S: number, g: number) => r05(raw(c, S, g).p);
     const exps = mk.expiries();
     const bal = this.getBalance().available;
     return {
       prem,
-      greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: mk.iv(c.K, S, c.exp) * 100 }; },
+      greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: x.iv * 100 }; },
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
       strikeStep: 50, lotSize: A.lot as number, freezeQty: fx ? fx.max : 1800, balance: bal, futMargin: fx ? (mk.spot() as number) * fx.value * fx.margin : marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates,

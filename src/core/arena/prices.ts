@@ -1,7 +1,7 @@
 // Time and option prices of a competition's market (0.30.0): the same calendar and option model as the terminal
 // (core/sim/pricing.ts), so the server fills an option at the price the player's screen shows.
 import { isTradingDay } from '../mp/tape';
-import { EVEN, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type OptQuote, type Vol } from '../sim/pricing';
+import { EVEN, MEAN_FROM, MEAN_MIN, averaged, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, modelOf, newVol, optionQuote, r05, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type OptQuote, type Vol } from '../sim/pricing';
 import { SPC } from './engine';
 import { openMs } from '../markets';
 import { atAsk, wayOf } from './prints';
@@ -29,7 +29,17 @@ export class Prices {
   private memo = { at: -1, last: NaN, ivx: NaN, n: -1, lv: 1, v: 0 };
   constructor(readonly W: World, readonly mins: Minutes) {}
   /** How the options of this market are priced now. */
-  get M(): OptModel { const B = this.W.prices; return B ? modelOf(B, this.mins.lv) : EVEN; }
+  get M(): OptModel { const B = this.W.prices, P = B ? modelOf(B, this.mins.lv) : EVEN; if (!this.W.def.mean) return P; if (this.kept?.[0] !== P) this.kept = [P, averaged(P, d => this.means(d), (d, m) => this.sum(d, m))]; return this.kept![1]; }
+  // ---------- expiries that are settled at the average from 15:00 to 15:30 (0.62.0: sim/pricing.ts) ----------
+  private kept: [OptModel, OptModel] | null = null; private meant: boolean[] = [];
+  private means(d: number): boolean { return this.meant[d] ??= this.W.def.mean!(this.date(d)); }
+  /** What the closing prices of today add up to from 15:00 up to (without) minute m: the engine keeps the last 130 minutes. For a day before, NIFTY's price now stands in for each of them: nothing of it is held any more. */
+  private sum(d: number, m: number): number {
+    const n = Math.min(m - MEAN_FROM, MEAN_MIN), t = this.tape; if (n <= 0) return 0; if (d !== this.k || !t) return n * this.last;
+    const i = t.cs.length - Math.floor((t.step - d * this.W.steps) / SPC) + MEAN_FROM; let s = 0; for (let j = 0; j < n; j++) s += t.cs[i + j]?.[3] ?? this.last; return s;
+  }
+  /** The average with which an expiry of today would end at NIFTY's price now, to 0.05: at 15:30 it is what the options are settled at. null: another day's, or this market settles at the last price. */
+  ends(exp: number): number | null { const e = exp === this.k ? this.M.end?.(this.last, exp, this.k, this.m) : null; return e ? r05(e.F) : null; }
 
   /** Puts the clock just after `steps` steps of the competition. */
   at(steps: number, last: number) { const s = Math.max(1, steps), D = this.W.steps; this.k = Math.floor((s - 1) / D); this.m = Math.min(this.W.len(this.k) - 1, Math.floor((s - 1 - this.k * D) / SPC)); this.last = last; }      // after a day that closed early: its own last minute

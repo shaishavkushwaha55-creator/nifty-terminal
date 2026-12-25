@@ -13,7 +13,7 @@ import { breath } from '../arena/breath';
 import { atAsk, wayOf } from '../arena/prints';
 import { OPT_LEVELS, OptionMarket, type OptInst } from '../arena/optionMarket';
 import { HISTORY_LOTS } from './history';
-import { EVEN, SIM_VOL, TAIL, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
+import { EVEN, MEAN_FROM, MEAN_MIN, SIM_VOL, TAIL, averaged, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, newVol, optionQuote, planned, settledAt, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
 export { NIGHT_MIN } from './pricing';
 
 export interface Bar {
@@ -248,8 +248,16 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     return out;
   }
   function minsLeft(expD: number) { const n = now(); return minsLeftAt(expD, n.d, n.m); }
+  // ---------- expiries that are settled at an average (0.62.0: pricing.ts) ----------
+  /** The expiry of day d is settled at the average of its last half hour. */
+  const meant: boolean[] = [], means = (d: number): boolean => { if (!def.mean || d < INTRA0) return false; ensureDay(d); return meant[d] ??= def.mean(dkey(days[d])); };
+  /** What the closing prices of day d add up to from 15:00 up to (without) minute m. */
+  let half = { d: -1, i: 0 }; const meanSum = (d: number, m: number): number => { const n = Math.min(m - MEAN_FROM, MEAN_MIN); if (n <= 0) return 0; if (half.d !== d) half = { d, i: idxOfG(d * DAY + MEAN_FROM) }; let s = 0; for (let j = 0; j < n; j++) s += M[half.i + j].c; return s; };
+  let kept: [OptModel, OptModel] | null = null; const settled = (P: OptModel): OptModel => { if (!def.mean) return P; if (kept?.[0] !== P) kept = [P, averaged(P, means, meanSum)]; return kept![1]; };
+  /** The price at which an expiry that is over was settled; null: at NIFTY's last one. */
+  const settles = (expD: number): number | null => (means(expD) ? settledAt(meanSum(expD, MEAN_FROM + MEAN_MIN)) : null);
   /** How options are priced here (0.46.0). A private market changes to the new prices with a setting that is saved with its step, so every device changes at the same moment. */
-  const base = (): VolBase | null => (!NIFTY || opt!.history !== 'realistic' ? null : opt!.engine ? opt!.prices ?? null : eng.ctl.iv ? SIM_VOL : null), level = () => (opt!.engine ? eng.vs?.[3] ?? 1 : eng.ctl.vol), model = (): OptModel => { const B = base(); return B ? modelOf(B, level()) : EVEN; };
+  const base = (): VolBase | null => (!NIFTY || opt!.history !== 'realistic' ? null : opt!.engine ? opt!.prices ?? null : eng.ctl.iv ? SIM_VOL : null), level = () => (opt!.engine ? eng.vs?.[3] ?? 1 : eng.ctl.vol), model = (): OptModel => { const B = base(); return settled(B ? modelOf(B, level()) : EVEN); };
   function T(expD: number) { const n = now(); return model().time(expD, n.d, n.m); }
   /** Time to expiry at any minute (g, counted like the chart's). */
   const timeAt = (expD: number, g: number) => { const d = Math.floor(g / DAY); return model().time(expD, d, g - d * DAY); };
@@ -292,6 +300,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   /** The volatility of a strike with NIFTY at Sp: since 0.46.0 a lower NIFTY makes options dearer, a higher one cheaper. */
   const ivIf = (Sp: number, a = ivAtm()) => (base() ? volAt(a, spot(), Sp) : a);
   function iv(K: number, Sp: number, expD: number) { const n = now(); return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model()); }
+  /** The premium in minute g with NIFTY at Sp then, for a patch. */
+  const planAt = (c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, g: number) => { const n = now(); return planned(model(), c, Sp, { d: n.d, m: n.m, g: S.cursor, last: spot(), vol: ivIf(Sp), t: timeAt(c.exp, g) }, g, DAY); };
   function quote(inst: Instrument, atSpot?: number | null): Quote {
     const Sp = atSpot == null ? spot() : atSpot;
     if (inst.type === 'FUT') { const t = !isLive() || atSpot != null ? null : opt!.engine || (NIFTY && !eng.deep) ? eng.touch : [eng.fn.bestBid() ?? Sp - 1, eng.fn.bestAsk() ?? Sp + 1]; return { mid: Sp, bid: t ? t[0] : Sp - 0.5, ask: t ? t[1] : Sp + 0.5, ltp: Sp }; }
@@ -400,7 +410,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const ikey = paperIkey;
   const iname = (i: any) => i.type === 'FUT' ? (NIFTY ? 'NIFTY SIM FUT' : def.name) : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
   const stamp = () => { const n = now(); return dlabel(n.d) + ' ' + hhmm(n.m); };
-  const view: PaperMarket = { spot, quote: (i: any) => quote(i), range, T, stamp, utc: () => utc(S.cursor), cursor: () => S.cursor, iname, strict: true, deal: (i, side, qty, best) => dealAt(i, side, qty, best, true), over: exp => now().d > exp || over() || closed() };
+  const view: PaperMarket = { spot, quote: (i: any) => quote(i), range, T, stamp, utc: () => utc(S.cursor), cursor: () => S.cursor, iname, strict: true, deal: (i, side, qty, best) => dealAt(i, side, qty, best, true), over: exp => now().d > exp || over() || closed(), settles };
   const place = (o: any): string | null => paperPlace(A, view, o);
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
@@ -421,6 +431,6 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
 
   S.gen = 0;
   return { def, fx: money, lenOf, INDEX, stepIn, dayStart, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
-    bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
+    bsFull, expiries, T, timeAt, means, meanSum, settles, planAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

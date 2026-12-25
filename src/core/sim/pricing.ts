@@ -33,7 +33,12 @@ export function ivAtmAt(i: number, ivAt: (k: number) => number) {
   return num / den;
 }
 /** How options are priced: the time that is left, how much dearer the last sessions before an expiry are, and the minutes that a night counts as. */
-export interface OptModel { time(expD: number, d: number, m: number): number; near: number; night: number }
+export interface OptModel { time(expD: number, d: number, m: number): number; near: number; night: number;
+  /** The time left when the expiry is settled at an average (`averaged`). */ mean?: OptModel['time'];
+  /** … and, on its last day from 15:00 on, where it would end if NIFTY stood at S from minute m on (0.62.0). For a plan, m lies `ahead` trading minutes after now, when NIFTY is at
+   *  `last`: it goes to S in a straight line. Absent or null: it ends where NIFTY does. */ end?(S: number, expD: number, d: number, m: number, last?: number, ahead?: number): Ending | null }
+/** F: the average with which the expiry ends. w: how much of a point that NIFTY moves at that moment still counts for it, 0 to 1. */
+export interface Ending { F: number; w: number }
 /** Until 0.45.0: every minute of the session counts the same. Competitions that began with it keep it. */
 export const EVEN: OptModel = { time: timeToExpiry, near: 0.1, night: NIGHT_MIN };
 /** IV for a strike: ATM IV with the sim's term structure and skew. */
@@ -87,9 +92,38 @@ const models = new Map<VolBase, Map<number, OptModel>>();
  *  setting of the market (lv), so against the minutes of a calm market they count more. */
 export function modelOf(B: VolBase, lv = 1): OptModel {
   let of = models.get(B); if (!of) models.set(B, of = new Map()); const had = of.get(lv); if (had) return had;
-  const left = new Array<number>(DAY), night = NIGHT_MIN / Math.max(0.2, lv) ** 2; let sum = 0; for (let m = DAY - 1; m >= 0; m--) { left[m] = sum * (1 - B.late * (1 - sum / DAY) ** 2); sum += COUNTS[m]; }
-  const M: OptModel = { near: 0.03, night, time: (expD, d, m) => (minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (DAY + night) + left[inDay(Math.floor(m))]) / (DAY * 252)) }; if (of.size > 60) of.clear(); of.set(lv, M); return M;
+  const left = new Array<number>(DAY), mean = new Array<number>(DAY), night = NIGHT_MIN / Math.max(0.2, lv) ** 2; let sum = 0, part = 0;
+  for (let m = DAY - 1; m >= 0; m--) { const f = 1 - B.late * (1 - sum / DAY) ** 2; left[m] = sum * f; mean[m] = part * f; sum += COUNTS[m]; part += COUNTS[m] * countsAt(m) ** 2; } const lost = DAY - part;
+  const at = (m: number) => inDay(Math.floor(m)), over = (expD: number, d: number, m: number) => minsLeftAt(expD, d, m) <= 0, year = DAY * 252;
+  const M: OptModel = { near: 0.03, night, time: (expD, d, m) => (over(expD, d, m) ? 0 : ((expD - d) * (DAY + night) + left[at(m)]) / year), mean: (expD, d, m) => (over(expD, d, m) ? 0 : (expD > d ? (expD - d) * (DAY + night) + left[at(m)] - lost : mean[at(m)]) / year) };
+  if (of.size > 60) of.clear(); of.set(lv, M); return M;
 }
+
+// ---------- an expiry that is settled at an average (0.62.0) ----------
+// The exchange does not settle an option at NIFTY's last price but at its average from 15:00 to 15:30 (from the volume-weighted average prices of its shares in this half hour). What has gone by
+// of the half hour cannot change any more, so an option of the day feels less and less of what NIFTY does: all of it at 15:00, half at 15:15, nothing at 15:30. Its time value is smaller
+// too, from the morning on. The simulation has no shares: here the average is that of NIFTY's closing prices of the 30 minutes, each of which counts the same.
+/** The half hour: the minute of the session with which it begins (15:00), and how many minutes it has. */
+export const MEAN_FROM = 345, MEAN_MIN = 30;
+/** How much of a move in minute m the average still feels: it changes the closing prices of this minute and of those after it. */
+const countsAt = (m: number) => Math.max(0, Math.min(1, (MEAN_FROM + MEAN_MIN - m) / MEAN_MIN));
+/** The prices of a market whose expiries are settled at this average. on: the one of day d is; sum: what the closing prices of day d add up to from 15:00 up to (without) minute m. */
+export function averaged(M: OptModel, on: (d: number) => boolean, sum: (d: number, m: number) => number): OptModel {
+  const END = MEAN_FROM + MEAN_MIN;
+  return { ...M, time: (e, d, m) => (M.mean && on(e) ? M.mean : M.time)(e, d, m), end: (S, e, d, m, last = S, ahead = 0) => {
+    const at = d > e ? END : d === e ? Math.min(END, Math.floor(m)) : -1; if (at < MEAN_FROM || !on(e)) return null;
+    const known = ahead > 0 ? Math.max(MEAN_FROM, Math.min(at, at - ahead)) : at, left = END - at; let s = sum(e, known) + left * S; for (let j = known; j < at; j++) s += last + (S - last) * (ahead - at + j + 1) / (ahead + 1);
+    return { F: s / MEAN_MIN, w: left / MEAN_MIN };
+  } };
+}
+/** The price at which it is settled: the average, to 0.05. */
+export const settledAt = (sum: number) => r05(sum / MEAN_MIN);
+/** What an option is worth when its expiry is over. avg: the average it is settled at, null: NIFTY's last price. */
+export const settledValue = (i: { type: 'CE' | 'PE'; K: number }, avg: number | null, last: number) => { const S = avg ?? last, v = Math.max(0, i.type === 'CE' ? S - i.K : i.K - S); return avg == null ? v : r05(v); };
+/** Such an average in words: 23,941.35. */
+export const meanText = (avg: number) => avg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Why a position ended with its expiry; avg: the average it was settled at, null: NIFTY's last price. */
+export const settledWhy = (avg: number | null) => (avg == null ? 'Expiry settlement (intrinsic value)' : `Expiry settlement (average ${meanText(avg)})`);
 export const r05 = (x: number) => Math.round(x * 20) / 20;
 
 // ---------- the gap between bid and ask since 0.52.0 ----------
@@ -113,10 +147,17 @@ export function gapOf(type: 'CE' | 'PE', K: number, S: number, delta: number, T:
 /** An option's quote: mid (rounded to 0.05), bid and ask, the Greeks; theta per day = a session and the night after it. stir: how restless the market is (`stirOf`); without it the gap is
  *  0.4% of the premium, as everywhere before 0.52.0 and in competitions that began then. */
 export function optionQuote(type: 'CE' | 'PE', K: number, expD: number, Sp: number, d: number, m: number, atm: number, M: OptModel = EVEN, stir?: number): OptQuote {
-  const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-  const mid = Math.max(0.05, r05(g.p)), sp = stir == null ? Math.max(0.05, r05(mid * 0.004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(0.05, r05((stir == null ? mid : g.p) - sp / 2));
+  const e = M.end?.(Sp, expD, d, m), F = e ? e.F : Sp, w = e ? e.w : 1, t = M.time(expD, d, m), vol = skewIv(atm, K, F, expD, d, m, M), g = bsFull(F, K, t, vol, type);
+  const mid = Math.max(0.05, r05(g.p)), sp = stir == null ? Math.max(0.05, r05(mid * 0.004)) : gapOf(type, K, F, g.d, t, stir), low = Math.max(0.05, r05((stir == null ? mid : g.p) - sp / 2));
   const perDay = expD > d ? (DAY + M.night) / DAY : 1;
-  return { mid, ltp: mid, bid: low, ask: stir == null ? r05(mid + sp / 2) : r05(low + sp), iv: vol, delta: g.d, gamma: g.g, theta: g.th * perDay, vega: g.vega, T: t, expired: t <= 0 };
+  return { mid, ltp: mid, bid: low, ask: stir == null ? r05(mid + sp / 2) : r05(low + sp), iv: vol, delta: g.d * w, gamma: g.g * w * w, theta: g.th * perDay * w * w, vega: g.vega, T: t, expired: t <= 0 };
+}
+
+/** What an option would cost in minute g with NIFTY at Sp then, for a patch, which looks ahead. now: this moment (day, minute of the session, minute of the market), NIFTY's price, the volatility at the money
+ *  if it stood at Sp, and the time that is left in minute g. When the expiry is settled at an average, NIFTY goes there in a straight line. day: minutes of a day of this market. */
+export function planned(P: OptModel, c: { type: 'CE' | 'PE'; K: number; exp: number }, Sp: number, now: { d: number; m: number; g: number; last: number; vol: number; t: number }, g: number, day: number) {
+  const d = Math.floor(g / day), e = P.end?.(Sp, c.exp, d, g - d * day, now.last, g - now.g), F = e ? e.F : Sp, w = e ? e.w : 1, v = skewIv(now.vol, c.K, F, c.exp, now.d, now.m, P), x = bsFull(F, c.K, now.t, v, c.type);
+  return { p: x.p, d: x.d * w, g: x.g * w * w, th: x.th * w * w, vega: x.vega, iv: v };
 }
 
 /** The expiries listed from day d, minute m: the next 4 weeklies (Tuesday, or Monday when Tuesday is a holiday) and

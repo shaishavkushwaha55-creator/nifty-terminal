@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build 8e50f1510d037f4a
+// build a06a63d0a3dc964e
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;
@@ -1902,8 +1902,12 @@ const NIFTY_LATE = {
 		return n < 390 ? n : null;
 	}
 };
-const defOf = (m, late) => (m ?? "nifty") === "nifty" && late ? NIFTY_LATE : MARKETS[m ?? "nifty"];
-const defOfCup = (c) => defOf(c.market, (c.gen ?? 0) >= 5);
+const NIFTY_MEAN = {
+	...NIFTY_LATE,
+	mean: (d) => d < "2026-08-03" || d >= "2026-12-07"
+};
+const defOf = (m, late, mean) => (m ?? "nifty") !== "nifty" ? MARKETS[m] : mean ? NIFTY_MEAN : late ? NIFTY_LATE : MARKETS.nifty;
+const defOfCup = (c) => defOf(c.market, (c.gen ?? 0) >= 5, (c.gen ?? 0) >= 6);
 const USD_INR = 92.35;
 const FX_KEYS = [
 	"rate",
@@ -2048,21 +2052,56 @@ function modelOf(B, lv = 1) {
 	if (!of) models.set(B, of = new Map());
 	const had = of.get(lv);
 	if (had) return had;
-	const left = new Array(375), night = 67 / Math.max(.2, lv) ** 2;
-	let sum = 0;
+	const left = new Array(375), mean = new Array(375), night = 67 / Math.max(.2, lv) ** 2;
+	let sum = 0, part = 0;
 	for (let m = 374; m >= 0; m--) {
-		left[m] = sum * (1 - B.late * (1 - sum / 375) ** 2);
+		const f = 1 - B.late * (1 - sum / 375) ** 2;
+		left[m] = sum * f;
+		mean[m] = part * f;
 		sum += COUNTS[m];
+		part += COUNTS[m] * countsAt(m) ** 2;
 	}
+	const lost = 375 - part;
+	const at = (m) => inDay(Math.floor(m)), over = (expD, d, m) => minsLeftAt(expD, d, m) <= 0, year = 94500;
 	const M = {
 		near: .03,
 		night,
-		time: (expD, d, m) => minsLeftAt(expD, d, m) <= 0 ? 0 : ((expD - d) * (375 + night) + left[inDay(Math.floor(m))]) / 94500
+		time: (expD, d, m) => over(expD, d, m) ? 0 : ((expD - d) * (375 + night) + left[at(m)]) / year,
+		mean: (expD, d, m) => over(expD, d, m) ? 0 : (expD > d ? (expD - d) * (375 + night) + left[at(m)] - lost : mean[at(m)]) / year
 	};
 	if (of.size > 60) of.clear();
 	of.set(lv, M);
 	return M;
 }
+const countsAt = (m) => Math.max(0, Math.min(1, (375 - m) / 30));
+function averaged(M, on, sum) {
+	const END = 375;
+	return {
+		...M,
+		time: (e, d, m) => (M.mean && on(e) ? M.mean : M.time)(e, d, m),
+		end: (S, e, d, m, last = S, ahead = 0) => {
+			const at = d > e ? END : d === e ? Math.min(END, Math.floor(m)) : -1;
+			if (at < 345 || !on(e)) return null;
+			const known = ahead > 0 ? Math.max(345, Math.min(at, at - ahead)) : at, left = END - at;
+			let s = sum(e, known) + left * S;
+			for (let j = known; j < at; j++) s += last + (S - last) * (ahead - at + j + 1) / (ahead + 1);
+			return {
+				F: s / 30,
+				w: left / 30
+			};
+		}
+	};
+}
+const settledAt = (sum) => r05(sum / 30);
+const settledValue = (i, avg, last) => {
+	const S = avg ?? last, v = Math.max(0, i.type === "CE" ? S - i.K : i.K - S);
+	return avg == null ? v : r05(v);
+};
+const meanText = (avg) => avg.toLocaleString("en-IN", {
+	minimumFractionDigits: 2,
+	maximumFractionDigits: 2
+});
+const settledWhy = (avg) => avg == null ? "Expiry settlement (intrinsic value)" : `Expiry settlement (average ${meanText(avg)})`;
 const r05 = (x) => Math.round(x * 20) / 20;
 function stirOf(B, atm, m, move) {
 	const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * countOf(m)) * level;
@@ -2075,8 +2114,8 @@ function gapOf(type, K, S, delta, T, stir) {
 	return Math.max(.05, r05((.04 + .11 * w * Math.pow(far, .6)) * stir));
 }
 function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN, stir) {
-	const t = M.time(expD, d, m), vol = skewIv(atm, K, Sp, expD, d, m, M), g = bsFull(Sp, K, t, vol, type);
-	const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, Sp, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
+	const e = M.end?.(Sp, expD, d, m), F = e ? e.F : Sp, w = e ? e.w : 1, t = M.time(expD, d, m), vol = skewIv(atm, K, F, expD, d, m, M), g = bsFull(F, K, t, vol, type);
+	const mid = Math.max(.05, r05(g.p)), sp = stir == null ? Math.max(.05, r05(mid * .004)) : gapOf(type, K, F, g.d, t, stir), low = Math.max(.05, r05((stir == null ? mid : g.p) - sp / 2));
 	const perDay = expD > d ? (375 + M.night) / 375 : 1;
 	return {
 		mid,
@@ -2084,12 +2123,23 @@ function optionQuote(type, K, expD, Sp, d, m, atm, M = EVEN, stir) {
 		bid: low,
 		ask: stir == null ? r05(mid + sp / 2) : r05(low + sp),
 		iv: vol,
-		delta: g.d,
-		gamma: g.g,
-		theta: g.th * perDay,
+		delta: g.d * w,
+		gamma: g.g * w * w,
+		theta: g.th * perDay * w * w,
 		vega: g.vega,
 		T: t,
 		expired: t <= 0
+	};
+}
+function planned$1(P, c, Sp, now, g, day) {
+	const d = Math.floor(g / day), e = P.end?.(Sp, c.exp, d, g - d * day, now.last, g - now.g), F = e ? e.F : Sp, w = e ? e.w : 1, v = skewIv(now.vol, c.K, F, c.exp, now.d, now.m, P), x = bsFull(F, c.K, now.t, v, c.type);
+	return {
+		p: x.p,
+		d: x.d * w,
+		g: x.g * w * w,
+		th: x.th * w * w,
+		vega: x.vega,
+		iv: v
 	};
 }
 function expiryDays(d, m, date, isTD) {
@@ -2349,6 +2399,10 @@ var OptionMarket = class {
 	wide(exp) {
 		return Math.max(.0035, .12 * Math.sqrt(this.T(exp)));
 	}
+	heart(exp) {
+		const d = this.d, [m, S] = d.tb;
+		return this.w.model().end?.(S, exp, d.day, m)?.F ?? S;
+	}
 	table(look = false) {
 		const d = this.d, m = Math.min(374, Math.floor(d.bt / 300)), now = this.w.spot(), b = d.tb, old = !b || !look && (m >= b[0] + 3 || Math.abs(now - b[1]) > 12 || m === 374 && b[0] !== 374);
 		if (!old && this.list.length) return;
@@ -2357,7 +2411,7 @@ var OptionMarket = class {
 			now,
 			this.w.iv()
 		];
-		const [m0, S, iv] = d.tb, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500;
+		const [m0, , iv] = d.tb, at = d.day * 2 + (m0 === 374 ? 1 : 0), step = d.want * 1e7 / this.lot / 7500;
 		if (this.exps.at !== at) this.exps = {
 			at,
 			e: this.w.expiries(m0)
@@ -2370,7 +2424,7 @@ var OptionMarket = class {
 		for (const e of this.exps.e) {
 			const T = this.T(e.d);
 			if (T <= 0) continue;
-			const part = n++ === 0 ? NEAREST : (e.monthly ? MONTHS[months++] : WEEKS[weeks++]) ?? .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
+			const S = this.heart(e.d), part = n++ === 0 ? NEAREST : (e.monthly ? MONTHS[months++] : WEEKS[weeks++]) ?? .005, wide = this.wide(e.d), by = part > .1 ? 50 : part > .05 ? 100 : 500, far = Math.ceil(S * wide * (n > 1 ? 2 : 2.7) / by) * by, mid = Math.round(S / by) * by, L = [];
 			let sum = 0;
 			for (let K = mid - far; K <= mid + far; K += by) {
 				const vol = skewIv(iv, K, S, e.d, d.day, m0, this.w.model());
@@ -2412,7 +2466,7 @@ var OptionMarket = class {
 	}
 	line(i, look = false) {
 		this.table(look);
-		return this.lines.get(keyOf$1(i)) ?? this.make(i, (this.part.get(i.exp) ?? 0) * this.share(i, this.d.tb[1], this.wide(i.exp)));
+		return this.lines.get(keyOf$1(i)) ?? this.make(i, (this.part.get(i.exp) ?? 0) * this.share(i, this.heart(i.exp), this.wide(i.exp)));
 	}
 	waits(x, n) {
 		const h = this.d.c[x.k], W = this.W, L = Math.max(.5, x.L);
@@ -4224,8 +4278,28 @@ var Prices = class {
 		this.mins = mins;
 	}
 	get M() {
-		const B = this.W.prices;
-		return B ? modelOf(B, this.mins.lv) : EVEN;
+		const B = this.W.prices, P = B ? modelOf(B, this.mins.lv) : EVEN;
+		if (!this.W.def.mean) return P;
+		if (this.kept?.[0] !== P) this.kept = [P, averaged(P, (d) => this.means(d), (d, m) => this.sum(d, m))];
+		return this.kept[1];
+	}
+	kept = null;
+	meant = [];
+	means(d) {
+		return this.meant[d] ??= this.W.def.mean(this.date(d));
+	}
+	sum(d, m) {
+		const n = Math.min(m - 345, 30), t = this.tape;
+		if (n <= 0) return 0;
+		if (d !== this.k || !t) return n * this.last;
+		const i = t.cs.length - Math.floor((t.step - d * this.W.steps) / 20) + 345;
+		let s = 0;
+		for (let j = 0; j < n; j++) s += t.cs[i + j]?.[3] ?? this.last;
+		return s;
+	}
+	ends(exp) {
+		const e = exp === this.k ? this.M.end?.(this.last, exp, this.k, this.m) : null;
+		return e ? r05(e.F) : null;
 	}
 	at(steps, last) {
 		const s = Math.max(1, steps), D = this.W.steps;
@@ -4842,8 +4916,8 @@ function check(A, m, hi, lo) {
 	for (const k in A.pos) {
 		const p = A.pos[k];
 		if (p.q && p.inst.type !== "FUT" && over(p.inst.exp)) {
-			const intr = p.inst.type === "CE" ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp);
-			fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, "Expiry settlement (intrinsic value)");
+			const avg = m.settles?.(p.inst.exp) ?? null;
+			fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), settledValue(p.inst, avg, sp), settledWhy(avg));
 		}
 	}
 	const stopFirst = (o) => o.exit && !isTarget(o) ? 0 : 1;
@@ -6141,8 +6215,8 @@ var ArenaHost = class ArenaHost {
 			for (const k of keys) {
 				const p = A.pos[k];
 				if (p && p.inst.type !== "FUT" && this.over(p.inst.exp, atClose)) {
-					const i = p.inst, v = Math.max(0, i.type === "CE" ? E.d.last - i.K : i.K - E.d.last), q = p.q;
-					this.book(A, i, -Math.sign(q), Math.abs(q), v, "Expiry settlement (intrinsic value)");
+					const i = p.inst, avg = this.P.ends(i.exp), q = p.q;
+					this.book(A, i, -Math.sign(q), Math.abs(q), settledValue(i, avg, E.d.last), settledWhy(avg));
 				}
 			}
 			if (A.orders.some((o) => o.inst.type !== "FUT" && this.over(o.inst.exp, atClose))) {
@@ -6173,9 +6247,12 @@ var ArenaHost = class ArenaHost {
 			if (step && (this.step % 5 === 0 || this.W.margin != null) || A.shut) this.risk(A);
 		}
 		const bell = step && this.shut && this.inDay === this.W.index * 20;
-		if (bell) this.say("close", `The index closed at ${fmt(E.d.last)}.${this.P.expiries(0)[0]?.d === this.P.k ? " What expires today is settled at this price." : ""} Futures and options trade on until ${this.P.clock(this.daySteps / 20)}.`);
+		if (bell) {
+			const avg = this.P.ends(this.P.k);
+			this.say("close", `The index closed at ${fmt(E.d.last)}.${this.P.expiries(0)[0]?.d !== this.P.k ? "" : avg == null ? " What expires today is settled at this price." : ` What expires today is settled at ${meanText(avg)}, the average of NIFTY from ${this.P.clock(345)} to ${this.P.clock(375)}.`} Futures and options trade on until ${this.P.clock(this.daySteps / 20)}.`);
+		}
 		if ((atClose || bell) && this.W.def.options) {
-			for (const e of this.O.held()) if (this.over(e, atClose)) this.O.expire(e, E.d.last);
+			for (const e of this.O.held()) if (this.over(e, atClose)) this.O.expire(e, this.P.ends(e) ?? E.d.last);
 		}
 		if (atClose || !step) return;
 		const om = E.lots("om");
@@ -6674,7 +6751,7 @@ var ArenaHost = class ArenaHost {
 				om[1] += n * L;
 				this.book(A, p.inst, side, qty, L, why);
 			} else {
-				const v = this.P.T(p.inst.exp) <= 0 ? Math.max(0, p.inst.type === "CE" ? L - p.inst.K : p.inst.K - L) : this.quoteOf(p.inst).mid;
+				const v = this.P.T(p.inst.exp) <= 0 ? settledValue(p.inst, this.P.ends(p.inst.exp), L) : this.quoteOf(p.inst).mid;
 				this.O.hand("om", p.inst, -side, qty / this.s.conf.lot, v);
 				this.book(A, p.inst, side, qty, v, why);
 			}
@@ -8028,7 +8105,7 @@ var ArenaHost = class ArenaHost {
 	}
 	view(w, cur, now) {
 		const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2))) return null;
+		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.def.mean ? 5 : this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2))) return null;
 		const out = {
 			id: s.conf.id,
 			name: s.conf.name,
@@ -9030,9 +9107,36 @@ function makeMarket(seed, opt) {
 		const n = now();
 		return minsLeftAt(expD, n.d, n.m);
 	}
+	const meant = [], means = (d) => {
+		if (!def.mean || d < INTRA0) return false;
+		ensureDay(d);
+		return meant[d] ??= def.mean(dkey(days[d]));
+	};
+	let half = {
+		d: -1,
+		i: 0
+	};
+	const meanSum = (d, m) => {
+		const n = Math.min(m - 345, 30);
+		if (n <= 0) return 0;
+		if (half.d !== d) half = {
+			d,
+			i: idxOfG(d * DAY + 345)
+		};
+		let s = 0;
+		for (let j = 0; j < n; j++) s += M[half.i + j].c;
+		return s;
+	};
+	let kept = null;
+	const settled = (P) => {
+		if (!def.mean) return P;
+		if (kept?.[0] !== P) kept = [P, averaged(P, means, meanSum)];
+		return kept[1];
+	};
+	const settles = (expD) => means(expD) ? settledAt(meanSum(expD, 375)) : null;
 	const base = () => !NIFTY || opt.history !== "realistic" ? null : opt.engine ? opt.prices ?? null : eng.ctl.iv ? SIM_VOL : null, level = () => opt.engine ? eng.vs?.[3] ?? 1 : eng.ctl.vol, model = () => {
 		const B = base();
-		return B ? modelOf(B, level()) : EVEN;
+		return settled(B ? modelOf(B, level()) : EVEN);
 	};
 	function T(expD) {
 		const n = now();
@@ -9107,6 +9211,17 @@ function makeMarket(seed, opt) {
 		const n = now();
 		return skewIv(ivIf(Sp), K, Sp, expD, n.d, n.m, model());
 	}
+	const planAt = (c, Sp, g) => {
+		const n = now();
+		return planned$1(model(), c, Sp, {
+			d: n.d,
+			m: n.m,
+			g: S.cursor,
+			last: spot(),
+			vol: ivIf(Sp),
+			t: timeAt(c.exp, g)
+		}, g, DAY);
+	};
 	function quote(inst, atSpot) {
 		const Sp = atSpot == null ? spot() : atSpot;
 		if (inst.type === "FUT") {
@@ -9444,7 +9559,8 @@ function makeMarket(seed, opt) {
 		iname,
 		strict: true,
 		deal: (i, side, qty, best) => dealAt(i, side, qty, best, true),
-		over: (exp) => now().d > exp || over() || closed()
+		over: (exp) => now().d > exp || over() || closed(),
+		settles
 	};
 	const place$1 = (o) => place(A, view, o);
 	function check$1(inStep = false) {
@@ -9513,6 +9629,10 @@ function makeMarket(seed, opt) {
 		expiries,
 		T,
 		timeAt,
+		means,
+		meanSum,
+		settles,
+		planAt,
 		volIn,
 		baseOf,
 		base,
@@ -10501,7 +10621,7 @@ var Keeper = class {
 					days,
 					created: now,
 					by: w.uid,
-					...inr ? { gen: 5 } : {
+					...inr ? { gen: 6 } : {
 						market,
 						fx
 					},
@@ -10695,7 +10815,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 9,
+			version: 10,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10814,7 +10934,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 9
+				v: 10
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10842,7 +10962,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 9,
+			v: 10,
 			cups
 		});
 	}
@@ -10951,7 +11071,7 @@ var Hall = class {
 			fn: num(c.fn, 0),
 			bn: num(c.bn, -1),
 			cid: num(c.cid, 0),
-			mk: Math.max(2, Math.min(4, num(c.mk, 2))),
+			mk: Math.max(2, Math.min(5, num(c.mk, 2))),
 			...c.F == null ? {} : { F: num(c.F, -1) }
 		};
 		this.shows(s.cur, c);

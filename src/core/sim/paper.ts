@@ -6,6 +6,7 @@
 // 0.35.0: one target and one stop for a whole position (exits.ts): they can be set, moved and taken away while the trade runs, and grow and shrink with it.
 import { NSE_RATES, addFees, fillFees, noFees, roundFees, sumFees, type ChargeRates, type Fees } from '../calc/charges';
 import { crossed, crossedPrem, exitsOf, gainsUp, isTarget, levelText, wrongSide, type ExitAt, type ExitChange } from '../exits';
+import { settledValue, settledWhy } from './pricing';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface PaperMarket {
@@ -26,6 +27,8 @@ export interface PaperMarket {
   iname(inst: any): string;
   /** The expiry's last trade is over (15:30), 0.30.0. Without it: as soon as T is 0, at the start of the last minute. */
   over?(exp: number): boolean;
+  /** What the options of an expiry that is over are settled at, where it is not the price now: the average of its last half hour (0.62.0). */
+  settles?(exp: number): number | null;
   /** What a market order of this size pays on average, and that it was done (0.42.0): best is the best price on the other side. Absent: the best price, whatever the size. */
   deal?(inst: any, side: number, qty: number, best: number): number;
   /** What an order costs here (0.41.0); without it Zerodha's rates. */
@@ -167,7 +170,7 @@ export function moveOrder(A: any, m: PaperMarket, id: number, e: ExitChange & { 
 const held = (A: any, o: any) => (o.exit ? Math.min(o.qty, Math.abs(A.pos[ikey(o.inst)]?.q || 0)) : o.qty);
 export function check(A: any, m: PaperMarket, hi: number, lo: number) {
   const sp = m.spot(), over = (exp: number) => m.T(exp) <= 0 && (m.over ? m.over(exp) : true);
-  for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && over(p.inst.exp)) { const intr = p.inst.type === 'CE' ? Math.max(0, sp - p.inst.K) : Math.max(0, p.inst.K - sp); fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), intr, 'Expiry settlement (intrinsic value)'); } }
+  for (const k in A.pos) { const p = A.pos[k]; if (p.q && p.inst.type !== 'FUT' && over(p.inst.exp)) { const avg = m.settles?.(p.inst.exp) ?? null; fill(A, m, p.inst, -Math.sign(p.q), Math.abs(p.q), settledValue(p.inst, avg, sp), settledWhy(avg)); } }
   const stopFirst = (o: any) => (o.exit && !isTarget(o) ? 0 : 1);           // target and stop level both inside one step: the stop counts
   for (const o of A.orders.slice().sort((a: any, b: any) => stopFirst(a) - stopFirst(b))) {
     if (!A.orders.includes(o)) continue;

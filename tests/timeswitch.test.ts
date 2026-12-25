@@ -72,7 +72,7 @@ describe('a market that goes on while nobody is connected', () => {
   it('it can be switched while it runs, and everybody is told', () => { const c = held(IST('2026-12-23', 11)); expect(c.ask(boss, { a: 'conf', alone: true }).ok).toBe(true); expect(news(c)).toBe('From now on the market also goes on while nobody is connected, for up to 5 market days.'); expect(c.h.view(boss, { ...ALL }, c.now)).toMatchObject({ hours: 'own', master: { alone: true, hours: 'own' } }); c.ask(boss, { a: 'conf', alone: false }); expect(c.h.s.conf).not.toHaveProperty('alone'); expect(news(c)).toMatch(/waits again/); });
 });
 
-const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 as const };
+const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 5 as const };
 function server() {
   let r = 77, n = 0; const log = new Map<string, string>(), cache = new Map<string, string>(), rows = new Map<string, string>(), S = { t: Date.UTC(2026, 11, 22, 15) };
   const disk: Disk = { now: () => S.t, random: () => (r = (r * 1664525 + 1013904223) >>> 0), id: () => 'id' + (1000 + n++), cacheGet: k => cache.get(k) ?? null, cachePut: (k, v) => void cache.set(k, v), cacheAll: ks => Object.fromEntries(ks.map(k => [k, cache.get(k)])), cachePutAll: o => { for (const k in o) cache.set(k, o[k]); }, rowGet: p => rows.get(p) ?? null, rowPut: (p, j) => void rows.set(p, j), logGet: a => log.get(a) ?? null, logPut: (a, v) => { if (v == null) log.delete(a); else log.set(a, v); }, turn: (_w, f) => f() };

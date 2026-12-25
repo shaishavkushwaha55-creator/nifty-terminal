@@ -10,6 +10,8 @@ export interface MarketDef {
   zone: string; open: number; minutes: number;
   /** NIFTY since 3 August 2026 (0.60.0): the minute at which the index closes and the options of that day end (375: 15:30), while everything else trades on. Absent: all end together. */
   index?: number;
+  /** What expires on this date is settled at the average of the index over its last half hour (0.62.0, sim/pricing.ts: averaged). Absent: at its last price. */
+  mean?(day: string): boolean;
   /** A date in the market's zone, yyyy-mm-dd. holiday: closed all day. short: the minutes of a session that ends early, or null. */
   holiday(day: string): boolean; short(day: string): number | null;
   /** The money its prices are in; ₹ needs no rate. */
@@ -103,9 +105,12 @@ export const foMinutes = (day: string) => (day < '2026-08-03' ? 375 : day < '202
 /** NIFTY with these hours, for markets that begin with 0.60.0 or later: each day has the hours that it had in the real market, and a new SIM market begins on 7 December 2026, the first day with those of today.
  *  A market that runs keeps those it began with. */
 export const NIFTY_LATE: MarketDef = { ...MARKETS.nifty, minutes: 390, index: 375, history: { ...MARKETS.nifty.history, last: '2026-12-04' }, short: d => { const n = foMinutes(d); return n < 390 ? n : null; } };
-export const defOf = (m: MarketId | null | undefined, late?: boolean | 1): MarketDef => ((m ?? 'nifty') === 'nifty' && late ? NIFTY_LATE : MARKETS[m ?? 'nifty']);
-/** The market of a competition: from its fifth kind on NIFTY has these hours. */
-export const defOfCup = (c: { market?: MarketId | null; gen?: number | null }): MarketDef => defOf(c.market, (c.gen ?? 0) >= 5);
+/** … and with the settlement of the exchange, for markets that begin with 0.62.0 or later: an expiry ends at the average of NIFTY from 15:00 to 15:30 (the exchange: from the volume-weighted average prices of its
+ *  shares in this half hour). So it was until July 2026, and so it is since 7 December 2026; in between the price of the closing auction counted, and here the last one. */
+export const NIFTY_MEAN: MarketDef = { ...NIFTY_LATE, mean: d => d < '2026-08-03' || d >= '2026-12-07' };
+export const defOf = (m: MarketId | null | undefined, late?: boolean | 1, mean?: boolean): MarketDef => ((m ?? 'nifty') !== 'nifty' ? MARKETS[m!] : mean ? NIFTY_MEAN : late ? NIFTY_LATE : MARKETS.nifty);
+/** The market of a competition: from its fifth kind on NIFTY has these hours, from its sixth on this settlement. */
+export const defOfCup = (c: { market?: MarketId | null; gen?: number | null }): MarketDef => defOf(c.market, (c.gen ?? 0) >= 5, (c.gen ?? 0) >= 6);
 /** ₹ for one $: the interbank close of 18 December 2026. It can be changed; a market keeps the rate it started with. */
 export const USD_INR = 92.35;
 /** What the owner can change (Master Control, and the Lab of a private market): a new market or competition starts with it. */

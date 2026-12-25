@@ -11,7 +11,7 @@ function world() {
   const uid = (token: string) => g.post({ op: 'whoami', token }).uid as string, ar = (token: string, m?: any, more = {}) => g.post({ op: 'ar', token, ...(m ? { m } : {}), ...more });
   return { ...g, admin, a, b, put, docs, uid, ar };
 }
-const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 }, buy = (lots = 1) => ({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots, type: 'MKT' } }), turns = (w: ReturnType<typeof world>) => [...w.cache.keys()].filter(k => k.startsWith('turn:'));
+const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 5 }, buy = (lots = 1) => ({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots, type: 'MKT' } }), turns = (w: ReturnType<typeof world>) => [...w.cache.keys()].filter(k => k.startsWith('turn:'));
 
 describe('documents of one person, one after another; everybody else goes on', () => {
   it('while a document of Rahul is written: Neha saves hers and an order in a competition is filled, without waiting', () => {

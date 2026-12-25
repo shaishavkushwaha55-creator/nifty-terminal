@@ -22,6 +22,7 @@ import { DataWindow } from './DataWindow';
 import type { DrawingSet } from '../chart/drawings';
 import type { TF } from '../chart/Chart';
 import type { FxPrefs } from '../core/markets';
+import { SettleNote } from './SettleNote';
 
 /** The last "open this tab" that was done: showing the panel again later does not repeat it. */
 let lastOpen = 0;
@@ -91,7 +92,8 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
   const vol = (q: Q, side: 'ce' | 'pe') => (gl.k === 'v' && q.v ? <i className={'vol-bar ' + side} style={{ width: `${q.v / most * 100}%` }} aria-hidden="true" /> : null), chainExp = tab === 'chain' && gl.k === 'v' ? expiries[expIdx]?.d ?? null : null;
   useEffect(() => { src.shared?.look({ ch: chainExp }); return () => src.shared?.look({ ch: null }); }, [src, chainExp]);
   const atmRow = ch.rows.find(r => r.K === ch.atm), atmIv = atmRow?.ce.iv != null ? `${(atmRow.ce.iv * 100).toFixed(1)}%` : '–';
-  const tYears = atmRow?.ce.T, daysLeft = tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
+  const tYears = atmRow?.ce.T, exp = expiries[expIdx]?.d, today = exp != null && exp === src.mk.now().d, secs = src.sessionSeconds(), mins = today ? Math.max(0, src.mk.minsLeft(exp) + (secs == null || secs % 60 === 0 ? 0 : 1)) : 0;      // on its last day an expiry has minutes left (0.62.0); in a replay the minute shown is over
+  const daysLeft = today ? `${mins >= 60 ? `${Math.floor(mins / 60)} h ` : ''}${mins % 60 || mins < 60 ? `${mins % 60} min ` : ''}left` : tYears == null ? '' : `${(tYears * 252).toFixed(tYears * 252 < 2 ? 2 : 1)} days left`;
   useEffect(() => { if (ticket) { setPreset(ticket); setTab('trade'); } }, [ticket?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const pick = (kind: 'CE' | 'PE', strike: number, exp?: number) => { setPreset({ kind, strike, nonce: Date.now(), ...(exp != null && expIdx > 0 ? { exp } : {}) }); onPick(kind, strike); setTab('trade'); };
   return (
@@ -115,8 +117,9 @@ export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, play
             <div className="seg" role="group" aria-label="Greek shown">
               {GREEKS.filter(g => g.k !== 'v' || lotsKnown).map(g => <button key={g.k} className={greek === g.k ? 'on' : ''} aria-pressed={greek === g.k} title={g.hint} onClick={() => setGreek(g.k)}>{g.label}</button>)}
             </div>
-            <span className="muted small mono" title={`At-the-money volatility, a year: how much NIFTY moved ${arena && !arena.mp.gen ? 'in the last hour' : 'in the last hours and days; a fall makes it higher'}. Then the time left to this expiry in sessions; each night before it counts as 0.18 of one`}>IV {atmIv} · {daysLeft}</span>
+            <span className="muted small mono" title={`At-the-money volatility, a year: how much NIFTY moved ${arena && !arena.mp.gen ? 'in the last hour' : 'in the last hours and days; a fall makes it higher'}. Then the time left to this expiry${today ? '' : ` in sessions; each night before it counts as 0.18 of one${src.def.mean ? ', and its last half hour less than its length, because it is settled at the average of it' : ''}`}`}>IV {atmIv} · {daysLeft}</span>
           </div>
+          <SettleNote src={src} exp={exp} />
           <div className="table-box">
             <table className="chain">
               <thead><tr><th scope="col">CE LTP</th><th scope="col">CE {gl.label}</th><th scope="col">Strike</th><th scope="col">PE {gl.label}</th><th scope="col">PE LTP</th></tr></thead>
