@@ -13,7 +13,7 @@
 // of premium). NIFTY itself does not feel the option trades.
 //
 // Money is counted in ticks of ₹0.05 × lots, in whole numbers: nothing is lost by rounding.
-import { bsFull, skewIv, type OptModel, type OptQuote } from '../sim/pricing';
+import { TAIL, bsFull, skewIv, type OptModel, type OptQuote } from '../sim/pricing';
 import { breath } from './breath';
 
 export type Side = 1 | -1;
@@ -63,7 +63,7 @@ const LATE = DAY_BEATS - 9000;
 /** The busy hours: the same curve as in the futures (engine.ts: tod), summed up to minute m. */
 const upTo = (m: number) => 0.75 * m + 27.5 * (1 - Math.exp(-m / 25)) + 20 * (Math.exp((m - 375) / 40) - Math.exp(-375 / 40)), ALL = upTo(375);
 /** The part of a day's volume that is traded up to this beat. */
-export const doneBy = (beat: number) => upTo(clamp(beat, 0, DAY_BEATS) / 300) / ALL;
+export const doneBy = (beat: number) => (upTo(clamp(beat, 0, DAY_BEATS) / 300) + TAIL * Math.max(0, beat - DAY_BEATS) / 300) / ALL;      // after 15:30 (0.60.0) little is traded: pricing.ts
 const uneven = (p: number, t: number) => { let x = Math.imul(p ^ (t << 9), 0x45D9F3B); x = Math.imul(x ^ (x >>> 16), 0x45D9F3B); return 0.7 + ((x ^ (x >>> 16)) >>> 0) % 1000 / 1650; };
 
 export interface OptOpts { seed: number; /** ₹ crore a day */ want: number }

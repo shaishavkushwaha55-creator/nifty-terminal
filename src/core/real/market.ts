@@ -11,7 +11,7 @@ import type { Bar, Instrument, Quote } from '../sim/market';
 import { cancelOrder, check, closePos, ikey, moveOrder, mtm, newAccount, place as order, setExits, setState, stateOf, type PaperMarket } from '../sim/paper';
 import type { ExitChange } from '../exits';
 import { SIM_VOL, bsFull, modelOf, r05 } from '../sim/pricing';
-import { MARKETS } from '../markets';
+import { MARKETS, foMinutes } from '../markets';
 import { MON, WD, clockText, dateText, shownZone, two, utcOf, wallOf } from '../time';
 import { IST, NIFTY50, dateIn, type Candle, type Contract, type Live } from '../broker/types';
 import { findContract } from '../broker/names';
@@ -20,7 +20,7 @@ import { findContract } from '../broker/names';
 /** Minutes of a day on the chart: as many as anything trades here. Since 7 December 2026 NIFTY's futures and options trade until 15:45 (from 3 August until 15:40, before that until
  *  15:30, like the index itself; options that expire on that day end at 15:30). */
 export const SLOT = 390, INDEX_DAY = 375, OPEN = 555;
-export const foMinutes = (day: string) => (day < '2026-08-03' ? 375 : day < '2026-12-07' ? 385 : SLOT);
+export { foMinutes };
 export const tradesOn = (day: string) => { const w = new Date(day + 'T00:00:00Z').getUTCDay(); return w > 0 && w < 6 && !NSE_HOLIDAYS.has(day); };
 const nextDay = (day: string) => new Date(Date.parse(day + 'T00:00:00Z') + 86_400_000).toISOString().slice(0, 10), localDay = (k: string) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 

@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from 'react';
 import type { ArenaFeed, TimeKind } from '../core/arena/ArenaFeed';
 import type { Reply } from '../core/arena/host';
 import { ALONE } from '../core/arena/rules';
-import { MARKETS, type MarketDef } from '../core/markets';
+import type { MarketDef } from '../core/markets';
 import { cityOf, shownZone } from '../core/time';
 import { Drop, sessionText } from './MarketMenu';
 
@@ -32,7 +32,7 @@ export function TimeChoice({ now, timer, alone, def, off, busy, opens, fresh, on
 export function CupTime({ feed }: { feed: ArenaFeed }) {
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState<Reply | null>(null), m = feed.master, can = feed.view.can ?? 0; if (!m || feed.view.st === 'ended') return null;
   const set = async (x: TimeSet) => { if (busy) return; setBusy(true); setMsg(null); const r = await feed.send({ a: 'conf', ...x }); setBusy(false); setMsg(r); };
-  return (<><TimeChoice now={feed.time} timer={m.timer} alone={m.alone} def={MARKETS[feed.mp.market ?? 'nifty']} off={can < 12 ? tooOld(can) : undefined} busy={busy} opens={feed.opensText()} onSet={x => void set(x)} />{(busy || msg) && <p className={'note tight ' + (busy ? '' : msg!.ok ? 'ok-note' : 'err')} role="status">{busy ? 'Saving…' : msg!.msg}</p>}</>);
+  return (<><TimeChoice now={feed.time} timer={m.timer} alone={m.alone} def={feed.W.def} off={can < 12 ? tooOld(can) : undefined} busy={busy} opens={feed.opensText()} onSet={x => void set(x)} />{(busy || msg) && <p className={'note tight ' + (busy ? '' : msg!.ok ? 'ok-note' : 'err')} role="status">{busy ? 'Saving…' : msg!.msg}</p>}</>);
 }
 export const tooOld = (v: number) => `Changing the time while a competition runs comes with server version 12. The server on Google is version ${v}.`;
 /** In the strip over the chart: what the time is, and a click to change it. */

@@ -52,6 +52,10 @@ export function skewIv(atm: number, K: number, Sp: number, expD: number, d: numb
 /** What a minute of the session counts against an average one: how much NIFTY moves in it (the curve of the history, squared; average 1). */
 const COUNTS = (() => { const x = Array.from({ length: DAY }, (_, m) => (0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp((m - DAY) / 40)) ** 2), a = x.reduce((p, q) => p + q, 0) / DAY; return x.map(v => v / a); })();
 const inDay = (m: number) => Math.max(0, Math.min(DAY - 1, m));
+/** After 15:30, when only futures and later options trade (0.60.0): how much a minute moves the price against an average one of the day. Nobody has published it yet; the shares have
+ *  closed, so it is taken as calm: 0.4 of what a minute at noon moves. */
+export const TAIL = 0.3;
+const countOf = (m: number) => (m >= DAY ? TAIL * TAIL / 0.8087 : COUNTS[inDay(m)]);
 /** A market's own numbers. one: how much an average minute moves the price (squared); k: how far its days go against what the single minutes make of them; late: how
  *  much less than those say it still goes when little of a day is left (large moves take hours). */
 export interface VolBase { one: number; k: number; late: number }
@@ -67,13 +71,13 @@ export const newVol = (price: number, B: VolBase): Vol => ({ f: B.one, s: B.one,
 /** A minute is over: it closed at c, the one before at p (null: it was the first one of its day; the night itself only moves the price). lv: how much the market was set to
  *  move, against normal (Market Lab, Volatility Manager): what is remembered is the normal market. */
 export function volStep(v: Vol, c: number, p: number | null, m: number, lv = 1): Vol {
-  const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / COUNTS[inDay(m)];
+  const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / countOf(m);
   return { f: x == null ? v.f : v.f + VOL.fast * (x - v.f), s: x == null ? v.s : v.s + VOL.slow * (x - v.s), e: v.e + VOL.slow * (Math.log(c) - v.e) };
 }
 /** At-the-money volatility now: from the finished minutes and, inside a minute, from the price now (p: where the last one closed; null: none in this day). A jump counts at
  *  once and not at the end of its minute; so does another setting of the market (lv). */
 export function volNow(v: Vol, B: VolBase, last: number, p: number | null, m: number, lv = 1): number {
-  let f = v.f, s = v.s; if (p != null && last !== p) { const x = (Math.log(last / p) / lv) ** 2 / COUNTS[inDay(m)]; if (x > f) f += VOL.fast * (x - f); if (x > s) s += VOL.slow * (x - s); }
+  let f = v.f, s = v.s; if (p != null && last !== p) { const x = (Math.log(last / p) / lv) ** 2 / countOf(m); if (x > f) f += VOL.fast * (x - f); if (x > s) s += VOL.slow * (x - s); }
   return Math.min(VOL.high, Math.max(VOL.low, lv * B.k * Math.sqrt((VOL.part * f + (1 - VOL.part) * s) * DAY * 252) * Math.exp(-VOL.fall * (Math.log(last) - v.e))));
 }
 /** The same volatility if NIFTY stood at another price at this moment. */
@@ -96,7 +100,7 @@ export const r05 = (x: number) => Math.round(x * 20) / 20;
 /** How restless those are who quote options: 1 in a calm hour of a usual market. atm: at-the-money volatility now; m: minute of the session; move: NIFTY's way in this minute and the one
  *  before it, as a part of its price. */
 export function stirOf(B: VolBase, atm: number, m: number, move: number): number {
-  const level = Math.min(5, Math.max(0.5, atm / (B.k * Math.sqrt(B.one * DAY * 252)))), usual = 0.8 * Math.sqrt(B.one * COUNTS[inDay(m)]) * level;
+  const level = Math.min(5, Math.max(0.5, atm / (B.k * Math.sqrt(B.one * DAY * 252)))), usual = 0.8 * Math.sqrt(B.one * countOf(m)) * level;
   return (1 + 2 * Math.exp(-inDay(m) / 6)) * Math.pow(level, 0.7) * (1 + 0.6 * Math.min(3, Math.max(0, Math.abs(move) / usual - 1)));
 }
 /** The way that counts for it: what NIFTY has moved in the minute in progress, or in the one before it, which is forgotten while this one goes by (part: how much of it has gone by). */

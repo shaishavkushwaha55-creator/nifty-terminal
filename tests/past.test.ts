@@ -10,7 +10,7 @@ import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
-const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 };
+const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 };
 async function cup(m: any = {}) {
   const g = loadGatekeeper(), admin = g.post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string; g.post({ op: 'adminReg', token: admin, open: true });
   const gate = (token: string) => ({ call: async (op: string, body: any = {}) => { const r = g.post({ op, token, ...body }); if (!r.ok) throw new GatewayError(r.code, r.code); return r; } }) as unknown as Gateway, ar = (token: string, m2?: any, more: any = {}) => g.post({ op: 'ar', token, ...(m2 ? { m: m2 } : {}), ...more });

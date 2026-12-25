@@ -8,6 +8,8 @@ export interface MarketDef {
   id: MarketId; /** as the chart and the lists write it */ name: string; full: string;
   /** The zone its exchange lives in, the opening (minutes after midnight there) and the minutes of a full session. */
   zone: string; open: number; minutes: number;
+  /** NIFTY since 3 August 2026 (0.60.0): the minute at which the index closes and the options of that day end (375: 15:30), while everything else trades on. Absent: all end together. */
+  index?: number;
   /** A date in the market's zone, yyyy-mm-dd. holiday: closed all day. short: the minutes of a session that ends early, or null. */
   holiday(day: string): boolean; short(day: string): number | null;
   /** The money its prices are in; ₹ needs no rate. */
@@ -96,6 +98,14 @@ export const MARKETS: Record<MarketId, MarketDef> = {
   nifty: { id: 'nifty', name: 'NIFTY', full: 'NIFTY 50', zone: 'Asia/Kolkata', open: 555, minutes: 375, holiday: d => NSE_HOLIDAYS.has(d), short: () => null, money: '₹', pointValue: 65, minLot: 1, lotStep: 1, unit: 'lots', step: 1, options: true, margin: null, closeOut: 0.5, fee: null, volume: null, busy: null, history: { from: null, to: 24000, last: '2026-11-27', vol: 1 }, stop: 30 },
   nas100: { id: 'nas100', name: 'NAS100', full: 'Nasdaq-100 (Micro E-mini)', zone: 'America/New_York', open: 570, minutes: 390, holiday: usHoliday, short: d => (usEarly(d) ? 210 : null), money: '$', pointValue: 1, minLot: 0.1, lotStep: 0.1, unit: 'contracts', step: 1, options: false, margin: 0.05, closeOut: 0.5, fee: 0, volume: 3_000_000, busy: (m, n) => usShape((m + 0.5) / n) / usMean, history: { from: 16000, to: 27900, last: '2026-12-21', vol: 1.25, days: 1256 }, stop: 40, live: { vol: 1.1, news: 1.25, night: 0.0055, cup: { move: 1.35, legs: 0.55, walk: 2 } } }
 };
+/** Until when NIFTY's futures and options trade, in minutes after 9:15: 15:30 like the index, 15:40 from 3 August 2026, 15:45 from 7 December 2026. What expires on a day ends at 15:30 on it. */
+export const foMinutes = (day: string) => (day < '2026-08-03' ? 375 : day < '2026-12-07' ? 385 : 390);
+/** NIFTY with these hours, for markets that begin with 0.60.0 or later: each day has the hours that it had in the real market, and a new SIM market begins on 7 December 2026, the first day with those of today.
+ *  A market that runs keeps those it began with. */
+export const NIFTY_LATE: MarketDef = { ...MARKETS.nifty, minutes: 390, index: 375, history: { ...MARKETS.nifty.history, last: '2026-12-04' }, short: d => { const n = foMinutes(d); return n < 390 ? n : null; } };
+export const defOf = (m: MarketId | null | undefined, late?: boolean | 1): MarketDef => ((m ?? 'nifty') === 'nifty' && late ? NIFTY_LATE : MARKETS[m ?? 'nifty']);
+/** The market of a competition: from its fifth kind on NIFTY has these hours. */
+export const defOfCup = (c: { market?: MarketId | null; gen?: number | null }): MarketDef => defOf(c.market, (c.gen ?? 0) >= 5);
 /** ₹ for one $: the interbank close of 18 December 2026. It can be changed; a market keeps the rate it started with. */
 export const USD_INR = 92.35;
 /** What the owner can change (Master Control, and the Lab of a private market): a new market or competition starts with it. */

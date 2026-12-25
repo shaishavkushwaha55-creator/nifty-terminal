@@ -42,7 +42,7 @@ export const SIM_HISTORY = { histDays: 250, intraDays: 1310, history: 'realistic
 /** Multiplayer (0.21.0): the same history for everyone, ending where the competition starts; live days come from the gatekeeper. */
 export { MP_HISTORY };
 /** What another market than NIFTY changes in the making of a market. */
-const another = (o?: { def: MarketDef; fx: FxPrefs }) => (o && o.def.id !== 'nifty' ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
+const another = (o?: { def: MarketDef; fx?: FxPrefs }) => (o && o.def.id === 'nifty' ? { market: o.def } : o ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
 export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean; /** its own option prices (0.46.0) */ prices?: VolBase | null; /** a gap between bid and ask like the real one (0.52.0) */ spread?: boolean }
 
 /** Sessions in a row without a break before SIM pauses by itself: a trading year. */
@@ -76,7 +76,7 @@ export class SimSource implements DataSource {
   private closedUntil: number | null = null;
 
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
-  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with */ other?: { def: MarketDef; fx: FxPrefs }) {
+  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with; or NIFTY with its hours since August 2026 (0.60.0) */ other?: { def: MarketDef; fx?: FxPrefs }) {
     this.mk = market ? market : multi
       ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices, spread: multi.spread })
       : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
@@ -236,7 +236,7 @@ export class SimSource implements DataSource {
   }
   /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. */
   replay(target: number, actions: WorldAction[]) {
-    this.mk.optionsFrom(Math.floor(Math.max(0, target - 1) / this.daySteps) * this.daySteps);      // the options of the days before are over
+    { const s = Math.max(0, target - 1); this.mk.optionsFrom(s - this.mk.stepIn(s)); }      // the options of the days before are over
     for (const a of [...actions].sort((x, y) => x.step - y.step)) {
       if (a.step > this.steps) this.mk.liveSteps(a.step - this.steps);
       this.applyAction(a); this.actions.push(a);
@@ -477,7 +477,7 @@ export class SimSource implements DataSource {
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
       strikeStep: 50, lotSize: A.lot as number, freezeQty: fx ? fx.max : 1800, balance: bal, futMargin: fx ? (mk.spot() as number) * fx.value * fx.margin : marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates,
-      name: this.def.name, stop: this.def.stop, ...(fx ? { tick: this.def.step, fx: { value: fx.value, rate: fx.rate, fee: fx.fee, min: fx.min, step: fx.step } } : {}), dayLen: (d: number) => mk.lenOf(d), sigma: this.sigmaCache.v,
+      name: this.def.name, stop: this.def.stop, ...(fx ? { tick: this.def.step, fx: { value: fx.value, rate: fx.rate, fee: fx.fee, min: fx.min, step: fx.step } } : {}), dayLen: (d: number) => Math.min(this.def.index ?? DAY, mk.lenOf(d)), sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (fx ? q / A.lot : Math.round(q / A.lot)) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
       dayLabel: g => mk.date(g),

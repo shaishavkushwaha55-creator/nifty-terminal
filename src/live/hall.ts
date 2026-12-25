@@ -8,8 +8,9 @@
 //  - What stays (results, trades, a safe copy every hour) also goes to the owner's spreadsheet, in the same rows as before.
 import { Keeper, type Disk, type Meta } from '../core/arena/keeper';
 import type { ArenaHost, Cursor, Reply, Who } from '../core/arena/host';
+import { SCREEN } from '../core/arena/world';
 
-export const LIVE_VERSION = 8;
+export const LIVE_VERSION = 9;
 export interface Store { get(k: string): string | null; put(k: string, v: string): void; del(k: string): void; keys(prefix: string): string[] }
 export interface Sock { send(text: string): void; close(code?: number, reason?: string): void }
 /** What the hall needs from the place it stands on. */
@@ -110,7 +111,7 @@ export class Hall {
   private shows(cur: Cursor, l: any) { if ('bk' in l) { if (l.bk) cur.bk = String(l.bk).slice(0, 40); else delete cur.bk; } if ('ch' in l) { if (l.ch != null) cur.ch = num(l.ch, 0); else delete cur.ch; } }
   private follow(s: Seat, x: any) {
     s.sent.clear(); if (!x || typeof x.c !== 'string') { s.c = null; return; } const c = x.cur ?? {}; s.c = x.c; s.vis = x.vis !== 0 && x.vis !== false;
-    s.cur = { G: num(c.G, -1), ver: num(c.ver, -1), fn: num(c.fn, 0), bn: num(c.bn, -1), cid: num(c.cid, 0), mk: (num(c.mk, 2) >= 3 ? 3 : 2), ...(c.F == null ? {} : { F: num(c.F, -1) }) }; this.shows(s.cur, c); this.push(s, this.g.now(), true);
+    s.cur = { G: num(c.G, -1), ver: num(c.ver, -1), fn: num(c.fn, 0), bn: num(c.bn, -1), cid: num(c.cid, 0), mk: Math.max(2, Math.min(SCREEN, num(c.mk, 2))) as Cursor['mk'], ...(c.F == null ? {} : { F: num(c.F, -1) }) }; this.shows(s.cur, c); this.push(s, this.g.now(), true);
   }
   /** Sends one screen what is new for it. all: now, and everything; otherwise what moves with every beat, and once a second the rest. */
   private push(s: Seat, now: number, all = false): void {

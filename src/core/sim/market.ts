@@ -13,7 +13,7 @@ import { breath } from '../arena/breath';
 import { atAsk, wayOf } from '../arena/prints';
 import { OPT_LEVELS, OptionMarket, type OptInst } from '../arena/optionMarket';
 import { HISTORY_LOTS } from './history';
-import { EVEN, SIM_VOL, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
+import { EVEN, SIM_VOL, TAIL, bsFull, expiryDays, ivAtMinute, ivAtmAt, lately, minsLeftAt, modelOf, newVol, optionQuote, skewIv, stirOf, volAt, volNow, volStep, type OptModel, type Vol, type VolBase } from './pricing';
 export { NIGHT_MIN } from './pricing';
 
 export interface Bar {
@@ -45,7 +45,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   let rs = (seed >>> 0) || 1;
   const rnd = () => { rs |= 0; rs = rs + 0x6D2B79F5 | 0; let t = Math.imul(rs ^ rs >>> 15, 1 | rs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const randn = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
-  const DAY = def.minutes, OPEN = def.open, ZONE = def.zone, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || def.history.to;
+  /** INDEX: the minute at which the index closes; a market in which futures and options trade on after it has days of different lengths (0.60.0). */
+  const DAY = def.minutes, INDEX = def.index ?? DAY, LATE = INDEX < DAY, OPEN = def.open, ZONE = def.zone, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || def.history.to;
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   // v2 kept 4 holidays; the terminal (realistic history) uses the real NSE list (nseHolidays.ts)
@@ -82,8 +83,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const clock = (g: number, after = 0, seconds = false) => clockText(utc(g) + after * 1000, seconds), date = (g: number, year = false) => dateText(utc(g), year);
 
   // ---------- synthetic history ----------
-  const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(DAY - m) / 40);
-  let todN = 0; for (let m = 0; m < DAY; m++) todN += tod(m) ** 2; todN = Math.sqrt(todN / DAY);
+  const tod = (m: number) => (m >= INDEX ? TAIL : 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(INDEX - m) / 40));
+  let todN = 0; for (let m = 0; m < INDEX; m++) todN += tod(m) ** 2; todN = Math.sqrt(todN / INDEX);
   const rawDaily: { d: number; o: number; h: number; l: number; c: number; v: number }[] = [];
   const rawMin: { d: number; m: number; o: number; h: number; l: number; c: number; v: number }[] = [];
   let lp = 0, vr = 0.0085 ** 2;
@@ -91,13 +92,13 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     const sig = Math.sqrt(vr), z = randn() * (rnd() < 0.03 ? 2.4 : 1), r = 0.00038 + sig * z;
     const o = lp + randn() * sig * 0.3, c = lp + r;
     const h = Math.max(o, c) + Math.abs(randn()) * sig * 0.45, l = Math.min(o, c) - Math.abs(randn()) * sig * 0.45;
-    rawDaily.push({ d, o, h, l, c, v: Math.round((perDay == null ? DAY * 95 : perDay * 0.8) * (0.7 + 0.6 * rnd()) * (1 + Math.abs(z) * 0.3)) });
+    rawDaily.push({ d, o, h, l, c, v: Math.round((perDay == null ? INDEX * 95 : perDay * 0.8) * (0.7 + 0.6 * rnd()) * (1 + Math.abs(z) * 0.3)) });
     vr = 0.0000042 + 0.09 * r * r + 0.86 * vr; lp = c;
   }
   let histInfo: DayInfo[] = [];
   if (opt?.history === 'realistic') {
     // R3: regimes, day types, gaps, sudden moves, expiry days (see history.ts)
-    const g = genRealisticIntraday({ rnd, randn, days, d0: HD, n: HI, DAY, tod, todN, lp, vr, isTD, ...(NIFTY ? {} : { len: lenOf, vol: def.history.vol, expiries: false, busy: def.busy ?? undefined }) });
+    const g = genRealisticIntraday({ rnd, randn, days, d0: HD, n: HI, DAY: INDEX, tod, todN, lp, vr, isTD, ...(NIFTY ? (LATE ? { len: lenOf } : {}) : { len: lenOf, vol: def.history.vol, expiries: false, busy: def.busy ?? undefined }) });
     if (def.history.from != null) { const N = g.rawMin.length, miss = Math.log(def.history.to / def.history.from) - (g.lp - g.rawMin[0].o); g.rawMin.forEach((b, i) => { const a = miss * i / N, z = miss * (i + 1) / N; b.o += a; b.c += z; b.h += Math.max(a, z); b.l += Math.min(a, z); }); g.lp += miss; }      // both ends of the five years are known: the difference is spread evenly over every minute, far below a day's own movement
     if (perDay != null) { let sum = 0; for (const b of g.rawMin) sum += b.v; const k = perDay * HI / sum; for (const b of g.rawMin) b.v = Math.max(1, Math.round(b.v * k)); }
     for (const b of g.rawMin) rawMin.push(b);
@@ -120,7 +121,14 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const FIRST_INTRA_G = INTRA0 * DAY;
 
   // ---------- live engine ----------
-  const eng: SimState = opt.engine ?? makeSim(seed * 7 + 3, { start: M[M.length - 1].c, ...(NIFTY ? {} : { market: { DAY, open: OPEN, len: k => lenOf(LIVE0 + k), busy: def.busy, unit: perDay == null ? 1 : perDay / LOTS_A_DAY, word: def.unit, ...def.live } }) });
+  const eng: SimState = opt.engine ?? makeSim(seed * 7 + 3, { start: M[M.length - 1].c, ...(NIFTY ? (LATE ? { market: { DAY, index: INDEX, open: OPEN, len: k => lenOf(LIVE0 + k), busy: null, unit: 1, word: 'lots' } } : {}) : { market: { DAY, open: OPEN, len: k => lenOf(LIVE0 + k), busy: def.busy, unit: perDay == null ? 1 : perDay / LOTS_A_DAY, word: def.unit, ...def.live } }) });
+  const starts = [0];
+  /** The step with which day k of the private market begins (0.60.0: NIFTY's days have different lengths since August 2026), and how many steps after its day's opening a step comes.
+   *  In a competition day k begins at k full days, however long they were. */
+  const dayStart = (k: number) => { while (starts.length <= k) starts.push(starts[starts.length - 1] + lenOf(LIVE0 + starts.length - 1) * eng.SPC); return starts[k]; }; let nowK = 0;
+  const stepIn = (step: number) => { if (opt!.engine || !LATE) return step % (eng.SPC * DAY); while (dayStart(nowK + 1) <= step) nowK++; while (nowK && dayStart(nowK) > step) nowK--; return step - dayStart(nowK); };
+  /** The index has just closed: what expires today is settled at this price, and trades no more. */
+  const closed = () => LATE && stepIn(eng.step) >= INDEX * eng.SPC;
   let engN = 0;
   function sync() { while (engN < eng.candles.length) { const c: Candle = eng.candles[engN]; c.d = LIVE0 + c.day; c.g = c.d * DAY + c.m; M.push(c); engN++; } }
   if (!opt.engine) for (let i = 0; i < 30 * eng.SPC; i++) eng.fn.step();
@@ -138,7 +146,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   function liveSteps(n: number) {
     for (let i = 0; i < n; i++) {
       if (stops()) hear(14); eng.fn.step(); optStep(); from = to = eng.step * 15; heard = to;
-      if (A.orders.length || (A.fx && busy())) { sync(); S.cursor = frontierG(); check(true); }      // a margin account is looked at after every step, so that it does not depend on the speed (0.43.0)
+      if (A.orders.length || (A.fx && busy()) || (LATE && stepIn(eng.step) === INDEX * eng.SPC && busy())) { sync(); S.cursor = frontierG(); check(true); }      // a margin account is looked at after every step, so that it does not depend on the speed (0.43.0)
     }
     sync(); S.cursor = frontierG();
   }
@@ -309,12 +317,12 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const spread = () => (opt!.engine ? !!opt!.spread : NIFTY && !!eng.ctl.spread);
   /** How restless those are who quote options, at this moment of the live market (iv: at-the-money volatility now). The same for all steps of 3 seconds that show the same price. */
   function stir(iv: number): number {
-    const at = eng.step % eng.SPC, begun = at !== 0 || !!(eng as { early?: boolean }).early, L = eng.candles, b = Math.floor((eng.step % (eng.SPC * DAY)) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
+    const at = eng.step % eng.SPC, begun = at !== 0 || !!(eng as { early?: boolean }).early, L = eng.candles, b = Math.floor(stepIn(eng.step) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
     return stirOf(base() ?? SIM_VOL, iv, eng.cur?.m ?? 0, lately(eng.last - first(), b ? b.c - b.o : 0, at / eng.SPC) / eng.last);
   }
   const asked = (i: OptInst, T: number, beat: number) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
   /** The beats that a waiting stop on a premium looks at now, and the last one it has heard. */
-  let from = 0, to = 0, heard = 0; const over = () => eng.over ?? eng.step % (eng.SPC * DAY) === 0, stops = () => moves() && A.orders.some((o: any) => o.type === 'SL' && o.inst.type !== 'FUT');
+  let from = 0, to = 0, heard = 0; const over = () => eng.over ?? stepIn(eng.step) === 0, stops = () => moves() && A.orders.some((o: any) => o.type === 'SL' && o.inst.type !== 'FUT');
   /** The private market's beats up to number b (0 to 14) of the step in progress go by: a stop on a premium hears every trade in them, on a screen that shows ten steps a second
    *  and on one that slept. After the last step of a day nobody trades any more. */
   function hear(b: number) { const at = eng.step * 15 + b; if (at <= heard) return; from = heard + 1; to = at; heard = at; if (stops() && isLive() && !over()) check(); }
@@ -334,7 +342,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
    *  prices. ahead: beats of the last step that are still to come. */
   function optNow(ahead: number): OptionMarket | null {
     if (!NIFTY || opt!.engine || !eng.ctl.opt || eng.step <= optFrom) return null; const d = LIVE0 + eng.cur!.day; if (O) O.ahead = 0; if (O && O.d.day === d) return O;
-    const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead; sync(); const first = M.length - 1 - eng.cur!.m, minute = (i: number) => ({ i, last: M[i].c, m: M[i].m, iv: base() ? volIn(i) : ivAtmAt(i, k => { let x = ivMin.get(M[k].g); if (x === undefined) ivMin.set(M[k].g, x = ivAt(k)); return x; }) });
+    const at = (stepIn(eng.step - 1) + 1) * 15 - ahead; sync(); const first = M.length - 1 - eng.cur!.m, minute = (i: number) => ({ i, last: M[i].c, m: M[i].m, iv: base() ? volIn(i) : ivAtmAt(i, k => { let x = ivMin.get(M[k].g); if (x === undefined) ivMin.set(M[k].g, x = ivAt(k)); return x; }) });
     if (first < M.length - 1) then = minute(first); O = new OptionMarket({ seed: Math.imul(seed * 31 + d, 0x9E3779B1) >>> 0, want: eng.ctl.opt }, world, A.lot); O.begin(d);
     for (let i = first; i < M.length - 1; i++) { then = minute(i); O.run(300, 120); } then = null; if (at > O.d.bt) O.run(at - O.d.bt, Math.max(1, Math.round((at - O.d.bt) / 2.5))); return O;
   }
@@ -392,7 +400,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const ikey = paperIkey;
   const iname = (i: any) => i.type === 'FUT' ? (NIFTY ? 'NIFTY SIM FUT' : def.name) : `NIFTY ${dlabel(i.exp)} ${i.K} ${i.type}`;
   const stamp = () => { const n = now(); return dlabel(n.d) + ' ' + hhmm(n.m); };
-  const view: PaperMarket = { spot, quote: (i: any) => quote(i), range, T, stamp, utc: () => utc(S.cursor), cursor: () => S.cursor, iname, strict: true, deal: (i, side, qty, best) => dealAt(i, side, qty, best, true), over: exp => now().d > exp || eng.step % (eng.SPC * DAY) === 0 };
+  const view: PaperMarket = { spot, quote: (i: any) => quote(i), range, T, stamp, utc: () => utc(S.cursor), cursor: () => S.cursor, iname, strict: true, deal: (i, side, qty, best) => dealAt(i, side, qty, best, true), over: exp => now().d > exp || over() || closed() };
   const place = (o: any): string | null => paperPlace(A, view, o);
   /** `inStep`: right after an engine step, so a NIFTY-level order also triggers on any price traded inside that step
    *  (like a real SL-M order, which triggers on any trade). Elsewhere only the price now counts. */
@@ -412,7 +420,7 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const tidyPaper = () => tidy(A);
 
   S.gen = 0;
-  return { def, fx: money, lenOf, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
+  return { def, fx: money, lenOf, INDEX, stepIn, dayStart, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
     bsFull, expiries, T, timeAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

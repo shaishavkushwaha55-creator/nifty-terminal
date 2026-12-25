@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.59.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.60.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -72,6 +72,14 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Patch: "Counts with" (0.58.0) | Naya ✓ | Lots paper ke paise se ginne hain ya Zerodha ke asli paise se, patch ke panel mein chuno. |
 | REAL mein Bar Replay (0.57.0) | Naya ✓ | Ek saal ki asli candles dobara banti hain. Account nahi hai (us din option kitne ka tha, yeh milta nahi), uski jagah "Patches" batata hai ki har patch ka kya hua: target ya stop, points, ₹. |
 | MULTI/SIM ka price jab REAL khula ho | Remove ✓ | Asli chart ke upar simulated price dikhna uljhan karta. |
+
+## NIFTY 15:45 tak (0.60.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| Futures aur options 15:45 tak | Naya ✓ | Asli market mein 7 December 2026 se yahi hai. Sirf un SIM markets aur competitions mein jo ab se shuru hon; jo chal rahe hain unke daam aur result nahi badalte. |
+| "Index closed" (neeche ki patti) | Naya ✓ | 15:30 ke baad NIFTY index ruk jaata hai, futures aur aage ki expiry chalti hai. Chart ki aakhri 15 candles index ki nahi hain, isliye saaf likha hai. |
+| Us din ki expiry | Naya ✓ | 15:30 par settle, uske orders cancel, chain aur ticket se bahar. 15:45 tak koi galti se use nahi kharid sakta. |
 
 ## BACKTEST (0.59.0)
 

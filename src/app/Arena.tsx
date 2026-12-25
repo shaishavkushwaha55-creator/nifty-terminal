@@ -10,7 +10,7 @@ import { BOT_NAMES, EVENTS_A_DAY, GROUPS, ROLES, ROLE_LIST, VOL_LEVELS, rolesOf,
 import type { Gateway } from '../core/storage/Gateway';
 import type { SimSource } from '../core/data/SimSource';
 import { shownStamp } from '../core/time';
-import { MARKETS, type MarketId } from '../core/markets';
+import { MARKETS, defOfCup, type MarketId } from '../core/markets';
 import { AdminBox, AdminButton } from './AdminPanel';
 import { realNow } from './ArenaControl';
 import { stateWord } from './MarketMenu';
@@ -93,7 +93,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
         <div className="comp-body">
           {run.length > 1 && <CupTabs cups={run} now={h?.id ?? null} onPick={id => { setSel(id); setMsg(null); }} />}
           {h ? (<>
-            <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(MARKETS[h.market ?? 'nifty'], h.until)}</p>}{h.then && <p className="note tight">After this market day it opens and closes with the real market.</p>}
+            <p className="muted">{h.players} player{h.players === 1 ? '' : 's'} · {h.day || h.st !== 'lobby' ? `market day ${Math.max(1, h.day)}${h.days ? ` of ${h.days}` : ''}` : 'not started yet'}{h.speed > 1 ? ` · ${h.speed} times real speed` : ''} · simulated {MARKETS[h.market ?? 'nifty'].name}, simulated money</p>{h.hours === 'real' && <p className="note tight">It opens and closes with the real market. {realNow(defOfCup(h), h.until)}</p>}{h.then && <p className="note tight">After this market day it opens and closes with the real market.</p>}
             {inIt ? (<>
               <section className="comp-box on"><h3>You are in as {ROLES[h.me!.role].name}</h3><p>{rolesOf(h.market, undefined, h.gen)[h.me!.role].what}</p>
                 {h.me!.want && <p className="note">You asked for the role {ROLES[h.me!.want].name}. The Master decides.</p>}
@@ -118,7 +118,7 @@ export function CompDialog({ gate, cups, first, here, master, onCups, onOpen, on
       </div>
     </div>);
 }
-export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 | 3 | 4 }) {
+export function RolePick({ value, onChange, roles = ROLE_LIST, market, gen }: { value: Role; onChange: (r: Role) => void; roles?: Role[]; market?: MarketId; gen?: 2 | 3 | 4 | 5 }) {
   const R = rolesOf(market, undefined, gen);
   return (
     <div className="role-pick" role="radiogroup" aria-label="Role">{roles.map(r => (

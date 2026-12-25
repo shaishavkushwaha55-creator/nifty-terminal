@@ -5,7 +5,8 @@ import { ROLE_LIST, rolesOf, type Role } from '../src/core/arena/rules';
 import { MARKETS, fxDefaults } from '../src/core/markets';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** The competitions of these tests are of the kind that is made now (0.52.0: gen 4). CUP_GEN=3, 2 and 1 run the same tests on the kinds before, which competitions that began then keep. */
+/** The competitions of these tests end their days at 15:30, like those that were made before 0.60.0 (gen 4). CUP_GEN=3, 2 and 1 run the same tests on the kinds before, which competitions
+ *  that began then keep. What is different since then (gen 5: futures and options until 15:45) has tests of its own: late.arena.test.ts. */
 export const GEN = process.env.CUP_GEN === '1' ? undefined : process.env.CUP_GEN === '2' ? 2 as const : process.env.CUP_GEN === '3' ? 3 as const : 4 as const, R = rolesOf('nifty', 1, GEN);
 export const caps = Object.fromEntries(ROLE_LIST.map(x => [x, R[x].capital])) as Record<Role, number>;
 export const before = Array.from({ length: 130 }, (_, i) => { const p = 24000 + Math.round(Math.sin(i / 9) * 25); return [p, p + 6, p - 6, i === 129 ? 24000 : p + 1, 90, -1]; });

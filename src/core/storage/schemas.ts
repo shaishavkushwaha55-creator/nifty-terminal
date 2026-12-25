@@ -115,6 +115,8 @@ export interface SimWorldV2 extends SimWorldV1 {
   paper?: PaperSnapshot | null;
   /** Another market than NIFTY (0.43.0), and the rate, lot, margin and contracts a day it was started with: they stay for its whole life. */
   market?: MarketId; fx?: FxPrefs;
+  /** NIFTY's futures and options trade after 15:30 as since August 2026 (0.60.0); absent: this market began before and closes at 15:30. */
+  late?: true;
 }
 
 export const SIM_WORLD: DocDef<SimWorldV2> = {

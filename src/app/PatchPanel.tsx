@@ -10,7 +10,7 @@ import { ExitBoxes } from './ExitBoxes';
 import { Filling } from './Exits';
 import { liveSides, switchExit, whyNot, type Pos, type Trades } from './tradeLines';
 import { futuresCharges } from '../core/calc/charges';
-import { contractText, futuresContract, geoOf, minutesText, planPatch, pts, rupees, signedDollars, signedRupees, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
+import { contractText, futuresContract, geoOf, minutesText, planPatch, pts, rupees, signedDollars, signedRupees, toClose, tradableNow, whenText, RR_CHOICES, type PatchProgress, type PatchContract, type PatchData, type PatchMarket, type RiskPrefs } from '../core/patch';
 import { bare, inDollars, sign } from '../core/money';
 
 interface Props {
@@ -68,7 +68,7 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
   };
   const strikeList = useMemo(() => { if (r.c.type === 'FUT') return []; const s = strikes(r.c.exp); return s.includes(r.c.K) ? s : [...s, r.c.K].sort((a, b) => a - b); }, [r.c.exp, r.c.K]); // eslint-disable-line react-hooks/exhaustive-deps
   const scale = risk.maxLoss * 1.25, pc = (v: number) => `${Math.max(0, Math.min(100, v / scale * 100)).toFixed(1)}%`;
-  const day0 = (m.dayLen?.(Math.floor(geo.g0 / m.day)) ?? m.day) - (geo.g0 % m.day), span = Math.max(day0, r.dur), tl = (min: number) => `${Math.max(0, Math.min(100, min / span * 100)).toFixed(1)}%`;
+  const day0 = toClose(m, geo.g0), span = Math.max(day0, r.dur), tl = (min: number) => `${Math.max(0, Math.min(100, min / span * 100)).toFixed(1)}%`;
   const at = (late: boolean, t: number) => (late ? when(geo.g1) : when(geo.g0 + t));
   const avgClock = (t: number) => when(geo.g0 + t);
   const style = prefs.w ? { width: prefs.w } : undefined;

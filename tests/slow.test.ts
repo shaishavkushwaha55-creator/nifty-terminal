@@ -35,7 +35,7 @@ describe('a request that Google never answers', () => {
     w.S.op = 'ar'; w.S.n = 1; await run(6_000); const stuck = f.view.G; await run(5_000); expect(f.view.G).toBe(stuck); await run(9_000); expect(f.view.G).toBeGreaterThan(stuck + 2); expect(f.status).toBe('on'); f.stop();
   });
   it('an order: sent again with the same mark, done once, whether Google had carried it out or not', async () => {
-    const w = world(), G = w.gate(w.admin); await sendArena(G, { a: 'create', name: 'Cup', go: true, myRole: 'retail', caps: { retail: 5e7 } }); w.g.clock.t += 6_000; const held = () => w.g.post({ op: 'ar', token: w.admin, cur: { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 } }).view.acct.state.pos.FUT?.q ?? 0;
+    const w = world(), G = w.gate(w.admin); await sendArena(G, { a: 'create', name: 'Cup', go: true, myRole: 'retail', caps: { retail: 5e7 } }); w.g.clock.t += 6_000; const held = () => w.g.post({ op: 'ar', token: w.admin, cur: { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 } }).view.acct.state.pos.FUT?.q ?? 0;
     for (const [i, done] of [true, false].entries()) { w.S.op = 'ar'; w.S.n = 1; w.S.done = done; const p = sendArena(G, buy); expect(await w.after(p, 23_000)).toBeNull(); const r = await w.after(p, 1_500); expect(r!.ok!.r).toMatchObject({ ok: true }); expect(r!.ok!.r!.msg).toMatch(/^Filled at /); expect(held()).toBe(65 * (i + 1)); }
     w.S.n = 9; const p = sendArena(G, buy), no = await w.after(p, 80_000); expect(no!.no!.message).toBe('Google did not answer. Your request may have been done: look at the list of positions and orders before you send it again.'); w.S.n = 0;
   });

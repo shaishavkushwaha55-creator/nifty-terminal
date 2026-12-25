@@ -10,7 +10,7 @@ import { GatewayError, type Gateway } from '../src/core/storage/Gateway';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 beforeAll(() => { (globalThis as any).document = { visibilityState: 'visible', addEventListener() { /* */ }, removeEventListener() { /* */ } }; });
-const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 };
+const LOOK = { G: -2, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 };
 async function world(speed = 1) {
   const g = loadGatekeeper(), admin = g.post({ op: 'setup', code: g.gs.setup(), id: 'OWNR0001', password: 'owner-pass-123', label: 'PC' }).token as string, S = { down: 0 }; g.post({ op: 'adminReg', token: admin, open: true });
   const gate = (token: string) => ({ call: async (op: string, body: any = {}) => { if (S.down > 0) { S.down--; throw new GatewayError('offline', 'No connection.'); } const r = g.post({ op, token, ...body }); if (!r.ok) throw new GatewayError(r.code, r.code); return r; } }) as unknown as Gateway;
@@ -21,7 +21,7 @@ async function world(speed = 1) {
 }
 /** The market as the gatekeeper's quick copy has it. */
 const cacheState = (g: any) => { const p = JSON.parse(g.cache.get('ar:p')); let out = ''; for (let i = 0; i < p.n; i++) out += g.cache.get(`ar:${p.at}:${i}`).slice(p.tag.length); return out; };
-const minutes = (f: ArenaFeed) => f.src.mk.M.filter((x: any) => x.g >= f.src.mk.LIVE0 * 375).map((x: any) => [x.o, x.h, x.l, x.c, x.v]);
+const minutes = (f: ArenaFeed) => f.src.mk.M.filter((x: any) => x.g >= f.src.mk.LIVE0 * f.src.mk.DAY).map((x: any) => [x.o, x.h, x.l, x.c, x.v]);
 
 describe('a player\'s screen and the server', () => {
   it('candles, price, option chain, futures bid and ask and the balance are the server\'s, after every answer', async () => {
@@ -40,7 +40,7 @@ describe('a player\'s screen and the server', () => {
     for (const c of m1) { expect(c[1]).toBeGreaterThanOrEqual(Math.max(c[0], c[3])); expect(c[2]).toBeLessThanOrEqual(Math.min(c[0], c[3])); expect(c[4]).toBeGreaterThan(0); }
   });
   it('over a night: the chart goes on with the next day; the clock says closed in between', async () => {
-    const w = await world(10), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; let closed = false, again = 0; f.onRebuild = () => { again++; }; for (let i = 0; i < 1100 && f.src.steps < 7700; i++) { w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); if (f.view.until != null) { closed = true; expect(f.open).toBe(false); expect(f.label().text).toMatch(/^CLOSED · [A-Z][a-z]{2} \d\d [A-Z][a-z]{2}, 09:15 · in \d:\d\d$/); expect(opensWords(f.label().text)).toMatch(/^opens [A-Z].*09:15 · in \d:\d\d$/); expect(f.closedText).toMatch(/^The NIFTY market is closed\. The next day opens .*, 09:15 \(Kolkata time\), in a moment\.$/); } } expect(closed).toBe(true); expect(again).toBeLessThanOrEqual(1); if (!again) { expect(f.src.steps).toBeGreaterThan(7500); expect(minutes(f)).toHaveLength(Math.ceil(f.src.steps / 20)); }
+    const w = await world(10), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; let closed = false, again = 0; f.onRebuild = () => { again++; }; for (let i = 0; i < 1100 && f.src.steps < 8000; i++) { w.g.clock.t += 2500; await f.poll(); (f as any).playAll(); if (f.view.until != null) { closed = true; expect(f.open).toBe(false); expect(f.label().text).toMatch(/^CLOSED · [A-Z][a-z]{2} \d\d [A-Z][a-z]{2}, 09:15 · in \d:\d\d$/); expect(opensWords(f.label().text)).toMatch(/^opens [A-Z].*09:15 · in \d:\d\d$/); expect(f.closedText).toMatch(/^The NIFTY market is closed\. The next day opens .*, 09:15 \(Kolkata time\), in a moment\.$/); } } expect(closed).toBe(true); expect(again).toBeLessThanOrEqual(1); if (!again) { expect(f.src.steps).toBeGreaterThan(7800); expect(minutes(f)).toHaveLength(Math.ceil(f.src.steps / 20)); }
   });
   it('an order whose answer got lost is sent again and done once; without a connection the screen says so', async () => {
     const w = await world(), f = (await ArenaFeed.open(w.gate(w.a), 'd1', w.uid(w.a)))!; w.g.clock.t += 6000; await f.poll(); w.S.down = 1; const r = await f.send({ a: 'order', o: { inst: { type: 'FUT' }, side: 1, lots: 1, type: 'MKT' } }); expect(r.ok).toBe(true); expect(w.host().s.accts[f.uid].n).toBe(1); w.S.down = 5; await f.poll(); expect(f.status).toBe('error'); expect(f.open).toBe(false); expect(f.label().text).toBe('RECONNECTING…'); w.S.down = 0; await f.poll(); expect(f.status).toBe('on');

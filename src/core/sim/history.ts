@@ -51,7 +51,7 @@ export function expiryOf(date: Date, isTD: (d: Date) => boolean): 'weekly' | 'mo
 export interface GenInput {
   rnd: () => number; randn: () => number;
   days: Date[]; d0: number; n: number;            // generate days[d0] … days[d0 + n - 1]
-  DAY: number; tod: (m: number) => number; todN: number;
+  DAY: number; tod: (m: number) => number; todN: number;      // DAY: until the index closes; `len` can be longer
   lp: number; vr: number;                          // log price at the previous close, GARCH variance
   isTD: (d: Date) => boolean;
   /** Another market than NIFTY (0.40.0): minutes of a day's session, volatility against NIFTY's, no expiry days, and its volume through the day. */
@@ -114,11 +114,11 @@ export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: 
 
     let x = open;
     for (let m = 0; m < N; m++) {
-      const f = tod(m) / todN;
-      const late = expiry && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.45) : 1;
+      const f = tod(m) / todN, on = m < DAY;      // before the index closes: a day can go on after it (NIFTY's futures and options, 0.60.0)
+      const late = expiry && on && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.45) : 1;
       let drift = base;
-      if (legA) drift += m < turn ? legA / Math.min(turn, DAY - 15) * (m < 15 ? 0.5 : 1) : 0;
-      if (legB && m >= turn) drift += legB / (DAY - turn);
+      if (legA && on) drift += m < turn ? legA / Math.min(turn, DAY - 15) * (m < 15 ? 0.5 : 1) : 0;
+      if (legB && on && m >= turn) drift += legB / (DAY - turn);
       let pull = 0;
       if (rangeK) pull -= rangeK * (x - open);
       if (fillGap && m < fillUntil) pull -= 0.02 * (x - prevClose) * (m < 10 ? 0.3 : 1);
@@ -132,7 +132,7 @@ export function genRealisticIntraday(I: GenInput): { rawMin: MinuteBar[]; info: 
       const r = drift + pull + shock + s * z;
       const o = x, c = x + r;
       const h = Math.max(o, c) + Math.abs(randn()) * s * 0.55, l = Math.min(o, c) - Math.abs(randn()) * s * 0.55;
-      const lateV = expiry && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.4) : 1;
+      const lateV = expiry && on && m >= DAY - 90 ? (expiry === 'monthly' ? 1.6 : 1.4) : 1;
       rawMin[k++] = { d, m, o, h, l, c, v: Math.max(1, Math.round((I.busy ? 1000 * I.busy(m, N) : 90 * tod(m)) * dayVF * (0.7 + 0.6 * rnd()) * (1 + Math.abs(z) * 0.4) * vm * lateV)) };
       x = c;
     }

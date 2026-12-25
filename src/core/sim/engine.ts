@@ -10,6 +10,7 @@ export type Side = 1 | -1;
 export type OwnerMap = Partial<Record<Owner, number>>;
 
 import { HEAT_REACH, type Heat } from '../arena/flow';
+import { TAIL } from './pricing';
 
 export interface Candle {
   t: number; m: number; day: number; time: string;
@@ -108,7 +109,7 @@ export const LOTS_A_DAY = 44_400;
 /** What the engine has to know of a market (0.40.0): the minutes of a full session and of each live day, the opening, how the size of the bots' orders goes through
  *  the day (null: always the same), and how many contracts one lot of the bots is. vol, news, night: how much it moves in a minute, at news and from one session to the
  *  next, against NIFTY (nights: in parts of the price). */
-export interface EngineMarket { DAY: number; open: number; len(day: number): number; busy: ((m: number, n: number) => number) | null; unit: number; word: string; vol?: number; news?: number; night?: number }
+export interface EngineMarket { DAY: number; open: number; /** the minute at which the index closes, when futures and options trade on after it (NIFTY since August 2026, 0.60.0) */ index?: number; len(day: number): number; busy: ((m: number, n: number) => number) | null; unit: number; word: string; vol?: number; news?: number; night?: number }
 const NIFTY_DAY: EngineMarket = { DAY: 375, open: 555, len: () => 375, busy: null, unit: 1, word: 'lots' };
 export function makeSim(seed: number, opts?: { start?: number; market?: EngineMarket }): SimState {
   opts = opts || {}; const X = opts.market ?? NIFTY_DAY, VOL = X.vol ?? 1, NEWS = X.news ?? 1; let U = X.unit, sold = 0, due = 0, shove = 0, B = 1, minute = 0, today = 1, hot = 0, size = 0, sized = -1;      // size: of the deep market (0: the one before 0.42.0), and the ₹ crore it was worked out for. shove: how far pushes and stops hold the price away from fair value just now (deep market). B: how busy this minute is: the shape of a day, this day against others, and news that came just now
@@ -384,7 +385,7 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
     }
     return 'unknown';
   }
-  const tod = (m: number) => 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(X.DAY - m) / 40);
+  const END = X.index ?? X.DAY, tod = (m: number) => (m >= END && END < X.DAY ? TAIL : 0.75 + 1.1 * Math.exp(-m / 25) + 0.5 * Math.exp(-(END - m) / 40));      // after 15:30 it is calm (pricing.ts)
   function hfStep() {
     const H = S.hf, q = S.P.hf.q;
     if (H.st === 'idle') {

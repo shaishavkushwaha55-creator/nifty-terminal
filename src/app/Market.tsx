@@ -38,7 +38,7 @@ export function OrderBook({ src, contract, name, order, mine = [], rest = 'they 
 // ---------------------------------------------------------------- traded today
 /** ₹ crore traded today in the whole market, in futures and in options, with the lots. */
 export function Turnover({ src }: { src: SimSource }) {
-  const t = src.turnover(); if (!t) return null; const [fl, fc, ol, oc, wf, wo] = t, n = src.mk.now(), part = src.mk.isLive() ? (src.atClose ? 1 : doneBy(((src.mk.eng.step % 7500) || 7500) * 15)) : 1;
+  const t = src.turnover(); if (!t) return null; const [fl, fc, ol, oc, wf, wo] = t, n = src.mk.now(), part = src.mk.isLive() ? (src.atClose ? 1 : Math.min(1, doneBy((src.mk.stepIn(src.mk.eng.step) || src.mk.DAY * 20) * 15))) : 1;
   const row = (name: string, lots: number | null, cr: number, want: number) => { const plan = want * part; return (<li key={name}><span>{name}</span><span className="tv-bar" role="img" aria-label={`${Math.round(cr)} crore of about ${Math.round(plan)} by now`}><i style={{ width: `${Math.min(100, cr / Math.max(1, want) * 100)}%` }} /><b style={{ left: `${Math.min(100, part * 100)}%` }} /></span><strong className="mono">{crore(cr)}</strong><small className="mono muted">{lots == null ? '' : `${lotsShort(lots)} lots`}</small></li>); };
   return (<section className="card" aria-label="Traded today"><div className="head"><h2>Traded today</h2><span className="muted small">{src.mk.dlabel(n.d)}</span></div>
     <ul className="tv">{row('Whole market', null, fc + oc, wf + wo)}{row('Futures', fl, fc, wf)}{row('Options', ol, oc, wo)}</ul>

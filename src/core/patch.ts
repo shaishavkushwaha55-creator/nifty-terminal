@@ -118,7 +118,7 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const tpPrem = pAt(geo.tp, tpT), slPrem = pAt(geo.sl, slT);
   const tpNet = pnl(pe, tpPrem), slNet = pnl(pe, slPrem);
   const rr = slNet < 0 ? tpNet / Math.abs(slNet) : Infinity;
-  const day0 = (m.dayLen?.(Math.floor(geo.g0 / m.day)) ?? m.day) - (geo.g0 % m.day);      // minutes from the start to the close of that day
+  const day0 = toClose(m, geo.g0);
   const rows: PremRow[] = fut ? [] : ([[10, '+10 min'], [30, '+30 min'], [60, '+1 hour'], [dur, 'patch end'], [day0, 'close']] as [number, string][])
     .filter(([dm], i) => i >= 3 || dm < dur)                                  // no "+1 hour" row past the patch end
     .filter(([dm], i) => i !== 4 || dm !== dur)                               // patch ending at 15:30: one row
@@ -143,6 +143,9 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
     greeks: fut ? { delta: 1, gamma: 0, thetaDay: 0, vega: 0, iv: 0 } : m.greeks(c, geo.en, geo.g0)
   };
 }
+
+/** Minutes from g to the close of its day; after 15:30, when only futures and later options trade (0.60.0), to the end of that. */
+export function toClose(m: Pick<PatchMarket, 'day' | 'dayLen'>, g: number): number { const at = g % m.day, n = m.dayLen?.(Math.floor(g / m.day)) ?? m.day; return Math.max(1, n > at ? n - at : m.day - at); }
 
 /** A new patch where the user clicked: SL 30 points away, TP = SL × the chosen RR, end today 15:15. */
 export function newPatchPoints(side: 'long' | 'short', at: { g: number; p: number }, rr: number, day = 375, /** the market's stop distance, and the minutes of a day (0.43.0) */ stop = DEFAULT_SL_POINTS, len: (d: number) => number = () => day, /** a market that trades nearly around the clock: so many minutes at most (0.59.0) */ most = Infinity): { g: number; p: number }[] {

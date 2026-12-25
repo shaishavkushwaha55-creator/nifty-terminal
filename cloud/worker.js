@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build de87a58e4afe76b0
+// build fbc92f301854c1cc
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;
@@ -1888,6 +1888,22 @@ const MARKETS = {
 		}
 	}
 };
+const foMinutes = (day) => day < "2026-08-03" ? 375 : day < "2026-12-07" ? 385 : 390;
+const NIFTY_LATE = {
+	...MARKETS.nifty,
+	minutes: 390,
+	index: 375,
+	history: {
+		...MARKETS.nifty.history,
+		last: "2026-12-04"
+	},
+	short: (d) => {
+		const n = foMinutes(d);
+		return n < 390 ? n : null;
+	}
+};
+const defOf = (m, late) => (m ?? "nifty") === "nifty" && late ? NIFTY_LATE : MARKETS[m ?? "nifty"];
+const defOfCup = (c) => defOf(c.market, (c.gen ?? 0) >= 5);
 const USD_INR = 92.35;
 const FX_KEYS = [
 	"rate",
@@ -1983,6 +1999,8 @@ const COUNTS = (() => {
 	return x.map((v) => v / a);
 })();
 const inDay = (m) => Math.max(0, Math.min(374, m));
+const TAIL = .3;
+const countOf = (m) => m >= 375 ? TAIL * TAIL / .8087 : COUNTS[inDay(m)];
 const SIM_VOL = {
 	one: .00797 ** 2 / 375,
 	k: 1.12,
@@ -2007,7 +2025,7 @@ const newVol = (price, B) => ({
 	e: Math.log(price)
 });
 function volStep(v, c, p, m, lv = 1) {
-	const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / COUNTS[inDay(m)];
+	const x = p == null ? null : (Math.log(c / p) / lv) ** 2 / countOf(m);
 	return {
 		f: x == null ? v.f : v.f + VOL.fast * (x - v.f),
 		s: x == null ? v.s : v.s + VOL.slow * (x - v.s),
@@ -2017,7 +2035,7 @@ function volStep(v, c, p, m, lv = 1) {
 function volNow(v, B, last, p, m, lv = 1) {
 	let f = v.f, s = v.s;
 	if (p != null && last !== p) {
-		const x = (Math.log(last / p) / lv) ** 2 / COUNTS[inDay(m)];
+		const x = (Math.log(last / p) / lv) ** 2 / countOf(m);
 		if (x > f) f += VOL.fast * (x - f);
 		if (x > s) s += VOL.slow * (x - s);
 	}
@@ -2047,7 +2065,7 @@ function modelOf(B, lv = 1) {
 }
 const r05 = (x) => Math.round(x * 20) / 20;
 function stirOf(B, atm, m, move) {
-	const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * COUNTS[inDay(m)]) * level;
+	const level = Math.min(5, Math.max(.5, atm / (B.k * Math.sqrt(B.one * 375 * 252)))), usual = .8 * Math.sqrt(B.one * countOf(m)) * level;
 	return (1 + 2 * Math.exp(-inDay(m) / 6)) * Math.pow(level, .7) * (1 + .6 * Math.min(3, Math.max(0, Math.abs(move) / usual - 1)));
 }
 const lately = (now, before, part) => Math.max(Math.abs(now), Math.abs(before) * (1 - part));
@@ -2110,7 +2128,7 @@ const NIFTY_REAL = {
 	prices: CUP_VOL
 };
 function worldOf(c) {
-	const def = MARKETS[c.market ?? "nifty"], inr = def.money === "₹", dates = [], lens = [];
+	const def = defOfCup(c), index = def.index ?? def.minutes, inr = def.money === "₹", dates = [], lens = [];
 	const date = (k) => {
 		while (dates.length <= k) {
 			let d = dates.length ? addDay(dates[dates.length - 1], 1) : c.start;
@@ -2127,9 +2145,12 @@ function worldOf(c) {
 		spread: (c.gen ?? 0) >= 4,
 		...c.gen ? NIFTY_REAL : {},
 		name: def.name,
-		DAY: 375,
+		DAY: def.minutes,
+		steps: def.minutes * 20,
+		...index < def.minutes ? { tod: (m) => m >= index ? TAIL : NIFTY_WORLD.tod(m, index) } : {},
 		len,
 		def,
+		index,
 		inr,
 		parts: 1,
 		lot: c.lot,
@@ -2153,6 +2174,7 @@ function worldOf(c) {
 	const busy = (m, n) => def.busy?.(m, n) ?? 1;
 	return {
 		def,
+		index,
 		inr,
 		prices: null,
 		prints: false,
@@ -2252,7 +2274,7 @@ const WEEKS = [
 const LATE = 103500;
 const upTo = (m) => .75 * m + 27.5 * (1 - Math.exp(-m / 25)) + 20 * (Math.exp((m - 375) / 40) - Math.exp(-9.375));
 const ALL = upTo(375);
-const doneBy = (beat) => upTo(clamp(beat, 0, DAY_BEATS) / 300) / ALL;
+const doneBy = (beat) => (upTo(clamp(beat, 0, DAY_BEATS) / 300) + TAIL * Math.max(0, beat - DAY_BEATS) / 300) / ALL;
 const uneven = (p, t) => {
 	let x = Math.imul(p ^ t << 9, 73244475);
 	x = Math.imul(x ^ x >>> 16, 73244475);
@@ -3448,7 +3470,7 @@ function makeSim(seed, opts) {
 		}
 		return "unknown";
 	}
-	const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(X.DAY - m) / 40);
+	const END = X.index ?? X.DAY, tod = (m) => m >= END && END < X.DAY ? TAIL : .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(END - m) / 40);
 	function hfStep() {
 		const H = S.hf, q = S.P.hf.q;
 		if (H.st === "idle") {
@@ -6090,7 +6112,10 @@ var ArenaHost = class ArenaHost {
 		this.go(A, o);
 	}
 	over(exp, atClose) {
-		return this.P.T(exp) <= 0 && (atClose || this.P.k > exp);
+		return this.P.T(exp) <= 0 && (atClose || this.P.k > exp || this.P.k === exp && this.shut);
+	}
+	get shut() {
+		return this.W.index < this.W.DAY && this.inDay >= this.W.index * 20;
 	}
 	get hears() {
 		if (this.W.prints) for (const k in this.s.accts) {
@@ -6121,6 +6146,9 @@ var ArenaHost = class ArenaHost {
 				}
 			}
 			if (A.orders.some((o) => o.inst.type !== "FUT" && this.over(o.inst.exp, atClose))) {
+				if (!atClose) {
+					for (const o of A.orders.slice()) if (taking(o) && o.inst.type !== "FUT" && this.over(o.inst.exp, false)) this.end(A, o, "This expiry is over.");
+				}
 				A.orders = A.orders.filter((o) => !(o.inst.type !== "FUT" && this.over(o.inst.exp, atClose)));
 				A.ver++;
 			}
@@ -6144,8 +6172,10 @@ var ArenaHost = class ArenaHost {
 			for (const o of hit) this.fire(A, o);
 			if (step && (this.step % 5 === 0 || this.W.margin != null) || A.shut) this.risk(A);
 		}
-		if (atClose && this.W.def.options) {
-			for (const e of this.O.held()) if (this.over(e, true)) this.O.expire(e, E.d.last);
+		const bell = step && this.shut && this.inDay === this.W.index * 20;
+		if (bell) this.say("close", `The index closed at ${fmt(E.d.last)}.${this.P.expiries(0)[0]?.d === this.P.k ? " What expires today is settled at this price." : ""} Futures and options trade on until ${this.P.clock(this.daySteps / 20)}.`);
+		if ((atClose || bell) && this.W.def.options) {
+			for (const e of this.O.held()) if (this.over(e, atClose)) this.O.expire(e, E.d.last);
 		}
 		if (atClose || !step) return;
 		const om = E.lots("om");
@@ -7998,7 +8028,7 @@ var ArenaHost = class ArenaHost {
 	}
 	view(w, cur, now) {
 		const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step;
-		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.spread ? 3 : 2))) return null;
+		if (!w.admin && !A || !this.W.inr && !cur.mk || this.W.prices && !(cur.mk >= (this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2))) return null;
 		const out = {
 			id: s.conf.id,
 			name: s.conf.name,
@@ -8382,11 +8412,11 @@ function genRealisticIntraday(I) {
 		}
 		let x = open;
 		for (let m = 0; m < N; m++) {
-			const f = tod(m) / todN;
-			const late = expiry && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.45 : 1;
+			const f = tod(m) / todN, on = m < DAY;
+			const late = expiry && on && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.45 : 1;
 			let drift = base;
-			if (legA) drift += m < turn ? legA / Math.min(turn, DAY - 15) * (m < 15 ? .5 : 1) : 0;
-			if (legB && m >= turn) drift += legB / (DAY - turn);
+			if (legA && on) drift += m < turn ? legA / Math.min(turn, DAY - 15) * (m < 15 ? .5 : 1) : 0;
+			if (legB && on && m >= turn) drift += legB / (DAY - turn);
 			let pull = 0;
 			if (rangeK) pull -= rangeK * (x - open);
 			if (fillGap && m < fillUntil) pull -= .02 * (x - prevClose) * (m < 10 ? .3 : 1);
@@ -8402,7 +8432,7 @@ function genRealisticIntraday(I) {
 			const r = drift + pull + shock + s * z;
 			const o = x, c = x + r;
 			const h = Math.max(o, c) + Math.abs(randn()) * s * .55, l = Math.min(o, c) - Math.abs(randn()) * s * .55;
-			const lateV = expiry && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.4 : 1;
+			const lateV = expiry && on && m >= DAY - 90 ? expiry === "monthly" ? 1.6 : 1.4 : 1;
 			rawMin[k++] = {
 				d,
 				m,
@@ -8451,7 +8481,7 @@ function makeMarket(seed, opt) {
 		while (!v) v = rnd();
 		return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 	};
-	const DAY = def.minutes, OPEN = def.open, ZONE = def.zone, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || def.history.to;
+	const DAY = def.minutes, INDEX = def.index ?? DAY, LATE = INDEX < DAY, OPEN = def.open, ZONE = def.zone, HD = opt.histDays || 1500, HI = opt.intraDays || 20, END_PRICE = opt.endPrice || def.history.to;
 	const MON = [
 		"Jan",
 		"Feb",
@@ -8554,10 +8584,10 @@ function makeMarket(seed, opt) {
 		return g % DAY === 0 && g > 0 && dayOf(before(g)) === iso && dayOf(g) !== iso ? before(g) : g;
 	}
 	const clock = (g, after = 0, seconds = false) => clockText(utc(g) + after * 1e3, seconds), date = (g, year = false) => dateText(utc(g), year);
-	const tod = (m) => .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(DAY - m) / 40);
+	const tod = (m) => m >= INDEX ? TAIL : .75 + 1.1 * Math.exp(-m / 25) + .5 * Math.exp(-(INDEX - m) / 40);
 	let todN = 0;
-	for (let m = 0; m < DAY; m++) todN += tod(m) ** 2;
-	todN = Math.sqrt(todN / DAY);
+	for (let m = 0; m < INDEX; m++) todN += tod(m) ** 2;
+	todN = Math.sqrt(todN / INDEX);
 	const rawDaily = [];
 	const rawMin = [];
 	let lp = 0, vr = .0085 ** 2;
@@ -8571,7 +8601,7 @@ function makeMarket(seed, opt) {
 			h,
 			l,
 			c,
-			v: Math.round((perDay == null ? DAY * 95 : perDay * .8) * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .3))
+			v: Math.round((perDay == null ? INDEX * 95 : perDay * .8) * (.7 + .6 * rnd()) * (1 + Math.abs(z) * .3))
 		});
 		vr = 42e-7 + .09 * r * r + .86 * vr;
 		lp = c;
@@ -8584,13 +8614,13 @@ function makeMarket(seed, opt) {
 			days,
 			d0: HD,
 			n: HI,
-			DAY,
+			DAY: INDEX,
 			tod,
 			todN,
 			lp,
 			vr,
 			isTD,
-			...NIFTY ? {} : {
+			...NIFTY ? LATE ? { len: lenOf } : {} : {
 				len: lenOf,
 				vol: def.history.vol,
 				expiries: false,
@@ -8668,7 +8698,15 @@ function makeMarket(seed, opt) {
 	const FIRST_INTRA_G = INTRA0 * DAY;
 	const eng = opt.engine ?? makeSim(seed * 7 + 3, {
 		start: M[M.length - 1].c,
-		...NIFTY ? {} : { market: {
+		...NIFTY ? LATE ? { market: {
+			DAY,
+			index: INDEX,
+			open: OPEN,
+			len: (k) => lenOf(LIVE0 + k),
+			busy: null,
+			unit: 1,
+			word: "lots"
+		} } : {} : { market: {
 			DAY,
 			open: OPEN,
 			len: (k) => lenOf(LIVE0 + k),
@@ -8678,6 +8716,19 @@ function makeMarket(seed, opt) {
 			...def.live
 		} }
 	});
+	const starts = [0];
+	const dayStart = (k) => {
+		while (starts.length <= k) starts.push(starts[starts.length - 1] + lenOf(LIVE0 + starts.length - 1) * eng.SPC);
+		return starts[k];
+	};
+	let nowK = 0;
+	const stepIn = (step) => {
+		if (opt.engine || !LATE) return step % (eng.SPC * DAY);
+		while (dayStart(nowK + 1) <= step) nowK++;
+		while (nowK && dayStart(nowK) > step) nowK--;
+		return step - dayStart(nowK);
+	};
+	const closed = () => LATE && stepIn(eng.step) >= INDEX * eng.SPC;
 	let engN = 0;
 	function sync() {
 		while (engN < eng.candles.length) {
@@ -8715,7 +8766,7 @@ function makeMarket(seed, opt) {
 			optStep();
 			from = to = eng.step * 15;
 			heard = to;
-			if (A.orders.length || A.fx && busy()) {
+			if (A.orders.length || A.fx && busy() || LATE && stepIn(eng.step) === INDEX * eng.SPC && busy()) {
 				sync();
 				S.cursor = frontierG();
 				check$1(true);
@@ -9123,12 +9174,12 @@ function makeMarket(seed, opt) {
 	const first = () => !eng.cur || eng.step % eng.SPC === 0 && !eng.early ? eng.last : eng.cur.o;
 	const spread = () => opt.engine ? !!opt.spread : NIFTY && !!eng.ctl.spread;
 	function stir(iv) {
-		const at = eng.step % eng.SPC, begun = at !== 0 || !!eng.early, L = eng.candles, b = Math.floor(eng.step % (eng.SPC * DAY) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
+		const at = eng.step % eng.SPC, begun = at !== 0 || !!eng.early, L = eng.candles, b = Math.floor(stepIn(eng.step) / eng.SPC) ? L[L.length - (begun ? 2 : 1)] : null;
 		return stirOf(base() ?? SIM_VOL, iv, eng.cur?.m ?? 0, lately(eng.last - first(), b ? b.c - b.o : 0, at / eng.SPC) / eng.last);
 	}
 	const asked = (i, T, beat) => atAsk(i.type, i.K, i.exp - LIVE0, eng.last, T, wayOf(eng.last, first()), beat);
 	let from = 0, to = 0, heard = 0;
-	const over = () => eng.over ?? eng.step % (eng.SPC * DAY) === 0, stops = () => moves() && A.orders.some((o) => o.type === "SL" && o.inst.type !== "FUT");
+	const over = () => eng.over ?? stepIn(eng.step) === 0, stops = () => moves() && A.orders.some((o) => o.type === "SL" && o.inst.type !== "FUT");
 	function hear(b) {
 		const at = eng.step * 15 + b;
 		if (at <= heard) return;
@@ -9210,7 +9261,7 @@ function makeMarket(seed, opt) {
 		const d = LIVE0 + eng.cur.day;
 		if (O) O.ahead = 0;
 		if (O && O.d.day === d) return O;
-		const at = ((eng.step - 1) % (eng.SPC * DAY) + 1) * 15 - ahead;
+		const at = (stepIn(eng.step - 1) + 1) * 15 - ahead;
 		sync();
 		const first = M.length - 1 - eng.cur.m, minute = (i) => ({
 			i,
@@ -9393,7 +9444,7 @@ function makeMarket(seed, opt) {
 		iname,
 		strict: true,
 		deal: (i, side, qty, best) => dealAt(i, side, qty, best, true),
-		over: (exp) => now().d > exp || eng.step % (eng.SPC * DAY) === 0
+		over: (exp) => now().d > exp || over() || closed()
 	};
 	const place$1 = (o) => place(A, view, o);
 	function check$1(inStep = false) {
@@ -9414,6 +9465,9 @@ function makeMarket(seed, opt) {
 		def,
 		fx: money,
 		lenOf,
+		INDEX,
+		stepIn,
+		dayStart,
 		before,
 		histInfo,
 		S,
@@ -9817,10 +9871,10 @@ const tapeFor = (price0, c) => {
 	});
 };
 const historyOf = (c) => {
-	const def = MARKETS[c.market ?? "nifty"];
+	const def = defOfCup(c);
 	return {
 		...ARENA_HISTORY,
-		...def.id === "nifty" ? {} : {
+		...def.id === "nifty" ? def.index ? { market: def } : {} : {
 			intraDays: def.history.days ?? ARENA_HISTORY.intraDays,
 			market: def,
 			fx: c.fx
@@ -10430,7 +10484,7 @@ var Keeper = class {
 				const LET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 				let code = "";
 				for (let i = 0; i < 6; i++) code += LET[this.d.random() % 32];
-				const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(def, now).day : openDayFrom(def, dayAt(def, now));
+				const hseed = this.d.random() % 2e9 + 1, start = real || !inr ? sessionAt(defOf(market, true), now).day : openDayFrom(def, dayAt(def, now));
 				const conf = {
 					id: "a" + this.d.id(),
 					name,
@@ -10447,7 +10501,7 @@ var Keeper = class {
 					days,
 					created: now,
 					by: w.uid,
-					...inr ? { gen: 4 } : {
+					...inr ? { gen: 5 } : {
 						market,
 						fx
 					},
@@ -10641,7 +10695,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 8,
+			version: 9,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10760,7 +10814,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 8
+				v: 9
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10788,7 +10842,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 8,
+			v: 9,
 			cups
 		});
 	}
@@ -10897,7 +10951,7 @@ var Hall = class {
 			fn: num(c.fn, 0),
 			bn: num(c.bn, -1),
 			cid: num(c.cid, 0),
-			mk: num(c.mk, 2) >= 3 ? 3 : 2,
+			mk: Math.max(2, Math.min(4, num(c.mk, 2))),
 			...c.F == null ? {} : { F: num(c.F, -1) }
 		};
 		this.shows(s.cur, c);

@@ -9,8 +9,9 @@ import { moneyText } from '../core/money';
 import { askArena, resting, sendArena, type Answer, type Hello, type MasterView } from '../core/arena/ArenaFeed';
 import type { Reply, Row } from '../core/arena/host';
 import { daysTake } from '../core/arena/host';
+import { SCREEN } from '../core/arena/world';
 import { CONTROLS, MOST_CUPS, ROLES, ROLE_LIST, SPEEDS, TURNOVER_1, rolesOf, type Role } from '../core/arena/rules';
-import { MARKETS, fxLimits, fxPrefsOf, sessionAt, type FxPrefs, type MarketDef, type MarketId } from '../core/markets';
+import { MARKETS, defOf, defOfCup, fxLimits, fxPrefsOf, sessionAt, type FxPrefs, type MarketDef, type MarketId } from '../core/markets';
 import { WD, cityOf, clockText, dateText, shownZone, wallOf } from '../core/time';
 import type { Gateway } from '../core/storage/Gateway';
 import { AdminForm } from './AdminPanel';
@@ -43,14 +44,14 @@ export function ArenaControl({ gate, version, fx, onMarkets, users, me, onCups, 
     if (!alive.current) return; setCups(r.cups); onCups(r.cups); const v = r.view as { id: string; master?: MasterView; board?: Row[]; flows?: Seen['flows']; pot?: Seen['pot'] } | null | undefined;
     if (v) setSeen(s => { const o: Seen = s?.id === v.id ? s : { id: v.id, rows: [], flows: [] }; return { id: v.id, m: v.master ?? o.m, rows: v.board ?? o.rows, flows: v.flows ?? o.flows, pot: v.flows ? v.pot : o.pot }; }); else if (v === null && r.hello) setSeen({ id: r.hello.id, rows: [], flows: [], blind: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: 3 };
+  const CUR = { G: -2, ver: -2, fn: 1e9, bn: -1, mk: SCREEN };
   useEffect(() => { alive.current = true; let t: ReturnType<typeof setTimeout> | null = null, on = true; const loop = async () => { try { const r = await askArena(gate, { cur: CUR, ...(id ? { c: id } : {}) }, 15_000); if (on) take(r); } catch (e) { if (on) { setMsg({ ok: false, msg: (e as Error).message }); setCups(x => x ?? []); } } if (on) t = setTimeout(loop, 4000); }; void loop(); return () => { on = false; alive.current = false; if (t) clearTimeout(t); }; }, [gate, id]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (body: Record<string, unknown>): Promise<boolean> => { if (busy) return false; setBusy(true); setMsg(null); try { const r = await sendArena(gate, body, { cur: CUR, ...(id && body.a !== 'create' ? { c: id } : {}) }); take(r); if (body.a === 'create' && r.r?.ok && r.hello) setSel(r.hello.id); setMsg(r.r ?? null); return !!r.r?.ok; } catch (e) { setMsg({ ok: false, msg: (e as Error).message }); return false; } finally { setBusy(false); } };
 
   useEffect(() => { if (!msg?.ok) return; const x = setTimeout(() => setMsg(null), 8000); return () => clearTimeout(x); }, [msg]);
   useEffect(() => { setLimit(undefined); setAsk(null); }, [id]);
   if (cups === undefined) return <p className="note">Loading…</p>;
-  const now = seen?.id === id ? seen : null, m = h ? now?.m : undefined, rows = now?.rows ?? [], flows = now?.flows ?? [], pot = now?.pot, def = MARKETS[h?.market ?? 'nifty'], real = h?.hours === 'real', shut = !!h && resting(h);
+  const now = seen?.id === id ? seen : null, m = h ? now?.m : undefined, rows = now?.rows ?? [], flows = now?.flows ?? [], pot = now?.pot, def = defOfCup(h ?? {}), real = h?.hours === 'real', shut = !!h && resting(h);
   const share = m && h ? `Join "${h.name}" on MAARG, a trading competition with simulated money: ${inviteLink(m.code)}\nThe link brings the code ${m.code} along. New here: create your account. Have one already: sign in, press the competition's name at the top and enter the code.` : '';
   const known = new Set(m?.players.filter(p => !p.out).map(p => p.uid) ?? []);
   return (
@@ -160,8 +161,10 @@ function EndRule({ start, onChange }: { start: number; onChange: (days: number |
 }
 
 function Create({ first, names, busy, version, fx, servers, onMarkets, onCreate }: { /** where it can run, when there is a live server (0.49.0) */ servers: { first: 'live' | 'google'; noRoom: { live: boolean; google: boolean } } | null; /** the market it starts with */ first: MarketId | null; /** of those that run: a name is used once */ names: string[]; busy: boolean; version: number; fx: Props['fx']; onMarkets: () => void; onCreate: (b: Record<string, unknown>) => Promise<void> }) {
-  const [market, setMarket] = useState<MarketId>(first && (first === 'nifty' || version >= 9) ? first : 'nifty'), [real, setReal] = useState(false), [pause, setPause] = useState(false), [alone, setAlone] = useState(false), def = MARKETS[market], money = def.money === '₹' ? null : fxPrefsOf(fx[market], def), R = rolesOf(market, money?.lot, version >= 10 ? 2 : undefined), newer = version >= 9;
+  const [market, setMarket] = useState<MarketId>(first && (first === 'nifty' || version >= 9) ? first : 'nifty'), [real, setReal] = useState(false), [pause, setPause] = useState(false), [alone, setAlone] = useState(false), newer = version >= 9;
   const [at, setAt] = useState<'live' | 'google' | null>(null), on = servers ? at ?? (servers.noRoom[servers.first] ? (servers.first === 'live' ? 'google' : 'live') : servers.first) : null;
+  const def = defOf(market, on === 'live' || version >= 17);      // NIFTY's futures and options until 15:45: the live server, and the one on Google from version 17 (0.60.0)
+  const money = def.money === '₹' ? null : fxPrefsOf(fx[market], def), R = rolesOf(market, money?.lot, version >= 10 ? 2 : undefined);
   const free = (n: string) => { let x = n; for (let i = 2; names.some(y => y.toLowerCase() === x.toLowerCase()); i++) x = `${n} ${i}`; return x; };
   const [name, setName] = useState(() => (first ? free(`${MARKETS[first].name} Cup`) : '')), [price, setPrice] = useState(String(def.history.to)), [speed, setSpeed] = useState(1), [days, setDays] = useState<number | null>(0), [mine, setMine] = useState<Role | 'none'>('retail'), [more, setMore] = useState(false), [caps, setCaps] = useState<Partial<Record<Role, string>>>({}), [codeOn, setCodeOn] = useState(true), [askOn, setAskOn] = useState(true);
   const p = num(price), bad = name.trim().length < 2 ? 'Give it a name.' : !(p >= 1000 && p <= 200000) ? 'Start price: 1,000 to 2,00,000.' : days == null ? 'Day limit: 1 to 250 market days.' : null, send = (go: boolean) => void onCreate({ ...(on ? { on } : {}), name: name.trim(), price: p, speed: real ? 1 : speed, days: days ?? 0, myRole: mine, codeOn, ask: askOn, go: go || real, caps: Object.fromEntries(Object.entries(caps).filter(([, v]) => v).map(([k, v]) => [k, num(v!)])), timer: pause, ...(alone && !real ? { alone: true } : {}), ...(market !== 'nifty' ? { market, fx: money } : {}), ...(real ? { hours: 'real' } : {}) });
@@ -174,6 +177,7 @@ function Create({ first, names, busy, version, fx, servers, onMarkets, onCreate 
       <TimeChoice fresh now={real ? 'real' : 'own'} timer={pause} alone={version >= 12 ? alone : undefined} def={def} off={newer ? undefined : `NAS100 and Real time come with server version 9. The server on Google is version ${version}.`} busy={busy} onSet={x => { if (x.hours) setReal(x.hours === 'real'); if (x.timer != null) setPause(x.timer); if (x.alone != null) setAlone(x.alone); }} />
       {newer && version < 10 && market === 'nifty' && <p className="note tight">Option prices like the real ones and the larger limits of the roles come with server version 10. The server on Google is version {version}.</p>}
       {real && <p className="note tight">{realNow(def)} It runs from the moment you create it, always at real speed, and does not wait for anybody. The prices are simulated.</p>}
+      {def.index != null && <p className="note tight">Futures and options trade until 15:45 Indian time, as in the real market since 7 December 2026. What expires on a day ends at 15:30.</p>}
       <div className="t-grid"><label className="field">Name<input value={name} maxLength={40} placeholder="e.g. December Cup" onChange={e => setName(e.target.value)} /></label><label className="field">{def.name} starts at<input className="mono" inputMode="numeric" value={price} onChange={e => setPrice(e.target.value.replace(/[^\d,]/g, ''))} /></label></div>
       {money && <p className="note tight ac-money">$1 = ₹{money.rate.toLocaleString('en-IN')} · 1 lot = {money.lot.toLocaleString('en-IN')} contract{money.lot === 1 ? '' : 's'} · margin {money.margin}% · {money.fee ? `commission ${usd(money.fee)} a lot, each way` : 'no commission'} · {money.volume.toLocaleString('en-IN')} contracts a day. <button type="button" className="link-btn" onClick={onMarkets}>Change</button></p>}
       {!real && <div className="ac-speed"><span>Speed</span><div className="seg" role="group" aria-label="Speed">{SPEEDS.map(x => <button type="button" key={x} className={speed === x ? 'on' : ''} aria-pressed={speed === x} onClick={() => setSpeed(x)}>{x}x</button>)}</div><small className="muted">one market day takes {daysTake(speed, def.minutes)}{speed >= 5 ? '; prices move between a click and its fill' : ''}</small></div>}

@@ -33,8 +33,8 @@ import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
 import { REAL_PRICES, REAL_SIZE, REAL_SPREAD, SMART_DEFAULTS } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
-import { CupMenu, MarketMenu } from './MarketMenu';
-import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
+import { CupMenu, MarketMenu, sawNifty } from './MarketMenu';
+import { FX_KEYS, MARKETS, NIFTY_LATE, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar, type Place } from './TopBar';
@@ -129,7 +129,7 @@ const MODE_KEY = 'maarg-mode';
 const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
 /** A new SIM market: smart bots in the size of the real market. */
 const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES, ...REAL_SPREAD } : { ...SMART_DEFAULTS });
-const simOf = (seed: number, m: MarketId, fx?: FxPrefs) => (m === 'nifty' ? new SimSource(seed) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(fx, MARKETS[m]) }));
+const simOf = (seed: number, m: MarketId, fx?: FxPrefs, late?: boolean) => (m === 'nifty' ? (sawNifty(!!late), new SimSource(seed, undefined, null, undefined, late ? { def: NIFTY_LATE } : undefined)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(fx, MARKETS[m]) }));
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
 
 /** What this device had not sent the last time goes on from here (SyncStore.restore). Counted for the user: what he did himself, not where the running market was. */
@@ -187,7 +187,8 @@ async function boot(remote: RemoteStore | null, driveError: string | null, local
   const s = await loadDoc(store, SETTINGS, PATHS.settings);
   const market = marketOf(s.data), w = await loadDoc(store, SIM_WORLD, worldPath(market));
   if (market !== 'nifty') { w.data.market = market; w.data.fx = fxPrefsOf(w.data.fx ?? s.data.fx?.[market], MARKETS[market]); }      // the rate and the rules it starts with stay
-  const src = simOf(w.data.seed, market, w.data.fx);
+  if (w.status === 'new' && market === 'nifty') w.data.late = true;                                                                 // a first market has the hours of today (0.60.0)
+  const src = simOf(w.data.seed, market, w.data.fx, w.data.late);
   src.setCapital(s.data.paper.capital);
   src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
   src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
@@ -798,8 +799,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const newWorld = async (seed: number, prefs?: FxPrefs) => {
     if (multi || rp.src) return;                                 // this market is not the device's own (0.30.0)
     src.pause(); setPlaying(false);
-    const fx = def.id === 'nifty' ? undefined : fxPrefsOf(prefs ?? settings.fx?.[def.id], def), s2 = simOf(seed, def.id, fx); s2.setCapital(settings.paper.capital); s2.setControls(FRESH(def.id));
-    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null, ...(fx ? { market: def.id, fx } : {}) };
+    const fx = def.id === 'nifty' ? undefined : fxPrefsOf(prefs ?? settings.fx?.[def.id], def), late = def.id === 'nifty' || undefined, s2 = simOf(seed, def.id, fx, late); s2.setCapital(settings.paper.capital); s2.setControls(FRESH(def.id));
+    const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null, ...(fx ? { market: def.id, fx } : {}), ...(late ? { late } : {}) };
     await saveDoc(store, SIM_WORLD, savedAt, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setToast({ text: `New simulated ${def.name} started (seed ${seed}).` });
   };
@@ -949,6 +950,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   const mpLabel = multi ? multi.label() : null;            // Multiplayer: the gatekeeper's clock says open or closed
   void mpKey;
+  /** After 15:30 the index stands still, its futures and later options trade on (0.60.0). */
+  const afterIndex = def.index != null && src.mk.isLive() && src.mk.now().m >= def.index;
   const session = multi ? { market: (multi.open ? 'open' : 'closed') as 'open' | 'closed', nextOpen: null, reopensInMs: null } : src.session();
   const vTick = rp.src ? rp.src.tick() : pl ? pl.tick() : rl ? rl.tick() : tick;
   const prev = view.mk.prevClose(), change = (vTick.spot - prev) / prev * 100;
@@ -1033,7 +1036,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       <footer className={'statusbar' + (ws === 'real' || ws === 'past' ? ' only' : '')}>{ws === 'past' ? <><span className="pill past">BACKTEST</span>{pr && <span className="pill sim rp">REPLAY</span>}{pm.src && !atShelf && <span className="mono">{vTick.date} · {vTick.clock}</span>}<span className="muted sb-note">Real candles of the past, from files.{pm.src?.def.options ? ' Option prices are worked out from them.' : ''}{pr ? ' Practice money.' : ''} Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : rr ? <><span className="pill rv">REAL</span><span className="pill sim rp" title="The chart shows the past; real NIFTY goes on behind it">REPLAY</span><span className="mono">{vTick.date} · {vTick.clock}</span><span className="muted sb-note">Real candles of the past, to look and to plan with patches. There is no account in this replay: what an option cost then is not to be had.</span><span className="spacer" /></> : rl ? <><span className="pill rv">REAL</span><span className={'pill ' + (rl.awake ? 'open' : 'closed')}>{rl.awake ? 'Market open' : 'Market closed'}</span><span className="mono">{vTick.date} · {vTick.clock}</span><span className="muted sb-note">Prices of the exchange through {hub?.who ? BROKERS[hub.who].name : 'your broker'}, for you alone. {rl.paper ? 'Orders here are on paper; nothing goes to a broker.' : 'MAARG sends no orders.'} Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : ws === 'real' ? <><span className="muted">Real charts, only to look at. Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : <>
         <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
         {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
-        <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : 'Market open'}</span>
+        <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : afterIndex ? 'Index closed' : 'Market open'}</span>{afterIndex && session.market !== 'closed' && <span className="muted sb-late" title="The index has closed. Futures, and options of later expiries, trade on; what expired today was settled at 15:30.">F&O until {src.mk.clock(src.mk.now().d * src.mk.DAY + src.mk.lenOf(src.mk.now().d) - 1, 60)}</span>}
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
         <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : arena ? (arena.real ? 'Real time' : `Forward time · ${arena.view.speed}x`) : 'Real time (IST)') : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
         {arena && arena.ms !== undefined && multi?.status !== 'error' && <span className="pill open" title="This competition runs on the live server: the time that a message needs to get there and back">Live server{arena.ms == null ? '' : ` · ${arena.ms} ms`}</span>}

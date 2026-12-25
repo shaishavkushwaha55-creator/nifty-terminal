@@ -66,13 +66,13 @@ describe('a market that goes on while nobody is connected', () => {
     for (const alone of [false, true]) {
       const s = server(), t0 = s.S.t; const id = s.ask(boss, { m: { a: 'create', name: 'Night', go: true, timer: false, speed: 1, ...(alone ? { alone: true } : {}) } }).hello.id; s.ask(boss, { c: id, cur: ALL }); s.S.t = t0 + 8 * 3_600_000; let v = s.ask(boss, { c: id, cur: ALL }).view; for (let i = 0; i < 3; i++) { s.S.t += 2500; v = s.ask(boss, { c: id, cur: ALL }).view; }
       const hours = v.G * 3 / 3600; if (alone) { expect(hours).toBeGreaterThan(7.99); expect(hours).toBeLessThan(8.01); } else { expect(hours).toBeGreaterThan(0.24); expect(hours).toBeLessThan(0.26); }
-      if (alone) { s.S.t += 20 * 86_400_000; for (let i = 0; i < 6; i++) { s.S.t += 2500; v = s.ask(boss, { c: id, cur: ALL }).view; } expect(v.G * 3 / 3600).toBeGreaterThan(8 + 5 * 6.25); expect(v.G * 3 / 3600).toBeLessThan(8.6 + 5 * 6.25); expect(JSON.stringify(v.feed)).toMatch(/The market waited \d+ hours: nobody was connected\./); }
+      if (alone) { s.S.t += 20 * 86_400_000; for (let i = 0; i < 6; i++) { s.S.t += 2500; v = s.ask(boss, { c: id, cur: ALL }).view; } expect(v.G * 3 / 3600).toBeGreaterThan(8 + 5 * 6.5); expect(v.G * 3 / 3600).toBeLessThan(8.6 + 5 * 6.5); expect(JSON.stringify(v.feed)).toMatch(/The market waited \d+ hours: nobody was connected\./); }
     }
   }, 60_000);
   it('it can be switched while it runs, and everybody is told', () => { const c = held(IST('2026-12-23', 11)); expect(c.ask(boss, { a: 'conf', alone: true }).ok).toBe(true); expect(news(c)).toBe('From now on the market also goes on while nobody is connected, for up to 5 market days.'); expect(c.h.view(boss, { ...ALL }, c.now)).toMatchObject({ hours: 'own', master: { alone: true, hours: 'own' } }); c.ask(boss, { a: 'conf', alone: false }); expect(c.h.s.conf).not.toHaveProperty('alone'); expect(news(c)).toMatch(/waits again/); });
 });
 
-const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 as const };
+const ALL = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 4 as const };
 function server() {
   let r = 77, n = 0; const log = new Map<string, string>(), cache = new Map<string, string>(), rows = new Map<string, string>(), S = { t: Date.UTC(2026, 11, 22, 15) };
   const disk: Disk = { now: () => S.t, random: () => (r = (r * 1664525 + 1013904223) >>> 0), id: () => 'id' + (1000 + n++), cacheGet: k => cache.get(k) ?? null, cachePut: (k, v) => void cache.set(k, v), cacheAll: ks => Object.fromEntries(ks.map(k => [k, cache.get(k)])), cachePutAll: o => { for (const k in o) cache.set(k, o[k]); }, rowGet: p => rows.get(p) ?? null, rowPut: (p, j) => void rows.set(p, j), logGet: a => log.get(a) ?? null, logPut: (a, v) => { if (v == null) log.delete(a); else log.set(a, v); }, turn: (_w, f) => f() };

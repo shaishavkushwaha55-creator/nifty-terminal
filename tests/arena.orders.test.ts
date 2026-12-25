@@ -67,7 +67,7 @@ describe('leaving a trade', () => {
     }
   });
   it('the Master sets how far from the price an order takes lots', () => {
-    const c = cup(48); c.join(1, 'big'); expect((c.ask(boss, { a: 'conf', range: 0 }) as any).ok).toBe(false); expect((c.ask(boss, { a: 'conf', range: 1 }) as any).ok).toBe(true); const a = c.h.E.bestAsk()!; c.ask(who(1), buy(FUT, 100)); expect(Math.max(...c.A(1).trades[0].fills!.map(f => f[2]))).toBeLessThanOrEqual(a + 1); c.go(5); expect(lots(c)).toBe(100); expect(c.h.view(who(1), { G: -1, ver: -1, fn: 0, bn: -1, mk: 3 }, c.now)!.range).toBe(1);
+    const c = cup(48); c.join(1, 'big'); expect((c.ask(boss, { a: 'conf', range: 0 }) as any).ok).toBe(false); expect((c.ask(boss, { a: 'conf', range: 1 }) as any).ok).toBe(true); const a = c.h.E.bestAsk()!; c.ask(who(1), buy(FUT, 100)); expect(Math.max(...c.A(1).trades[0].fills!.map(f => f[2]))).toBeLessThanOrEqual(a + 1); c.go(5); expect(lots(c)).toBe(100); expect(c.h.view(who(1), { G: -1, ver: -1, fn: 0, bn: -1, mk: 4 }, c.now)!.range).toBe(1);
   });
   it('timer between market days off: the next day opens in the same moment', () => {
     const c = cup(49); expect((c.ask(boss, { a: 'conf', timer: false }) as any).ok).toBe(true); c.go(DAY_STEPS - c.h.step - 1); expect(c.h.step).toBe(DAY_STEPS - 1); c.go(3); expect(c.h.open).toBe(true); expect(c.h.step).toBe(DAY_STEPS + 2); expect(c.h.s.clock.until).toBeNull(); c.ask(boss, { a: 'conf', timer: true }); c.go(DAY_STEPS - 2); expect(c.h.open).toBe(false); c.ask(boss, { a: 'conf', timer: false }); c.go(1); expect(c.h.open).toBe(true);

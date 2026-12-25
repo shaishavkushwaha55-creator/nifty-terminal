@@ -10,6 +10,7 @@ import { loadDoc, saveDoc } from '../../core/storage/docs';
 import type { ClosedTrade } from '../../core/data/SimSource';
 import { askArena, type Hello } from '../../core/arena/ArenaFeed';
 import type { PastItem } from '../../core/arena/keeper';
+import { SCREEN } from '../../core/arena/world';
 import { cupStamp, pastDays, pastKey, pastTrades, type PastRecord } from '../../core/arena/past';
 import { journalPrefix, plannedStops, worldKey, type JournalEntryV1 } from '../../core/journal';
 import { MARKETS, type MarketId } from '../../core/markets';
@@ -149,7 +150,7 @@ export function useCups(store: Store, gate: Gateway | null, uid: string, open: b
   }, [open, gate, D.loaded, store, uid]); // eslint-disable-line react-hooks/exhaustive-deps
   const refresh = useCallback(async (id: string) => {
     if (!gate) return 'Sign in first.'; const had = D.now.current[cupsPrefix + id];
-    const r = await askArena(gate, { c: id, cur: { G: had ? -2 : -1, ver: -1, fn: 1e9, bn: -1, cid: 0, mk: 3, ...(had ? { quick: true } : {}) } }) as unknown as { view?: { name: string; mp?: { hseed: number; created: number; start: string; market?: MarketId; fx?: { rate: number } }; fx?: { rate: number }; acct?: { state: { closed: PastRecord['accounts'][number]['closed'] } } } | null };
+    const r = await askArena(gate, { c: id, cur: { G: had ? -2 : -1, ver: -1, fn: 1e9, bn: -1, cid: 0, mk: SCREEN, ...(had ? { quick: true } : {}) } }) as unknown as { view?: { name: string; mp?: { hseed: number; created: number; start: string; market?: MarketId; fx?: { rate: number } }; fx?: { rate: number }; acct?: { state: { closed: PastRecord['accounts'][number]['closed'] } } } | null };
     const v = r.view, mp = v?.mp; if (!v?.acct || (!had && !mp)) return 'No trades of yours there.'; const market = had?.market ?? mp!.market ?? 'nifty', rec = { id, name: v.name, market: market === 'nifty' ? undefined : market, fx: v.fx ?? mp?.fx, created: had?.created ?? mp!.created, ended: 0, start: mp?.start, accounts: [{ uid, closed: v.acct.state.closed }] } as PastRecord, trades = pastTrades(rec, uid);
     await D.save(cupsPrefix + id, { id, name: v.name, market, wk: had?.wk || worldKey(mp!.hseed, cupStamp(id)), created: rec.created, ended: null, trades, stops: had?.stops ?? {}, exp: { ...had?.exp, ...(mp ? pastDays(rec, trades) : {}) }, at: Date.now() }); return '';
   }, [gate, uid, D]);

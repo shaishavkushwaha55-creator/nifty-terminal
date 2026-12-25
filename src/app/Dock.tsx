@@ -70,7 +70,7 @@ interface Props {
 }
 
 /** "09:15 to 15:30 (Kolkata)": the session on the market's day, in the player's time zone (0.39.0). */
-const hours = (src: SimSource) => { const mk = src.mk, g = mk.now().d * mk.DAY; return `${mk.clock(g)} to ${mk.clock(g + mk.DAY - 1, 60)} (${cityOf(shownZone())})`; };
+const hours = (src: SimSource) => { const mk = src.mk, d = mk.now().d, g = d * mk.DAY; return `${mk.clock(g)} to ${mk.clock(g + mk.lenOf(d) - 1, 60)} (${cityOf(shownZone())})`; };
 export function Dock({ xray, tickKey, src, chain, tick, seed, steps, speed, playing, canTrade, onKind, onTraded, chargesInPnl, onCharges, ds, dsVersion, selDrawing, onSelDrawing, tf, onPick, ticket, risk, multi, dayLimits, replay, following, marks, openTab, arena: feed = null, onAskRole, wide = null, autoPatch, onMoney }: Props) {
   const name = src.def.name, chainOf = src.def.options;                 // a market without options has no chain (0.43.0)
   const arena = replay ? null : feed, desk = !!arena?.hello?.me && ROLES[arena.hello.me.role].tools.length > 0;

@@ -9,13 +9,13 @@ import { SimSource } from '../data/SimSource';
 import type { TapeEngine } from '../mp/TapeEngine';
 import { accountToLocal, instToServer, type FeedStatus } from '../mp/MultiFeed';
 import { decodeSteps } from '../mp/tape';
-import { MARKETS, dayAt, openMs, openNow, type FxPrefs, type MarketId } from '../markets';
+import { MARKETS, dayAt, defOfCup, openMs, openNow, type FxPrefs, type MarketId } from '../markets';
 import { WD, cityOf, clockText, dateText, shownZone, wallOf, zoneText } from '../time';
 import { SPC } from './engine';
 import { openHeat } from './flow';
 import { historyEnd, tapeFor } from './history';
 import type { VolNews } from './prices';
-import { worldOf, type World } from './world';
+import { SCREEN, worldOf, type World } from './world';
 import type { Adv } from './advanced';
 import type { Closed, Feed, Order, Reply, Row, Status, Tools } from './host';
 import { largestOrder, rolesOf, type Control, type Role } from './rules';
@@ -23,10 +23,10 @@ import type { Controls } from './engine';
 
 /** 'own': Forward time, the market stays open. 'real': Real time, it opens and closes with the real market. 'then': Forward time to the close of this market day, then Real time (0.48.0). */
 export type TimeKind = 'own' | 'then' | 'real';
-export interface Hello { id: string; name: string; /** it runs on the live server (0.49.0) */ live?: true; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; /** 0.44.0: the market it is played in (absent: a server from before, NIFTY); hours 'real': it opens and closes with the real market, `until`: when it opens again */ market?: MarketId; /** NIFTY since 0.46.0 (host.ts: Conf) */ gen?: 2 | 3 | 4; hours?: 'real'; until?: number | null; /** Real time begins after the market day that is running (0.48.0) */ then?: 'real'; me: { role: Role; cap?: number; want?: Role | null; wind?: boolean; /** an admin of it: what the Master handed to him (0.56.0) */ adm?: Control[] } | null; asked: Role | null; out: string | null; /** the Master, and an admin who answers them: requests waiting */ asks?: number }
+export interface Hello { id: string; name: string; /** it runs on the live server (0.49.0) */ live?: true; st: Status; ended: number | null; players: number; ask: boolean; codeOn: boolean; speed: number; days: number; day: number; /** 0.44.0: the market it is played in (absent: a server from before, NIFTY); hours 'real': it opens and closes with the real market, `until`: when it opens again */ market?: MarketId; /** NIFTY since 0.46.0 (host.ts: Conf) */ gen?: 2 | 3 | 4 | 5; hours?: 'real'; until?: number | null; /** Real time begins after the market day that is running (0.48.0) */ then?: 'real'; me: { role: Role; cap?: number; want?: Role | null; wind?: boolean; /** an admin of it: what the Master handed to him (0.56.0) */ adm?: Control[] } | null; asked: Role | null; out: string | null; /** the Master, and an admin who answers them: requests waiting */ asks?: number }
 /** A request that an admin can answer: to join, or (inside) for another role. */
 export interface Waiting { uid: string; name: string; lid: string; role: Role; was?: number; inside?: true }
-export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number; /** 0.44.0, absent: NIFTY, opened by the Master */ market?: MarketId; fx?: FxPrefs; hours?: 'real'; /** 0.46.0: option prices and roles since then */ gen?: 2 | 3 | 4 }
+export interface ArenaPublic { id: string; name: string; start: string; price0: number; lot: number; hseed: number; created: number; /** 0.44.0, absent: NIFTY, opened by the Master */ market?: MarketId; fx?: FxPrefs; hours?: 'real'; /** 0.46.0: option prices and roles since then */ gen?: 2 | 3 | 4 | 5 }
 export interface Balance { cash: number; free: number; need: number; equity: number; /** futures lots a large role may still take at market (null: no limit) */ take: number | null; /** a control role that has not traded: why its controls are locked */ lock: string | null }
 export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; /** the role was taken back, positions are still open (0.37.0) */ wind?: boolean; adm?: Control[]; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
 export interface MasterView { /** this server knows admins (0.56.0) */ admins?: true; code: string; codeOn: boolean; ask: boolean; days: number; /** 0.36.0: prices a market order takes at once; a minute's break between two market days */ range?: number; /** the charges now (0.41.0) */ rates?: ChargeRates; /** ₹ crore on an average day (0.42.0) */ vol?: { fut: number; opt: number }; /** … or in another market its money, commission and contracts a day (0.44.0) */ fx?: FxPrefs; timer?: boolean; /** 0.48.0: it goes on while nobody is connected; and its time, which can be changed */ alone?: boolean; hours?: TimeKind; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
@@ -36,7 +36,7 @@ export interface View { id: string; name: string; /** the money, commission and 
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null; /** every competition that this person can see (0.47.0); an older server knows one */ cups: Hello[] }
 
 /** A competition that follows the real market, while that is closed, or while it still waits for its first opening. The calendar says it too, not only the last answer: a page that only shows the sign asks rarely. */
-export const resting = (h: Hello, now = Date.now()) => h.st === 'live' && h.hours === 'real' && ((h.until ?? 0) > now || !openNow(MARKETS[h.market ?? 'nifty'], now));
+export const resting = (h: Hello, now = Date.now()) => h.st === 'live' && h.hours === 'real' && ((h.until ?? 0) > now || !openNow(defOfCup(h), now));
 /** The server speaks of a pause; on the screens it is the market that closes and opens (0.33.1). One place for the words. */
 export const WORDS: Record<string, string> = {
   'The Master paused the competition.': 'The Master closed the market.', 'The competition goes on.': 'The market is open again.',
@@ -47,7 +47,7 @@ export const WORDS: Record<string, string> = {
 /** Prices in the server's sentences get their comma: 24,085.97. */
 const say = (t: string) => WORDS[t] ?? t.replace(/(^|[^\d.,])(\d{2})(\d{3}\.\d\d)(?!\d)/g, '$1$2,$3');
 /** Answers name times in the market's own zone; here they become this player's (0.45.0). The news keeps the market's times until it is shown (newsText): he may change his zone. */
-const spoken = <T extends Answer>(r: T): T => { const def = MARKETS[r.hello?.market ?? 'nifty']; if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r; };
+const spoken = <T extends Answer>(r: T): T => { const def = defOfCup(r.hello ?? {}); if (r.r?.msg) r.r.msg = zoneText(say(r.r.msg), def.zone, dayAt(def, Date.now())); for (const f of r.view?.feed ?? []) f.text = say(f.text); return r; };
 type Full = Answer & Record<string, unknown>;
 /** The competitions of both servers: those on Google, and those on the live server (from itself while this screen is connected, else as it told Google last). */
 export function both(gate: Gateway, google: Hello[] | null = null): Hello[] { const L = gate.live; if (google) { gate.cups = google; if (L) L.stamp++; } const G = gate.cups; return [...G.filter(h => !h.live), ...(L && L.state === 'on' ? L.cups.map(h => ({ ...h, live: true as const })) : G.filter(h => h.live))]; }
@@ -95,7 +95,7 @@ export class ArenaFeed {
   onEnd: () => void = () => undefined;
   /** The market of the competition: its hours, and how the server counts sizes there. */
   readonly W: World; private D: number;
-  private cur: { G: number; ver: number; fn: number; bn: number; cid: number; F: number; mk: 3; bk?: string; ch?: number } = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1, mk: 3 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
+  private cur: { G: number; ver: number; fn: number; bn: number; cid: number; F: number; mk: typeof SCREEN; bk?: string; ch?: number } = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1, mk: SCREEN }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
   private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private busy = false; private per = 0; private due = 0;
 
   /** The line to the live server, for a competition that runs there (0.49.0). */
@@ -116,8 +116,8 @@ export class ArenaFeed {
   }
   /** Loads the whole market of the competition this person is in. */
   static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string): Promise<ArenaFeed | null> {
-    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: 3 } }); if (!r.view?.mp) return null; const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
-    return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices, spread: worldOf(mp).spread }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : undefined), mp, device, uid, r);
+    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: SCREEN } }); if (!r.view?.mp) return null; const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
+    return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices, spread: worldOf(mp).spread }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : defOfCup(mp).index ? { def: defOfCup(mp) } : undefined), mp, device, uid, r);
   }
   get name() { return this.view.name; }
   /** It runs on the live server: milliseconds to there and back (null: not measured yet); undefined: it runs on Google. */

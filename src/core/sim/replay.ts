@@ -160,9 +160,11 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const A: any = newAccount(o.lot || mk.A.lot || 65, o.capital, mk.A.fx ? { ...mk.A.fx } : undefined);
   /** The replay's trading day, with the year: replays of different years never mix. */
   const dayStamp = () => { if (R.stampAt) return R.stampAt(M[i].g).slice(0, -6); const d = now().date; return `${dlabel(now().d)} '${String(d.getFullYear()).slice(2)}`; };
+  /** The minute with which the options of a day end: its last one, or the one before 15:30 where futures and later options trade on (0.60.0). */
+  const INDEX = mk.INDEX ?? DAY, ends = (j: number) => end(j) || M[j].m === INDEX - 1;
   /** An order placed between candles is stamped with the clock (10:35 after the 10:34 minute); a fill inside a minute with that minute. */
   const stamp = () => (R.stampAt ? R.stampAt(M[i].g, px == null ? 1 : 0) : dayStamp() + ' ' + hhmm(now().m + (px == null ? 1 : 0)));
-  const view: PaperMarket = { spot, quote: (x: any) => quote(x), range, T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true };
+  const view: PaperMarket = { spot, quote: (x: any) => quote(x), range, T, stamp, utc: () => mk.utc(M[i].g) + (px == null ? 60_000 : 0), cursor: () => M[i].g, iname: mk.iname, strict: true, over: exp => { const n = now(); return n.d > exp || n.m >= INDEX || (px == null && ends(i)); } };
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) mark(); return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;
@@ -205,7 +207,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     return true;
   }
   /** The end of minute i: its close, and expiry at the end of a day. */
-  function close_() { finish(); const v = A.ver; if (watch() || (end(i) && holds())) heed(M[i].c, M[i].c); if (A.ver !== v) mark(); }
+  function close_() { finish(); const v = A.ver; if (watch() || (ends(i) && holds())) heed(M[i].c, M[i].c); if (A.ver !== v) mark(); }
   /** Shows the minutes up to index j (never past the market's last finished minute), playing every order and expiry on the way. */
   function forward(j: number): number {
     j = clamp(j); halt = false;
