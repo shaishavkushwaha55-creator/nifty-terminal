@@ -74,6 +74,10 @@ export interface SimFns {
   clusters(range: number): { side: number; q: number; ext: number } | null;
   hfLevels(): { p: number; side: number; why: string; score?: number }[];
   cmd(name: string, a: number): string | null;
+  // [device: kept.ts (0.66.0)
+  /** What the engine knows beside this state: to be read when a day has closed, and put back when the market is opened again. brk: what a stop of a breakout trader does when it is hit. */
+  inside?: { get(): number[]; set(v: number[]): void; brk(st: StopOrder): void };
+  // device]
 }
 
 export interface SimState {
@@ -575,6 +579,9 @@ export function makeSim(seed: number, opts?: { start?: number; market?: EngineMa
   }
   const toClose = () => { const r = S.step % S.SPC; return S.over || !S.step ? X.len(S.step ? S.dayN + 1 : 0) * S.SPC : (X.len(S.dayN) - minute) * S.SPC + (r ? S.SPC - r : 0); };
   S.fn = { step, toClose, market, limit, addStop, cancel, cancelStop, cancelWhere, bestBid, bestAsk, pnl, clock, bs, fmt, clusters, hfLevels, cmd };
+  // [device: kept.ts (0.66.0). A new number that the engine carries from step to step belongs in this list (tests/kept.test.ts finds one that is missing)
+  S.fn.inside = { get: () => [rs, U, sold, due, shove, B, minute, today, hot, size, sized], set: v => { [rs, U, sold, due, shove, B, minute, today, hot, size, sized] = v; }, brk: rtBreakout };
+  // device]
   (['mm', 'hf', 'rt', 'nz'] as Owner[]).forEach(o => S.day0[o] = 0);
   return S;
 }

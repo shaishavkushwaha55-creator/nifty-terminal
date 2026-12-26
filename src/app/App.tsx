@@ -2,39 +2,35 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { askRates, keptRates, moneyKey, moneyText, showMoney } from '../core/money';
 import { type ClosedTrade, SimSource } from '../core/data/SimSource';
 import type { Tick } from '../core/data/DataSource';
-import { MemoryStore, openBestStore, type Store } from '../core/storage/Store';
 import { SheetStore, type McpLike } from '../core/storage/SheetStore';
-import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type RemoteStore, type SyncState } from '../core/storage/SyncStore';
-import { BrowserOutbox, type Outbox } from '../core/storage/Outbox';
+import { SyncStore, LOCK_PATH, LOCK_STALE_MS, errText, type Lock, type SyncState } from '../core/storage/SyncStore';
 import { Seat } from '../core/seat';
 import { saveSign } from './saveSign';
-import { LiveSync, type LiveChange, type LiveStatus } from '../core/storage/LiveSync';
-import { Gateway, GatewayStore, clearLogin, gatewayLink, readLogin, saveLogin, whoAmI, type Profile, type SavedLogin } from '../core/storage/Gateway';
+import type { LiveChange, LiveStatus } from '../core/storage/LiveSync';
+import { clearLogin, gatewayLink, readLogin, saveLogin, type Gateway, type Profile, type SavedLogin } from '../core/storage/Gateway';
 import { MasterControl } from './MasterControl';
 import { ModeDialog, type MultiStatus } from './ModeDialog';
-import { TapeEngine } from '../core/mp/TapeEngine';
-import { MultiFeed, type MpPublic } from '../core/mp/MultiFeed';
-import { ArenaFeed, askArena, askBoth, both, sendArena, type Hello } from '../core/arena/ArenaFeed';
-import { canOpen, isNews, pickCup, saveCup, savedCup, savedLive } from '../core/arena/cups';
+import type { MpPublic } from '../core/mp/MultiFeed';
+import { askArena, type Hello } from '../core/arena/ArenaFeed';
+import { canOpen, isNews, pickCup, saveCup, savedCup } from '../core/arena/cups';
 import { AWAY } from '../core/live/LiveLink';
 import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
 import { CupTime } from './TimeChoice';
-import { cupStamp } from '../core/arena/past';
 import { inviteFrom } from './Invites';
 import { ImportTools } from './ImportTools';
 import { mergePack, packCode, packFrom, packIn, packOf, readPack, type PackParts, type ToolPack } from '../chart/toolpack';
-import { tradingBefore } from '../core/mp/tape';
 import { MpBoardStrip } from './MpBoard';
 import { limitsOf } from '../core/calc/guard';
 import { Login } from './Login';
 import { DRIVE } from '../core/storage/driveConfig';
 import { exportAll, importAll, keepDoc, loadDoc, saveDoc, type BackupFile } from '../core/storage/docs';
 import { PATHS, SETTINGS, SIM_LIVE, SIM_WORLD, breakMsOf, worldPath, type ReplayDoc, type SettingsV2, type SimLive, type SimWorldV2 } from '../core/storage/schemas';
-import { REAL_PRICES, REAL_SIZE, REAL_SPREAD, SMART_DEFAULTS } from '../core/sim/lab';
+import { REAL_PRICES, REAL_SIZE, REAL_SPREAD } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
-import { CupMenu, MarketMenu, sawNifty } from './MarketMenu';
-import { FX_KEYS, MARKETS, defOf, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
+import { CupMenu, MarketMenu } from './MarketMenu';
+import { AS_TODAY, FRESH, Visit, marketOf, openInClaude, simOf, type Boot, type MarketMode } from './visit';
+import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
 import { TopBar, type Place } from './TopBar';
@@ -117,57 +113,13 @@ const iso10 = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padSta
 
 import { clockTime, f2, speedLabel } from './format';
 
-interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; src: SimSource; notice: string | null; drive: string | null;
-  /** How many changes of the last visit had not reached Google Drive: they were on this device and go up now (0.33.0). */
-  late?: number;
-  /** Multiplayer (0.21.0): the shared market from the gatekeeper; null in the private Sim market. */
-  multi?: MultiFeed | ArenaFeed | null }
-/** Which market this device shows: the private simulator or the shared Multiplayer market (remembered per device). */
-export type MarketMode = 'sim' | 'multi';
 /** How the other tab is called where another device would have its name. */
 const TAB = 'another tab of this browser';
 const MODE_KEY = 'maarg-mode';
-/** Which market SIM shows (0.43.0): saved with the settings, so every device opens the same one. */
-const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
-/** A new SIM market: smart bots in the size of the real market. */
-const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES, ...REAL_SPREAD } : { ...SMART_DEFAULTS });
-const simOf = (seed: number, m: MarketId, w: Pick<SimWorldV2, 'fx' | 'late' | 'mean'>) => (m === 'nifty' ? (sawNifty(!!w.late), new SimSource(seed, undefined, null, undefined, w.late ? { def: defOf(m, w.late, w.mean) } : undefined)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(w.fx, MARKETS[m]) }));
-/** A NIFTY market that begins now has the hours of today (0.60.0) and the settlement of the exchange (0.62.0). One that runs keeps what it began with. */
-const AS_TODAY: Pick<SimWorldV2, 'late' | 'mean'> = { late: true, mean: true };
 const readMode = (): MarketMode => { try { return localStorage.getItem(MODE_KEY) === 'multi' ? 'multi' : 'sim'; } catch { return 'sim'; } };
-
-/** What this device had not sent the last time goes on from here (SyncStore.restore). Counted for the user: what he did himself, not where the running market was, and not what he did seconds ago:
- *  whoever reloads the page right after a step of a replay had this message over its buttons each time (0.64.0). */
-const JUST_NOW = 20_000;
-async function takeBack(store: SyncStore): Promise<number> {
-  const worlds = (Object.keys(MARKETS) as MarketId[]).map(worldPath), account = async (from: Store, path: string) => { const st = (await from.get<SimWorldV2>(path))?.data.paper?.state as { nid?: number; cid?: number; pos?: unknown; orders?: unknown } | undefined; return st ? JSON.stringify([st.nid, st.cid, st.pos, st.orders]) : ''; };
-  const before = await Promise.all(worlds.map(p => account(store.remote, p))), up = await store.restore(deviceId()), waited = async (p: string) => !(Date.now() - Date.parse((await store.local.get(p))?.savedAt ?? '') < JUST_NOW); let n = 0;
-  for (const p of up) if (!p.startsWith('sim/') && await waited(p)) n++;
-  for (const [i, p] of worlds.entries()) if (up.includes(p) && before[i] !== await account(store.local, p) && await waited(p)) n++; return n;
-}
-/** Multiplayer: the same settings and drawings store, the shared market from the gatekeeper, nothing saved as a world. */
-async function bootMulti(remote: GatewayStore, gate: Gateway, mp: MpPublic, box: Outbox | null): Promise<Boot> {
-  const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store);
-  const s = await loadDoc(store, SETTINGS, PATHS.settings);
-  const eng = new TapeEngine(mp.price0);
-  const [y, m, d] = tradingBefore(mp.start).split('-').map(Number);
-  const src = new SimSource(mp.hseed, undefined, { engine: eng, histEnd: new Date(y, m - 1, d), endPrice: mp.price0 });
-  src.setCapital(mp.capital);
-  const feed = new MultiFeed(gate, eng, src, mp, deviceId());
-  await feed.load();
-  const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: mp.hseed, createdAt: 'mp-' + mp.created, steps: 0, actions: [] };
-  return { store, settings: s.data, world, src, notice: null, drive: null, multi: feed, late };
-}
-/** A competition with a live market (0.30.0); null when this person is not in it. */
-async function bootArena(remote: GatewayStore, gate: Gateway, uid: string, box: Outbox | null, id: string): Promise<Boot | null> {
-  const feed = await ArenaFeed.open(gate, deviceId(), uid, id); if (!feed) return null;
-  const store = new SyncStore(new MemoryStore(), remote, box), late = await takeBack(store), s = await loadDoc(store, SETTINGS, PATHS.settings);
-  const world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: cupStamp(feed.mp.id), steps: 0, actions: [] };
-  return { store, settings: s.data, world, src: feed.src, notice: null, drive: null, multi: feed, late };
-}
-/** The older kind of Multiplayer market (0.21.0: the real Indian clock, NIFTY only, a small volume) opens when it is asked for in the Markets window, for this visit only, or when there is no competition at all (0.47.1).
+/** The older kind of Multiplayer market (0.21.0: the real Indian clock, NIFTY only, a small volume) opens when it is asked for in the Markets window, for this visit only, or when there is no competition at all (0.47.1: visit.ts).
  *  Before, a browser remembered it, and it also came up without a word when Google did not say which competitions run: MULTI showed a closed market while a competition was open. */
-let olderNow = false; try { localStorage.removeItem('maarg-older'); } catch { /* nothing was kept */ }
+try { localStorage.removeItem('maarg-older'); } catch { /* nothing was kept */ }
 /** Website version: who is signed in on this device. */
 export interface Account { id: string; gate: Gateway; signOut: (message?: string) => void;
   /** Sends everything to Google Drive now (before signing out); gives how many changes did not get there. */
@@ -187,27 +139,7 @@ async function connectDrive(): Promise<{ sheet: SheetStore } | { error: string }
   try { await sheet.load(); return { sheet }; } catch (e) { return { error: errText(e) }; }
 }
 
-/** local: this device's copy. The website keeps only what Drive does not have yet (box); inside Claude there is a whole copy in the browser. */
-async function boot(remote: RemoteStore | null, driveError: string | null, local?: Store, box: Outbox | null = null): Promise<Boot> {
-  const here = local ?? await openBestStore();
-  const store: Store = remote ? new SyncStore(here, remote, box) : here, late = store instanceof SyncStore ? await takeBack(store) : 0;
-  const s = await loadDoc(store, SETTINGS, PATHS.settings);
-  const market = marketOf(s.data), w = await loadDoc(store, SIM_WORLD, worldPath(market));
-  if (market !== 'nifty') { w.data.market = market; w.data.fx = fxPrefsOf(w.data.fx ?? s.data.fx?.[market], MARKETS[market]); }      // the rate and the rules it starts with stay
-  if (w.status === 'new' && market === 'nifty') Object.assign(w.data, AS_TODAY);
-  const src = simOf(w.data.seed, market, w.data);
-  src.setCapital(s.data.paper.capital);
-  src.replay(w.data.steps, w.data.actions || []);                    // same seed + same recorded actions = same market
-  src.restorePaper(w.data.paper);                                    // paper positions, orders and closed trades
-  const { data: at } = await loadDoc(store, SIM_LIVE, PATHS.live);    // the market is saved whole every few seconds, where it is much more often: on from there (0.33.0)
-  if (at.k === worldKey(w.data.seed, w.data.createdAt) && at.a === src.actions.length) src.catchUp(at.steps);
-  if (!src.actions.length) src.setControls(FRESH(market));   // a new market starts with smart bots, in the size of the real one
-  let notice: string | null = null;
-  if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
-  if (s.status === 'newer' || w.status === 'newer') notice = 'Some saved data was created by a newer version of the terminal. It is shown read-only and will not be overwritten.';
-  return { store, settings: s.data, world: { ...w.data, steps: src.steps, actions: src.actions }, src, notice, drive: driveError, late };
-}
-
+const lateText = (n: number) => `${n === 1 ? '1 change' : n + ' changes'} from your last visit had not reached Google Drive. ${n === 1 ? 'It was' : 'They were'} safe on this device and ${n === 1 ? 'goes' : 'go'} there now.`;
 /** The terminal was already on the screen in this visit: what a change of the market takes along is not "from your last visit" (0.43.0). */
 let visited = false;
 /** This tab's seat at the SIM market of the signed-in person (0.33.1): it stays through a restart of the market, and is given back in Multiplayer and at signing out. */
@@ -226,53 +158,39 @@ function SiteApp() {
   const [acct, setAcct] = useState<Omit<Account, 'profile' | 'setProfile'> | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const account = useMemo<Account | null>(() => (acct && profile ? { ...acct, profile, setProfile } : null), [acct, profile]);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null), [silent, setSilent] = useState<string | null>(null);      // silent: the screen comes from this device, and Google does not answer (0.66.0)
   const [run, setRun] = useState(0);
-  const [mode, setModeState] = useState<MarketMode>(readMode);
+  const [mode, setModeState] = useState<MarketMode>(readMode), modeNow = useRef(mode);
   const [mpInfo, setMpInfo] = useState<MpPublic | null>(null);          // a Multiplayer market is running (gatekeeper 3 with 0.21)
   const [cups, setCups] = useState<Hello[]>([]), [cup, setCup] = useState(savedCup), wanted = useRef(cup); wanted.current = cup;      // the competitions with a live market (gatekeeper 4, 0.30.0; several at a time since 0.47.0), and the chosen one
   const joinCode = useRef('');                                          // typed at the registration
-  const open = useRef(b); open.current = b; const hub = useRef<RealHub | null>(null), past = useRef<PastHub | null>(null);      // the owner's broker (0.57.0) and the market data for backtests (0.59.0): they go on when he changes from SIM to a competition
-  const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } setModeState(m); };
+  const hub = useRef<RealHub | null>(null), past = useRef<PastHub | null>(null);      // the owner's broker (0.57.0) and the market data for backtests (0.59.0): they go on when he changes from SIM to a competition
+  const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } modeNow.current = m; setModeState(m); };
   const label = useMemo(deviceLabel, []), fresh = useRef(false);            // just registered: the competition window opens once
+  // one visit from the sign-in on (0.66.0, visit.ts): it goes on when he changes between SIM and MULTI. n: every market on the screen has its number; turn: only the last way counts
+  const visit = useRef<Visit | null>(null), turn = useRef(0), [n, setN] = useState(0);
+  const put = (v: Visit, x: Boot) => { v.now = x; v.started = true; if (v.invited) fresh.current = true; if (v.wanted !== wanted.current) setCup(v.wanted); setMpInfo(v.mp); setCups(v.list); setErr(null); setB(x); setN(k => k + 1); };
+  const signOut = useCallback((m?: string) => {
+    const v = visit.current; turn.current++; visit.current = null; hub.current?.end(); hub.current = null; past.current?.end(); past.current = null; seat?.leave(); clearLogin(); toTrade(); forgetOpen(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
+    void v?.leave().then(left => { if (left) setMsg(`${m ? m + ' ' : ''}${left === 1 ? 'One change that' : left + ' changes that'} had not reached Google Drive ${left === 1 ? 'was' : 'were'} removed from this device.`); }).catch(() => undefined);
+  }, []);
+  const failed = (e: unknown) => { if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message); else { if (visit.current) setCups(visit.current.list); setB(null); setErr((e as Error).message || String(e)); } };      // the list: another competition can be opened from there
   useEffect(() => {
-    if (!login) return;
-    let live = true; setB(null); setErr(null);
-    const gate = new Gateway(login.url, login.token), boxed = BrowserOutbox.open(login.id); gate.onLive = l => { l.onCups = () => { if (live) setCups(both(gate)); }; };
-    const syncNow = () => (open.current?.store instanceof SyncStore ? open.current.store : null);
-    const signOut = (m?: string) => {
-      syncNow()?.stop(); gate.live?.close(); hub.current?.end(); hub.current = null; past.current?.end(); past.current = null; seat?.leave(); clearLogin(); toTrade(); forgetOpen(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
-      void boxed.then(async box => {                                    // after signing out this device holds nothing of the account
-        if (!box) return; const left = (await box.all()).filter(x => !/^sim\/live/.test(x.path)).length; await box.clear();
-        if (left) setMsg(`${m ? m + ' ' : ''}${left === 1 ? 'One change that' : left + ' changes that'} had not reached Google Drive ${left === 1 ? 'was' : 'were'} removed from this device.`);
-      }).catch(() => undefined);
-    };
-    const settle = async () => (await syncNow()?.settle()) ?? 0;
-    (async () => {
-      const remote = new GatewayStore(gate, deviceId());
-      // asked at the same time (0.30.0): Google needs one to two seconds for each answer
-      const who = whoAmI(gate, login.id).catch((e): Profile => { if ((e as { code?: string }).code !== 'bad_request') throw e;      /* only a gatekeeper that does not know the question is an old one (0.47.1; before, a broken connection counted too) */ return { id: login.id, uid: 'admin', name: login.id, role: 'admin', version: 2, mustChange: false }; });
-      const which = async (): Promise<Hello[] | null> => { for (let go = 0; ; go++) try { return await askBoth(gate, 20_000, mode === 'multi' ? 8_000 : 3_000); } catch (e) { const c = (e as { code?: string }).code; if (c === 'signed_out') throw e; if (c === 'bad_request') return []; if (go || mode !== 'multi') return null; } };      // null: Google did not say
-      const soon = <T,>(p: Promise<T>, other: T) => (mode === 'multi' ? p : Promise.race([p, new Promise<T>(r => setTimeout(() => r(other), 6_000))]));      // SIM does not wait for what only MULTI needs
-      const older = soon(gate.call<{ mp: MpPublic | null }>('mpInfo', {}, 20_000).then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), null), newer = soon(joinCode.current ? sendArena(gate, { a: 'join', code: joinCode.current }).then(r => { if (r.r?.ok && r.hello) { saveCup(r.hello.id, r.hello.live); wanted.current = r.hello.id; setCup(r.hello.id); } return r.cups; }).catch(which) : which(), null);
-      const [, prof, mp0, list0, box] = await Promise.all([remote.load(), who, older, newer, boxed]), mp = prof.version >= 3 ? mp0 : null, list = list0 ?? [], h = pickCup(list, wanted.current), runs = !!h && h.st !== 'ended';
-      remote.many = prof.version >= 4;
-      let res: Boot | null = null, behind = false;
-      if (mode === 'multi') {
-        if (!list0 && !(mp && olderNow)) throw new Error('Google did not say which competitions run. This happens now and then; the market itself goes on.');
-        if (!olderNow && gate.live?.state !== 'on' && (h?.live || (savedLive(wanted.current) && !list.some(x => x.id === wanted.current)))) { if (live) setCups(list); throw new Error(AWAY); }      // the chosen one runs there: another competition must not open in its place without a word
-        if (canOpen(h, prof.role === 'admin') && !(mp && olderNow)) { res = await bootArena(remote, gate, prof.uid, box, h!.id); behind = !res; }
-        if (!res && mp && (olderNow || !runs)) res = await bootMulti(remote, gate, mp, box); else if (!res && runs && !behind) fresh.current = true;      // not in it yet: the window to join it comes up, over the own SIM market
-      }
-      res ??= await boot(remote, null, new MemoryStore(), box); if (behind) res.notice = `${h!.name} cannot be shown: this page is older than the server. Refresh it (Ctrl + F5). Until then this is your own SIM market.`;      // 0.46.0: the server gives no picture to a page that would show other prices
-      if (live) { if (prof.role === 'admin' && prof.version >= 13) hub.current ??= new RealHub(gate); past.current ??= PastHub.of(gate, login.id, { small: smallDevice() }); setAcct({ id: login.id, gate, signOut, settle }); setProfile(prof); setMpInfo(mp); setCups(list); setB(res); } else if (res.store instanceof SyncStore) res.store.retire();       // another market was chosen meanwhile
-    })().catch(e => {
-      if (!live) return;
-      if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message);
-      else setErr((e as Error).message || String(e));
-    });
-    return () => { live = false; gate.live?.close(); };
-  }, [login, run, mode]);
+    if (!login) return; const my = ++turn.current, older = visit.current?.older ?? false; setB(null); setErr(null); visit.current?.end();
+    const v = visit.current = new Visit(login, deviceId(), roomFor(), setCups); v.wanted = wanted.current; v.older = older; v.onSilent = why => { if (visit.current === v) setSilent(why); }; setSilent(null); v.onLong = async () => { if (visit.current !== v) return; setB(null); await new Promise<void>(r => { const t = setTimeout(r, 150); requestAnimationFrame(() => setTimeout(() => { clearTimeout(t); r(); }, 0)); }); };
+    const known = () => { const prof = v.profile!; if (prof.role === 'admin' && prof.version >= 13) hub.current ??= new RealHub(v.gate); setProfile(prof); };
+    v.start(modeNow.current, joinCode.current, !location.hash).then(x => {      // a link with a code or with tools in it: the terminal waits for Google, and then looks at it
+      if (my !== turn.current) return; known(); past.current ??= PastHub.of(v.gate, login.id, { small: smallDevice() }); setAcct({ id: login.id, gate: v.gate, signOut, settle: () => v.settle() }); put(v, x);
+      x.early?.then(() => { if (visit.current !== v) return; known(); setMpInfo(v.mp); setCups(v.list); }, e => { if (visit.current === v) failed(e); });
+    }).catch(e => { if (my === turn.current) failed(e); });
+  }, [login, run]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Another market comes on the screen, or this one once more (anew). What is here already is there at once; else the sign "Opening…" comes after a moment. */
+  const go = (m: MarketMode, anew = false) => {
+    const v = visit.current; setMode(m); if (!v?.started) { setRun(r => r + 1); return; } const my = ++turn.current, wait = setTimeout(() => { if (my === turn.current) setB(null); }, 200); v.wanted = wanted.current;
+    v.open(m, anew).then(x => { if (my === turn.current) put(v, x); }, e => { if (my === turn.current) failed(e); }).finally(() => clearTimeout(wait));
+  };
+  // some seconds after SIM is there: the competition of the last time comes into the memory (0.66.0)
+  useEffect(() => { const v = visit.current; if (!v || !b || b.multi) return; const t = setTimeout(() => { if (visit.current === v) void v.prepare(); }, 6_000); return () => clearTimeout(t); }, [n]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new competition, an answered request: the sign in the top bar follows within half a minute (inside its market: at once)
   const inArena = b?.multi?.kind === 'arena', onLive = b?.multi?.kind === 'arena' && b.multi.ms !== undefined;      // the live server tells its own list by itself; Google's is asked now and then (0.49.0)
   useEffect(() => {
@@ -283,17 +201,18 @@ function SiteApp() {
   // a Multiplayer market started (or stopped) by the organizer shows up within a minute, without reloading
   useEffect(() => {
     if (!account || account.profile.version < 3) return;
-    const t = setInterval(() => { account.gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => setMpInfo(r.mp && r.mp.on ? r.mp : null)).catch(() => undefined); }, 60_000);
+    const t = setInterval(() => { account.gate.call<{ mp: MpPublic | null }>('mpInfo').then(r => { const mp = r.mp && r.mp.on ? r.mp : null; setMpInfo(mp); if (visit.current) visit.current.mp = mp; }).catch(() => undefined); }, 60_000);
     return () => clearInterval(t);
   }, [account]);
   if (!login) return <Login link={gatewayLink()} message={msg} label={label} onDone={(l, code) => { joinCode.current = code ?? ''; fresh.current = code !== undefined; saveLogin(l); setMsg(null); setLogin(l); }} />;
   if (err) return (
     <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
-      <div className="row-gap"><button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button>{mode === 'multi' && err === AWAY && cups.filter(h => h.st !== 'ended' && h.me && !h.live).map(h => <button key={h.id} className="btn" onClick={() => { toTrade(); saveCup(h.id, h.live); setCup(h.id); setRun(r => r + 1); }}>Open {h.name}</button>)}{mode === 'multi' && <button className="btn" onClick={() => { toTrade(); setMode('sim'); }}>Open SIM</button>}</div></div>);
+      <div className="row-gap"><button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button>{mode === 'multi' && err === AWAY && cups.filter(h => h.st !== 'ended' && h.me && !h.live).map(h => <button key={h.id} className="btn" onClick={() => { toTrade(); saveCup(h.id, h.live); wanted.current = h.id; setCup(h.id); setErr(null); go('multi'); }}>Open {h.name}</button>)}{mode === 'multi' && <button className="btn" onClick={() => { toTrade(); setErr(null); go('sim'); }}>Open SIM</button>}</div></div>);
   if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market…'}</p></div>;
   const here = b.multi ? 'multi' : 'sim';
-  return <Terminal key={run + ':' + here} hub={hub.current} past={past.current!} boot={b} account={account} restart={() => setRun(r => r + 1)} cups={cups} cup={cup} onCups={setCups} onCup={id => { toTrade(); saveCup(id, cups.find(h => h.id === id)?.live); setCup(id); olderNow = false; setB(null); if (here === 'multi') setRun(r => r + 1); else setMode('multi'); }} welcome={fresh}
-    mode={here} multiInfo={mpInfo} onMode={(m, older) => { toTrade(); const was = olderNow; olderNow = m === 'multi' && !!older; if (m !== here) { setB(null); setMode(m); } else if (was !== olderNow) { setB(null); setRun(r => r + 1); } }} />;
+  const v = visit.current;
+  return <Terminal key={n} silent={silent} hub={hub.current} past={past.current!} boot={b} account={account} restart={() => setRun(r => r + 1)} again={(anew = true) => go(here, anew)} cups={cups} cup={cup} onCups={setCups} onCup={id => { toTrade(); saveCup(id, cups.find(h => h.id === id)?.live); wanted.current = id; setCup(id); if (v) v.older = false; go('multi'); }} welcome={fresh}
+    mode={here} multiInfo={mpInfo} onMode={(m, older) => { toTrade(); const was = !!v?.older, now = m === 'multi' && !!older; if (v) v.older = now; if (m !== here || was !== now) go(m); }} />;
 }
 
 /** Inside Claude: Google Drive through the Sheets connector, with a copy in this browser. */
@@ -313,7 +232,7 @@ function ClaudeApp() {
       setStage('market');
       const sheet = d && d !== 'skip' && 'sheet' in d ? d.sheet : null;
       const error = d === 'skip' ? 'Skipped for this session.' : d && 'error' in d ? d.error : null;
-      const res = await boot(sheet, error);
+      const res = await openInClaude(sheet, error, deviceId());
       if (live) setB(res);
     })().catch(e => { if (live) setErr(String(e && e.message || e)); });
     return () => { live = false; };
@@ -326,9 +245,11 @@ function ClaudeApp() {
             <button className="btn" onClick={() => skip.current?.()}>Continue on this device only</button></>
         : <p className="muted">Restoring your simulated market…</p>}
     </div>);
-  return <Terminal key={run} past={past} boot={b} account={null} restart={() => setRun(r => r + 1)} />;
+  return <Terminal key={run} past={past} boot={b} account={null} restart={() => setRun(r => r + 1)} again={() => setRun(r => r + 1)} />;
 }
 
+/** How many markets may wait in the memory beside the one on the screen (0.66.0): each needs 200 to 300 MB. A phone keeps only the one that it shows. */
+const roomFor = () => (smallDevice() ? 0 : ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) >= 8 ? 2 : 1);
 /** A phone or an old computer keeps fewer candles of the past in its memory (0.59.0). */
 const smallDevice = () => ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) < 4 || Math.min(screen.width, screen.height) < 600;
 function deviceId(): string {
@@ -354,7 +275,7 @@ const PLACE = 'maarg-place';
 const firstPlace = (): Place => { try { const p = sessionStorage.getItem(PLACE); return p === 'real' || p === 'past' ? p : 'trade'; } catch { return 'trade'; } };
 /** He goes to SIM or to a competition. Without that the terminal stays where it is when it is built anew by itself, a competition that connects again for one (0.64.0). */
 const toTrade = () => { try { sessionStorage.removeItem(PLACE); } catch { /* nothing was kept */ } };
-function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMode, cups = NONE, cup = null, onCups, onCup, welcome, hub = null, past }: { boot: Boot; /** market data for backtests (0.59.0) */ past: PastHub; account: Account | null; restart: () => void; /** the owner's broker (0.57.0) */ hub?: RealHub | null;
+function Terminal({ boot, account, restart, again, silent = null, mode = 'sim', multiInfo = null, onMode, cups = NONE, cup = null, onCups, onCup, welcome, hub = null, past }: { boot: Boot; /** market data for backtests (0.59.0) */ past: PastHub; account: Account | null; restart: () => void; /** the same market once more, with the documents that are here (0.66.0); restart asks Google for everything first. anew: this copy of the market is of no use any more */ again: (anew?: boolean) => void; /** this screen comes from the device, and Google does not answer (0.66.0): why */ silent?: string | null; /** the owner's broker (0.57.0) */ hub?: RealHub | null;
   mode?: MarketMode; multiInfo?: MpPublic | null; /** older: open the competition of the older kind */ onMode?: (m: MarketMode, older?: boolean) => void;
   /** the competitions this person can see, the chosen one, and opening the market of one */ cups?: Hello[]; cup?: string | null; onCups?: (l: Hello[]) => void; onCup?: (id: string) => void; welcome?: React.RefObject<boolean> }) {
   const { store } = boot;
@@ -366,6 +287,8 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [holding, setHolding] = useState(!sync);              // this device runs the market (always true without Drive)
   const holdingRef = useRef(holding); holdingRef.current = holding;
   const [other, setOther] = useState<Lock | null>(null);
+  /** The first screen comes from this device, and Google has not answered yet (0.66.0): the market stands, nothing is saved. */
+  const [early, setEarly] = useState(!!boot.early), [stay, setStay] = useState(boot.run?.on === false), wish = useRef(boot.run?.speed ?? 1);      // stay: he pressed Pause in that moment, or before he looked at another market, so it does not start; wish: its speed
   const myId = useMemo(deviceId, []), myLabel = useMemo(deviceLabel, []);
   const claimedAt = useRef('');
   const [src, setSrc] = useState(boot.src), def = src.def, savedAt = worldPath(boot.world.market);      // which market this is, and where it is saved
@@ -451,7 +374,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [showChart, setShowChart] = useState(false), [activeChart, setActiveChart] = useState<0 | 1>(0);
   const [showKeys, setShowKeys] = useState(false), [showGoTo, setShowGoTo] = useState(false), [dockOpenTab, setDockOpenTab] = useState<{ tab: 'objects' | 'trade'; n: number } | null>(null);
   const [saved, setSaved] = useState<{ ok: boolean; at: Date | null }>({ ok: store.kind !== 'memory', at: null });
-  useEffect(() => { const first = !visited; visited = true; if (boot.late && first) setToast({ text: `${boot.late === 1 ? '1 change' : boot.late + ' changes'} from your last visit had not reached Google Drive. ${boot.late === 1 ? 'It was' : 'They were'} safe on this device and ${boot.late === 1 ? 'goes' : 'go'} there now.` }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const first = !visited; visited = true; if (boot.late && first) setToast({ text: lateText(boot.late) }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [notice, setNotice] = useState<string | null>(boot.notice ?? (boot.drive ? `Google Drive is not connected (${boot.drive}) Saving on this device only.` : null));
   const chartRef = useRef<Chart | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
@@ -466,7 +389,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
 
   // Bar Replay (0.27.0): while one is open, the chart, option chain, patches, ticket and positions show it (view, vds); saving,
   // live sync, alerts and the paper account below stay with the live market (src, ds), which goes on behind it.
-  const rpS = useReplay({ src, store, wk, capital: settings.paper.capital, charges: settings.risk.chargesInPnl, ready: ws !== 'real' && ws !== 'past', say: text => setToast({ text }),
+  const rpS = useReplay({ src, store, wk, capital: settings.paper.capital, charges: settings.risk.chargesInPnl, ready: ws !== 'real' && ws !== 'past', wait: early, say: text => setToast({ text }),
     onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } });
   // the journal (0.28.0; made new in 0.54.0): what was written about every trade; real trades; the trades of SIM and of replays that were chosen; the competitions
   const [jst, setJst] = useState(keptJournal), [jOpen, setJOpen] = useState(false); if (ws === 'journal' && !jOpen) setJOpen(true);      // read when it is opened the first time, not when the terminal starts
@@ -492,10 +415,10 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   /** From the results of a competition: its trades alone. */
   const openPast = (id: string | null) => { const c = cupsBook.cups.find(x => x.id === id); setJst(s => ({ ...atTrade(s, 'multi', null), part: 'overview', f: { ...s.f, multi: { ...JOURNAL_START.f.multi, source: c?.name ?? '' } } })); setWs('journal'); };
   // Bar Replay on its real candles (0.57.0): a replay of its own beside that of SIM. rl: real NIFTY live on the screen; rr: a replay of it; rx: one of the two
-  const deep = (rm.all?.rk.M.length ?? 0) > 800, rpR = useReplay({ src: deep ? rm.all! : src, store, wk: REAL_WK, capital: 0, charges: settings.risk.chargesInPnl, kept: rm.kept, make: deep ? realReplay : undefined, ready: deep && !!rm.src, say: text => setToast({ text }), onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setMenu(null); } });
+  const deep = (rm.all?.rk.M.length ?? 0) > 800, rpR = useReplay({ src: deep ? rm.all! : src, store, wk: REAL_WK, capital: 0, charges: settings.risk.chargesInPnl, kept: rm.kept, make: deep ? realReplay : undefined, ready: deep && !!rm.src, wait: early, say: text => setToast({ text }), onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setMenu(null); } });
   // BACKTEST (0.59.0): candles from files, with drawings and replays of their own. pl: such a market without a replay; pr: with one. shelf: the page with all data sets lies over the chart
   past.fx = () => fxPrefsOf(settings.fx?.nas100, MARKETS.nas100); const pm = usePastMarket(past, ws === 'past', settings.past?.last ?? null, p => { if (latest.current.past?.last !== p) update({ ...latest.current, past: { ...latest.current.past, last: p } }); }), pdraw = useDrawings(store, pm.wk, pm.kept);
-  const [shelf, setShelf] = useState(false), [adding, setAdding] = useState(false), /** a saved backtest: its market first, then the replay */ [goOn, setGoOn] = useState<{ plan: PlanId; id: string } | null>(null), rpP = useReplay({ src: pm.far ? past.src! : src, store, wk: pm.wk, capital: settings.past?.capital ?? settings.paper.capital, charges: settings.risk.chargesInPnl, kept: pm.kept, make: pm.make, far: pm.far, ready: !!pm.src && !!pm.far && !goOn, say: text => setToast({ text }), onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } }), pbook = usePastBook(store, jOpen || ws === 'past', pm.far ? { plan: pm.plan, list: rpP.list, book: rpP.book } : null);
+  const [shelf, setShelf] = useState(false), [adding, setAdding] = useState(false), /** a saved backtest: its market first, then the replay */ [goOn, setGoOn] = useState<{ plan: PlanId; id: string } | null>(null), rpP = useReplay({ src: pm.far ? past.src! : src, store, wk: pm.wk, capital: settings.past?.capital ?? settings.paper.capital, charges: settings.risk.chargesInPnl, kept: pm.kept, make: pm.make, far: pm.far, ready: !!pm.src && !!pm.far && !goOn, wait: early, say: text => setToast({ text }), onSwitch: () => { setSelDrawing([]); setTool(null); setPicked(null); setTicketReq(null); setMenu(null); } }), pbook = usePastBook(store, jOpen || ws === 'past', pm.far ? { plan: pm.plan, list: rpP.list, book: rpP.book } : null);
   past.where = () => rpP.src?.rm.S.cursor ?? null; const pl = rpP.src ? null : pm.src, pr = rpP.src ? pm.src : null, atShelf = ws === 'past' && (shelf || !pm.src); useEffect(() => { if (ws === 'real' || ws === 'past') rpS.rest(); if (ws !== 'past') { rpP.rest(); setShelf(false); } }, [ws]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!goOn || !pm.src || pm.plan !== goOn.plan || !rpP.list.some(d => d.id === goOn.id)) return; setGoOn(null); setShelf(false); rpP.openSaved(goOn.id); }, [goOn, pm.src, pm.plan, rpP.list]); // eslint-disable-line react-hooks/exhaustive-deps
   /** The chart of a set: at its end, or on a day (days since 1970). It is shown when its market and its chart are there. */
@@ -534,10 +457,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     } else if (def.id === 'nifty' && src.controls().spread == null) {      // from before 0.52.0: the same, for the gap between bid and ask
       src.setControls({ ...REAL_SPREAD }); setToast({ text: 'New in this market: the gap between an option\'s bid and ask is like the real one: a few paise at the money, more deep in the money, at the open and while NIFTY runs.' });
     }
-    src.play(1); setSpeedState(1); setPlaying(true);
+    const v = wish.current; wish.current = 1; if (stay) { setStay(false); src.setSpeed(v); setSpeedState(v); return; }
+    src.play(v); setSpeedState(v); setPlaying(true);
     return () => src.pause();
   }, [src, holding]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (holding && !multi) boot.run = { on: playing, speed: src.currentSpeed };      // for the next screen of this market in this visit (0.66.0)
   // ----- Google Drive: one device at a time -----
   const claimNow = useCallback(async () => {
     if (!sync) return;
@@ -552,15 +477,15 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   }, [sync, src, account]);
   useEffect(() => {
     if (multi) seat?.leave();                                   // another tab of this browser may run it now
-    if (!sync || multi) return;                                 // Multiplayer never takes the private market's lock
+    if (!sync || multi || early) return;                        // Multiplayer never takes the private market's lock
     (async () => {
       const s = account ? seatOf(account.id) : null;
       if (s && !(await s.ask())) { setOther({ deviceId: myId, label: TAB, at: new Date().toISOString() }); setHolding(false); s.watch(); return; }
       const lock = await sync.readLock(false);
       if (lock && lock.deviceId !== myId && Date.now() - Date.parse(lock.at) < LOCK_STALE_MS) { setOther(lock); setHolding(false); }
-      else { await claimNow(); setHolding(true); }
+      else { setHolding(true); await claimNow(); }      // nobody else runs it: it goes on at once, and the others hear it a moment later (0.66.0; before, it stood still until Google had answered)
     })().catch(e => setSyncState({ kind: 'error', message: errText(e) }));
-  }, [sync]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sync, early]); // eslint-disable-line react-hooks/exhaustive-deps
   // two tabs of one browser (0.33.1): one runs the market, the other follows it like another device; when the first is closed, the other goes on by itself
   useEffect(() => {
     if (!account || !sync || multi) return; const s = seatOf(account.id);
@@ -572,10 +497,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   // The device that runs the market writes where it is (sim/live) every 2 s while playing; every device asks the
   // gatekeeper every 2.5 s what changed and takes it: drawings, patches, templates, settings (not the layout, which
   // is per device), the lock, and — on a following device — the market itself, so its chart keeps moving.
-  const gate = account?.gate ?? null;                          // a name change gives a new account object, not a new connection
   const signOutRef = useRef((m: string) => { account?.signOut(m); }); signOutRef.current = (m: string) => { account?.signOut(m); };
-  const live = useMemo(() => (gate && sync && sync.remote instanceof GatewayStore ? new LiveSync(gate, sync.remote, sync) : null), [gate, sync]);
-  const [liveStatus, setLiveStatus] = useState<LiveStatus | 'off'>(live ? 'starting' : 'off');
+  const live = boot.visit?.live ?? null;                        // it belongs to the visit (0.66.0): what other devices do while another market is opened is not missed
+  const [liveStatus, setLiveStatus] = useState<LiveStatus | 'off'>(live?.status ?? 'off');
   const toMarketRef = useRef<(s: SettingsV2) => void>(() => undefined);
   const applyRef = useRef<(c: LiveChange[]) => void>(() => undefined);
   applyRef.current = (changes: LiveChange[]) => {
@@ -586,7 +510,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         const merged = { ...(env.data as SettingsV2), layout: settings.layout };
         remoteSettings.current = JSON.stringify(merged);
         setSettings(merged); toMarketRef.current(merged);
-        if (!multi && marketOf(merged) !== def.id) { src.pause(); setPlaying(false); void persistWorld().then(restart); return; }      // SIM shows another market now, on every device (0.43.0)
+        if (!multi && marketOf(merged) !== def.id) { src.pause(); setPlaying(false); void persistWorld().then(() => again(false)); return; }      // SIM shows another market now, on every device (0.43.0)
       } else if (path.startsWith(prefix)) {
         const id = path.slice(prefix.length);
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
@@ -603,12 +527,12 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         else if (!holdingRef.current && lock.deviceId !== myId) setOther(lock);
       } else if (!holdingRef.current && path === savedAt && env) {
         const w = env.data as SimWorldV2;
-        if (w.seed !== world.seed || w.createdAt !== world.createdAt) { restart(); return; }     // a new market was started there
-        if (src.follow(w.steps, w.actions || []) === 'rebuild') { restart(); return; }
+        if (w.seed !== world.seed || w.createdAt !== world.createdAt) { again(); return; }     // a new market was started there
+        if (src.follow(w.steps, w.actions || []) === 'rebuild') { again(); return; }
         src.restorePaper(w.paper); if (w.fx && src.fx && FX_KEYS.some(k => k !== 'volume' && w.fx![k] !== src.mk.fx[k])) { src.setMoney(w.fx, true); setWorld(x => ({ ...x, fx: w.fx })); } paper = true; heard.current = Date.now();
       } else if (!holdingRef.current && path === PATHS.live && env) {
         const l = env.data as SimLive; if (l.k && l.k !== wk) continue;                          // another market runs there: this device is about to be told
-        if (src.follow(l.steps, src.actions) === 'rebuild') { restart(); return; }
+        if (src.follow(l.steps, src.actions) === 'rebuild') { again(); return; }
         setPlaying(false); setFollowSpeed(l.playing ? l.speed : 0); heard.current = Date.now();
       }
     }
@@ -618,27 +542,36 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const [followSpeed, setFollowSpeed] = useState<number | null>(null);    // a following device: the other device's speed (0 = paused)
   const heard = useRef(Date.now());                              // when that device was last heard
   useEffect(() => {                                              // what it was doing when this screen opened
-    if (!live || multi) return;
+    if (!live || multi || early) return;
     void loadDoc(store, SIM_LIVE, PATHS.live).then(({ data: l }) => {
       if (l.k && l.k !== wk) return;
       const age = Date.now() - Date.parse(l.at); if (!l.at || !Number.isFinite(age)) return;
       setFollowSpeed(s => s ?? (!l.playing ? 0 : age < 30_000 ? l.speed : null));       // "playing" that is old: that device closed without a pause
     }).catch(() => undefined);
-  }, [live, multi, store]);
+  }, [live, multi, store, early]);
+  // Google has answered: what is different from the first screen comes the way of live sync; then the market goes on, and changes are saved (0.66.0)
   useEffect(() => {
-    if (!live) return;
-    live.onChanges = c => applyRef.current(c);
-    live.onStatus = setLiveStatus;
+    if (!boot.early) return; let on = true;
+    void boot.early.then(async r => {
+      const w = r.changed.find(x => x.path === savedAt)?.env?.data as SimWorldV2 | undefined; if (on && !multi && w && w.seed === world.seed && w.steps - src.steps > 16_000) { setToast({ text: 'Another device brought this market further. Catching up…' }); await new Promise(x => setTimeout(x, 60)); }      // some days of it are worked out now
+      if (!on) return; if (r.changed.length) applyRef.current(r.changed); if (r.late) setToast({ text: lateText(r.late) }); setEarly(false);
+    }, () => undefined);
+    return () => { on = false; };
+  }, [boot]);
+  useEffect(() => {
+    if (!live || early) return;
+    live.listen(c => applyRef.current(c));
+    live.onStatus = setLiveStatus; setLiveStatus(live.status);
     live.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
     live.start();
-    return () => live.stop();
-  }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { live.stop(); live.listen(null); };
+  }, [live, early]); // eslint-disable-line react-hooks/exhaustive-deps
   const [showRole, setShowRole] = useState(false);               // ask for another role in the competition
   const [mpKey, setMpKey] = useState(0);                         // Multiplayer: the clock or the board changed
   useEffect(() => {
     if (!multi) return;
     multi.onUpdate = () => { setMpKey(k => k + 1); if (multi.kind === 'arena') onCups?.(multi.cups); };
-    if (multi.kind === 'arena') { multi.onRebuild = restart; multi.onNews = text => setToast({ text }); multi.onEnd = () => { if (document.querySelector('.overlay')) setToast({ text: `${multi.name} is over.`, act: { label: 'See the results', run: () => setShowComp(multi.view.id) } }); else setShowComp(multi.view.id); }; }
+    if (multi.kind === 'arena') { multi.onRebuild = again; multi.onNews = text => setToast({ text }); multi.onEnd = () => { if (document.querySelector('.overlay')) setToast({ text: `${multi.name} is over.`, act: { label: 'See the results', run: () => setShowComp(multi.view.id) } }); else setShowComp(multi.view.id); }; }
     multi.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
     multi.start();
     const t = multi.kind === 'arena' ? setInterval(() => { if (multi.view.until != null) setMpKey(k => k + 1); }, 1000) : null;     // the time to the next day counts down
@@ -701,22 +634,23 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
     };
     return () => { src.onPaper = null; };
   }, [src, persistWorld]);
-  useEffect(() => () => { sync?.retire(); }, [sync]);           // another market, or this one opened again: the next one takes over what is not in Drive yet
-  useEffect(() => { const s = [src, rp.src, rm.all]; for (const x of s) if (x) x.onNote = text => setToast({ text }); return () => { for (const x of s) if (x) x.onNote = null; }; }, [src, rp.src, rm.all]);
+  useEffect(() => () => { if (!boot.visit) sync?.retire(); }, [sync, boot]);      // this one is opened again: the next one takes over what is not in Drive yet. On the website the store belongs to the visit
+  useEffect(() => { const s = [src, rp.src, rm.all]; for (const x of s) if (x) x.onNote = text => { if (x !== rp.src || !/^Margin call:/.test(text)) setToast({ text }); }; return () => { for (const x of s) if (x) x.onNote = null; }; }, [src, rp.src, rm.all]);
   // Patch alerts (0.15.0): every device reads the same 1-minute bars, so a device that follows rings too.
   const alertPrefs = useMemo(() => alertPrefsOf(settings.alerts), [settings.alerts]);
   // Sounds (0.38.0): his own orders and trades (also those of a practice replay), competitions, buttons
   const soundPrefs = useMemo(() => soundPrefsOf(settings.sounds, settings.alerts), [settings.sounds, settings.alerts]);
   useEffect(() => { setSounds(soundPrefs); }, [soundPrefs]);
-  useTradeSounds(src, `${tickKey}:${paperKey}`); useTradeSounds(rp.src, `${rp.key}:${paperKey}`); useTradeSounds(rm.all?.paper ? rm.all : null, `${rm.n}:${rm.slow}:${paperKey}`); useCupSounds(hello, arena); useMarginWarning(arena, src, `${tickKey}:${paperKey}`, text => setToast({ text })); useMarginWarning(null, rp.src, `${rp.key}:${paperKey}`, text => setToast({ text })); useScreenSounds();
+  const marginFine = () => setToast(t => (t && /^Margin low:/.test(t.text) ? null : t));
+  useTradeSounds(early ? null : src, `${tickKey}:${paperKey}`); useTradeSounds(rp.src, `${rp.key}:${paperKey}`); useTradeSounds(rm.all?.paper ? rm.all : null, `${rm.n}:${rm.slow}:${paperKey}`); useCupSounds(hello, arena); useMarginWarning(arena, src, `${tickKey}:${paperKey}`, text => setToast({ text }), marginFine); useMarginWarning(null, rp.src, `${rp.key}:${paperKey}`, text => setToast({ text }), marginFine); useScreenSounds();
   // another market (or a rebuilt one) starts fresh; it watches from the minute it opened, not from when the drawings arrived
-  const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now, src.def.name), [src]), lineEng = useMemo(() => new LineAlerts(), [src]); // eslint-disable-line react-hooks/exhaustive-deps
+  const alertEng = useMemo(() => new AlertEngine(src.patchMarket().now, src.def.name), [src, early]), lineEng = useMemo(() => new LineAlerts(), [src, early]); // eslint-disable-line react-hooks/exhaustive-deps
   const alertNow = useRef<number | null>(null), alertSeq = useRef(0);
   const [alertLog, setAlertLog] = useState<AlertItem[]>([]);
   const [toasts, setToasts] = useState<AlertItem[]>([]);
   const [unread, setUnread] = useState(0);
   useEffect(() => { unlockAudioOnFirstGesture(); }, []);
-  useEffect(() => { alertNow.current = null; setToasts([]); }, [src]);
+  useEffect(() => { alertNow.current = null; setToasts([]); }, [src, early]);
   useEffect(() => { const m = src.patchMarket(), r = rm.all?.patchMarket() ?? m, again = (l: AlertItem[]) => l.map(a => { const x = a.real ? r : m; return { ...a, when: whenText(x, a.g, x.now) }; }); setAlertLog(again); setToasts(again); setTick(src.tick()); }, [settings.zone]); // eslint-disable-line react-hooks/exhaustive-deps
   /** What an alert is about: a drawing of SIM or the competition, or one on real NIFTY (0.57.0). */
   const aboutOf = (a: AlertItem) => (a.real ? rdraw.ds : ds).items[a.id];
@@ -756,7 +690,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       setNotice(`Market paused by the alert "${got[got.length - 1].title}" (Settings → Alerts). Press Play to go on.`);
     }
   };
-  useEffect(() => { if (dsReady) ring(src, ds, alertEng, lineEng, alertNow, def.name); }, [tickKey, dsVersion, dsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (dsReady && !early) ring(src, ds, alertEng, lineEng, alertNow, def.name); }, [tickKey, dsVersion, dsReady, early]); // eslint-disable-line react-hooks/exhaustive-deps
   // the same on real NIFTY, once a second, whatever he looks at (0.57.0)
   const realEng = useMemo(() => (rm.all ? { eng: new AlertEngine(rm.all.patchMarket().now, 'Real NIFTY'), lines: new LineAlerts(), now: { current: null as number | null } } : null), [rm.all]);
   useEffect(() => { if (realEng && rm.all && rdraw.ready) ring(rm.all, rdraw.ds, realEng.eng, realEng.lines, realEng.now, 'Real NIFTY', true); }, [rm.slow, realEng, rdraw.version, rdraw.ready]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -795,21 +729,22 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const latest = useRef(settings); latest.current = settings;
   const update = (s: SettingsV2) => { latest.current = s; setSettings(s); toMarket(s); setTickKey(k => k + 1); };
   const togglePlay = () => {
+    if (early) { setStay(x => !x); return; }                   // it goes on by itself in a moment, unless he says otherwise
     if (!holding) { void takeOver(); return; }                 // Play on a device that does not run the market takes it over
     if (src.playing) { src.pause(); setPlaying(false); void persistWorld().then(() => sync?.flush()); } else { src.play(src.currentSpeed); setPlaying(true); }   // the speed just chosen, even before the screen has re-drawn
   };
   // only the device that runs the market moves it: here these would move this screen's copy alone (0.27.1)
   const following = !!other && !holding && !multi;
-  const setSpeed = (sp: number) => { if (following) return; setSpeedState(sp); src.setSpeed(sp); };
-  const step = () => { if (following) return; if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };
-  const openNow = () => { if (following) return; src.openNextSession(); persistWorld(); };
+  const setSpeed = (sp: number) => { if (following) return; if (early) wish.current = sp; setSpeedState(sp); src.setSpeed(sp); };
+  const step = () => { if (following || early) return; if (src.atClose) src.openNextSession(); else src.advance(); persistWorld(); void writeLive(); };
+  const openNow = () => { if (following || early) return; src.openNextSession(); persistWorld(); };
 
   const newWorld = async (seed: number, prefs?: FxPrefs) => {
-    if (multi || rp.src) return;                                 // this market is not the device's own (0.30.0)
+    if (multi || rp.src || early) return;                        // this market is not the device's own (0.30.0)
     src.pause(); setPlaying(false);
     const kind = def.id === 'nifty' ? AS_TODAY : { market: def.id, fx: fxPrefsOf(prefs ?? settings.fx?.[def.id], def) }, s2 = simOf(seed, def.id, kind); s2.setCapital(settings.paper.capital); s2.setControls(FRESH(def.id));
     const w: SimWorldV2 = { seed, steps: s2.steps, createdAt: new Date().toISOString(), engine: 'smart@1', actions: s2.actions, paper: null, ...kind };
-    await saveDoc(store, SIM_WORLD, savedAt, w);
+    await saveDoc(store, SIM_WORLD, savedAt, w); boot.visit?.began(s2, w);
     setWorld(w); setSrc(s2); setTick(s2.tick()); setShowSettings(false); setToast({ text: `New simulated ${def.name} started (seed ${seed}).` });
   };
   /** Another rate, lot, margin, commission or volume for the market in dollars on this screen (0.43.0): why not, or null. */
@@ -821,7 +756,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   /** SIM shows another market (0.43.0): this one is saved where it is, and waits. */
   const openMarket = (m: MarketId) => {
     if (multi || m === def.id) return; src.pause(); setPlaying(false); const next = { ...latest.current, market: m }; latest.current = next; setSettings(next);
-    void (async () => { await persistWorld(); try { await saveDoc(store, SETTINGS, PATHS.settings, next); remoteSettings.current = JSON.stringify(next); } catch { setNotice('The other market could not be opened: this device could not save. Please try again.'); return; } restart(); })();
+    void (async () => { await persistWorld(); try { await saveDoc(store, SETTINGS, PATHS.settings, next); remoteSettings.current = JSON.stringify(next); } catch { setNotice('The other market could not be opened: this device could not save. Please try again.'); return; } again(false); })();
   };
   // ----- the search (0.53.0) -----
   /** A market of SIM, from wherever he is: a competition stays as it is, and so does a replay (0.64.0); only who asks for the chart that is on the screen leaves the replay on it. */
@@ -977,7 +912,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
   const mayTrade = pl ? false : rl ? !!rl.paper?.loaded && hub?.phase === 'on' : rr ? false : rp.src ? true : multi ? multi.open && tick.market !== 'closed' && (!arena || !!arena.hello?.me) : holding;
   const livePos = rp.src && !pr ? src.positionsDetailed() : [];      // behind a replay: the live positions, in the replay strip
   const localText = saved.ok ? (saved.at ? `Saved on this device ${clockTime(saved.at)}` : 'Saved on this device') : 'Not saved: storage blocked';
-  const sign = sync ? saveSign({ state: syncState, last: inDrive.current, since: sync.since, n: sync.unsaved, keeps: sync.keeps, now: Date.now() }) : { text: localText, tip: localText, tone: saved.ok ? 'ok' as const : 'bad' as const };
+  const sign = sync && early ? { text: 'Asking Google Drive…', tip: 'This screen comes from this device. Google Drive is asked for what is newer; then the market goes on.', tone: 'wait' as const } : sync ? saveSign({ state: syncState, last: inDrive.current, since: sync.since, n: sync.unsaved, keeps: sync.keeps, now: Date.now() }) : { text: localText, tip: localText, tone: saved.ok ? 'ok' as const : 'bad' as const };
 
   return (
     <div className="app">
@@ -987,7 +922,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></svg>
         </button> : undefined}
         name={view.def.name} market={!multi && !rp.src ? <MarketMenu now={def.id} at={src.mk.utc(src.mk.S.cursor)} onPick={openMarket} /> : multi && !rp.src ? <CupMenu cups={cups.filter(h => isNews(h))} now={arena?.mp.id ?? ''} name={def.name} may={h => canOpen(h, isOrganizer)} most={account?.gate.live ? 6 : 3} onPick={h => (canOpen(h, isOrganizer) ? openArena(h.id) : openAbout(h.id))} onStart={isOrganizer && account && (account.profile.version >= 11 || account.profile.version >= 9 && !cups.some(h => h.st !== 'ended')) ? m => { setMake(m ?? 'nifty'); setShowControl('multi'); } : undefined} /> : undefined}
-        mode={mode} multiOn={!!multiInfo || mayOpen} onMode={m => { if (m === 'multi' && !multi && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else setShowModes(true); }}
+        mode={mode} multiOn={!!multiInfo || mayOpen || early} onMode={m => { if (m === 'multi' && !multi && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else onMode?.(m); }} onModes={() => { if (mode === 'sim' && hello && hello.st !== 'ended' && !mayOpen) openAbout(hello.id); else setShowModes(true); }}
         comp={<ArenaPill cups={cups} first={hello?.id} inside={arena?.mp.id ?? null} onClick={h => { setAbout(h?.id ?? null); if (isOrganizer && (h?.asks ?? 0) > 0) setShowControl('multi'); else setShowComp(true); }} />} />
       {ws === 'past' ? pm.src && !atShelf && <PastStrip hub={past} plan={pm.plan} replay={rpP.src ? { waits: !!(rpP.src as PastReplay).waiting } : null} onOpen={goFile} onData={() => { rpP.src?.pause(); setShelf(true); }} onBack={() => setWs('trade')} back={`${def.name} ${multi ? 'MULTI' : 'SIM'}`} /> : rx && hub ? <RealStrip hub={hub} src={rx} replay={rr && rp.src ? { when: rp.src.label() } : null} favs={settings.real?.favs ?? []} onOpen={openReal} onBack={() => setWs('trade')} back={`${def.name} ${multi ? 'MULTI' : 'SIM'}`} onBroker={() => setShowBroker(true)} /> : arena ? <ArenaStrip feed={arena} master={isOrganizer} onOpen={() => openAbout(arena.mp.id)} onResults={() => setShowComp(arena.view.id)} /> : multi?.kind === 'tape' && <MpBoardStrip feed={multi} go={hello && hello.st !== 'ended' ? { name: hello.name, run: () => (mayOpen ? openArena(hello.id) : openAbout(hello.id)) } : undefined} onNew={isOrganizer && account.profile.version >= 4 && !(hello && hello.st !== 'ended') ? () => { setMake('nifty'); setShowControl('multi'); } : undefined} />}
       <AlertToasts live={!!rp.src} items={(ws !== 'trade' && !rx && !pm.src) || atShelf ? toasts.slice(-1) : toasts} at={alertAt()} onDismiss={dismissToast} onPick={a => { pickAlert(a); dismissToast(a.key); }} />
@@ -999,6 +934,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
           <button className="btn primary" onClick={() => void takeOver()}>Use the market here</button>
         </div>
       )}
+      {early && silent && <div className="banner warn" role="status"><span>{silent} This is the terminal as this device knows it. The market goes on, and changes are saved, as soon as Google Drive answers; it is asked again and again.</span></div>}
       {notice && <div className="banner" role="status"><span>{notice}</span><button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
       {account?.profile.mustChange && <div className="banner warn" role="status"><span>The organizer reset your password. Choose your own now: Settings → Account → Change password.</span><button className="btn small" onClick={() => openSettings()}>Open Settings</button></div>}
       {ws === 'journal' && <JournalView st={jst} onSt={setJst} store={store} notes={notes} real={real} sim={picks} cups={cupsBook} tests={pbook} onTests={() => setWs('past')} here={here} signed={!!account} phone={narrow && winW <= 760} look={settings.journal?.look} onLook={look => update({ ...settings, journal: { ...settings.journal, look } })}
@@ -1008,7 +944,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {atShelf && <PastView hub={past} n={pm.n} last={pbook.last} hours={settings.past?.last ?? 'nifty'} onOpen={openFile} onGoOn={goOnWith} onAdd={() => setAdding(true)} onNote={(text, act) => setToast({ text, act })} signed={!!account} onBack={() => (pm.src ? setShelf(false) : setWs('trade'))} back={pm.src ? 'the chart' : `${def.name} ${multi ? 'MULTI' : 'SIM'}`} />}
       <main className={'workspace' + (narrow ? ' narrow' : dockLeft && dockOpen ? ' dock-left' : '')} hidden={(ws !== 'trade' && !rx && !pm.src) || atShelf}
         style={narrow ? undefined : { gridTemplateColumns: !dockOpen ? 'minmax(0, 1fr)' : dockLeft ? `${dockWidth}px 10px minmax(0, 1fr)` : `minmax(0, 1fr) 10px ${dockWidth}px` }}>
-        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} money={moneyKey()} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={playing} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : pl ? pl.session() : rl ? rl.session() : session} onOpenNow={openNow} src={view} canReplay={!rx || deep} multi={pl ? { state: 'closed', text: 'BACKTEST', past: true } : rx ? { state: rx.awake && hub?.phase === 'on' ? 'live' : 'closed', text: hub?.phase === 'on' ? 'Closed' : 'No live prices', real: true } : mpLabel}
+        <ChartPanel timer={!!settings.sim.timer} onTimer={on => { const s = latest.current; update({ ...s, sim: { ...s.sim, timer: on } }); }} money={moneyKey()} zone={settings.zone ?? HOME_ZONE} onZone={zone => update({ ...latest.current, zone })} canTrade={mayTrade} onTraded={() => setPaperKey(k => k + 1)} futures={ticketFut} feed={feed} pal={pal} chart={settings.chart} tickKey={vKey} playing={early && !multi ? !stay : playing} starting={early && !multi && !stay} speed={speed} live={vTick.live} session={rp.src ? rp.src.session() : pl ? pl.session() : rl ? rl.session() : session} onOpenNow={openNow} src={view} canReplay={!rx || deep} multi={pl ? { state: 'closed', text: 'BACKTEST', past: true } : rx ? { state: rx.awake && hub?.phase === 'on' ? 'live' : 'closed', text: hub?.phase === 'on' ? 'Closed' : 'No live prices', real: true } : mpLabel}
           marks={marks} replay={rp} behind={pm.src ? null : rr ? { spot: rr.tick().spot, open: 0, pnl: 0 } : { spot: tick.spot, open: livePos.length, pnl: livePos.reduce((a, x) => a + openPnl(x, settings.risk.chargesInPnl), 0) }}
           follow={following && !rx && !pm.src ? { speed: followSpeed, heard } : null}
           onChart={c => { const s = latest.current; update({ ...s, chart: { ...s.chart, ...c } }); }}
@@ -1036,7 +972,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         {dockOpen && !rx && !pl && <Dock key={rp.src ? rp.id : 'live'} onMoney={setMoney} autoPatch={{ on: settings.autoPatch !== false, set: on => update({ ...latest.current, autoPatch: on }) }} wide={narrow || maxDock < 620 ? null : { on: dockWidth >= 600, toggle: () => { const w = dockWidth >= 600 ? DEFAULT_LAYOUT.dockWidth : Math.min(700, maxDock); setDockW(w); setLayout({ dockWidth: w }); } }} xray={settings.chart.xray} tickKey={vKey} src={view} chain={view.getOptionChain(6)} tick={vTick} seed={world.seed} steps={src.steps} speed={speed} playing={playing}
           dayLimits={limitsOf(settings.risk.day)}
           replay={rp.src ? { when: rp.src.label(), started: rp.started, drawings: vds.list().length, test: !!pr } : null}
-          following={following} marks={marks}
+          following={following} waiting={early && !multi} marks={marks}
           canTrade={mayTrade} onKind={k => setTicketFut(k === 'FUT')} onTraded={() => setPaperKey(k => k + 1)} arena={pr ? null : arena} onAskRole={() => setShowRole(true)}
           multi={multi && !pr ? { name: multi.name, players: multi.kind === 'tape' ? multi.board?.players ?? 0 : multi.view.players, closedText: multi.closedText } : null} chargesInPnl={settings.risk.chargesInPnl} onCharges={on => update({ ...settings, risk: { ...settings.risk, chargesInPnl: on } })}
           ds={vds} dsVersion={vds.version} selDrawing={selDrawing} onSelDrawing={setSelDrawing} tf={settings.chart.tf} onPick={(type, K) => setPicked({ type, K })} ticket={ticketReq?.real ? null : ticketReq}
@@ -1045,9 +981,9 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       <footer className={'statusbar' + (ws === 'real' || ws === 'past' ? ' only' : '')}>{ws === 'past' ? <><span className="pill past">BACKTEST</span>{pr && <span className="pill sim rp">REPLAY</span>}{pm.src && !atShelf && <span className="mono">{vTick.date} · {vTick.clock}</span>}<span className="muted sb-note">Real candles of the past, from files.{pm.src?.def.options ? ' Option prices are worked out from them.' : ''}{pr ? ' Practice money.' : ''} Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : rr ? <><span className="pill rv">REAL</span><span className="pill sim rp" title="The chart shows the past; real NIFTY goes on behind it">REPLAY</span><span className="mono">{vTick.date} · {vTick.clock}</span><span className="muted sb-note">Real candles of the past, to look and to plan with patches. There is no account in this replay: what an option cost then is not to be had.</span><span className="spacer" /></> : rl ? <><span className="pill rv">REAL</span><span className={'pill ' + (rl.awake ? 'open' : 'closed')}>{rl.awake ? 'Market open' : 'Market closed'}</span><span className="mono">{vTick.date} · {vTick.clock}</span><span className="muted sb-note">Prices of the exchange through {hub?.who ? BROKERS[hub.who].name : 'your broker'}, for you alone. {rl.paper ? 'Orders here are on paper; nothing goes to a broker.' : 'MAARG sends no orders.'} Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : ws === 'real' ? <><span className="muted">Real charts, only to look at. Your {multi ? 'competition' : 'simulated market'} goes on behind them.</span><span className="spacer" /></> : <>
         <span className={'pill sim' + (multi ? ' multi' : '')}>{multi ? 'MULTI' : 'SIM'}</span>
         {rp.src && <span className="pill sim rp" title="The chart shows the past; the live market goes on behind it">REPLAY</span>}
-        <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : session.market === 'closed' ? 'Market closed' : afterIndex ? 'Index closed' : 'Market open'}</span>{afterIndex && session.market !== 'closed' && <span className="muted sb-late" title="The index has closed. Futures, and options of later expiries, trade on; what expired today was settled at 15:30.">F&O until {src.mk.clock(src.mk.now().d * src.mk.DAY + src.mk.lenOf(src.mk.now().d) - 1, 60)}</span>}
+        <span className={'pill ' + (session.market === 'closed' ? 'closed' : 'open')}>{multi?.status === 'error' ? 'Not connected' : arena?.catching ? 'Updating…' : session.market === 'closed' ? 'Market closed' : afterIndex ? 'Index closed' : 'Market open'}</span>{afterIndex && session.market !== 'closed' && <span className="muted sb-late" title="The index has closed. Futures, and options of later expiries, trade on; what expired today was settled at 15:30.">F&O until {src.mk.clock(src.mk.now().d * src.mk.DAY + src.mk.lenOf(src.mk.now().d) - 1, 60)}</span>}
         <span className="mono">{tick.date} · <SimClock src={src} /></span>
-        <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : arena ? (arena.real ? 'Real time' : `Forward time · ${arena.view.speed}x`) : 'Real time (IST)') : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
+        <span className="muted">{multi ? (multi.status === 'error' ? 'Reconnecting…' : arena ? (arena.real ? 'Real time' : `Forward time · ${arena.view.speed}x`) : 'Real time (IST)') : early ? 'Asking Google Drive…' : playing ? speedLabel(speed) : following ? 'Following' + (followSpeed ? ` · ${speedLabel(followSpeed)}` : followSpeed === 0 ? ' · paused there' : '') : 'Paused'}</span>
         {arena && arena.ms !== undefined && multi?.status !== 'error' && <span className="pill open" title="This competition runs on the live server: the time that a message needs to get there and back">Live server{arena.ms == null ? '' : ` · ${arena.ms} ms`}</span>}
         {live && <span className={'pill ' + (liveStatus === 'on' ? 'open' : 'closed')} title={liveStatus === 'unsupported' ? 'Update the gatekeeper to Darbaan v2 for live sync between devices' : 'Changes on your other devices appear here within a few seconds'}>{liveStatus === 'on' ? 'Live sync' : liveStatus === 'unsupported' ? 'Live sync: update needed' : liveStatus === 'error' ? 'Live sync: retrying' : 'Live sync…'}</span>}
         {!rp.src && <TurnoverLine src={src} />}
@@ -1056,7 +992,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
         <Clocks prefs={settings.clocks} onChange={clocks => update({ ...latest.current, clocks })} />
       </footer>
       {menu && menuItems.length > 0 && <ContextMenu key={menu.x + ':' + menu.y} x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
-      {toast && createPortal(<div className="toast" role="status"><span>{moneyText(toast.text)}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
+      {toast && createPortal(<div className={'toast' + (rp.src ? ' over' : '')} role="status"><span>{moneyText(toast.text)}</span>{toast.act && <button className="btn small" onClick={() => { toast.act!.run(); setToast(null); }}>{toast.act.label}</button>}</div>, document.fullscreenElement ?? document.body)}
       {showChart && <Front><ChartSettings settings={settings} onChange={update} onClose={() => setShowChart(false)} second={activeChart === 1} flow={!multi} /></Front>}
       {pack && <Front><ImportTools pack={pack} presets={presets} ready={presetsReady} id={account?.id ?? 'this terminal'} onImport={importTools} onClose={() => setPack(null)} /></Front>}
       {showKeys && <Front><Shortcuts touch={navigator.maxTouchPoints > 0} keys={settings.keys} onKeys={k => update({ ...settings, keys: k })} onClose={() => setShowKeys(false)} /></Front>}
@@ -1071,7 +1007,7 @@ function Terminal({ boot, account, restart, mode = 'sim', multiInfo = null, onMo
       {showModes && <ModeDialog mode={mode} real={ws === 'real'} past={{ here: ws === 'past', text: past.entries.length ? past.entries.map(e => (e.set.id === 'nifty' ? 'NIFTY 50' : 'NAS100') + ', ' + spanText(e.set)).join('; ') : 'NIFTY 50 and NAS100, from files', open: () => setWs('past') }} nifty={{ state: !hub ? 'Needs a broker, which only the owner of MAARG can connect' : hub.phase === 'on' && hub.who ? `Connected through ${BROKERS[hub.who].name}` : hub.phase === 'login' || (hub.phase === 'idle' && !hub.can) ? 'Log in to your broker' : hub.phase === 'idle' ? 'Connected' : hub.phase === 'trades' ? 'Your trades come through, prices do not yet' : 'Through your broker: Zerodha or Upstox', on: hub?.phase === 'on', open: () => openReal(REAL_NIFTY), ...(hub ? { broker: () => { if (hub.phase === 'off') void hub.start(); setShowBroker(true); } } : {}) }} onSearch={openSearch} onReal={() => setWs('real')} multi={multiStatus} market={!multi ? { now: def.id, at: src.mk.utc(src.mk.S.cursor), pick: goMarket } : undefined} onMode={(m, older) => onMode?.(m, older)} onCup={h => { setShowModes(false); setWs('trade'); if (canOpen(h, isOrganizer)) openArena(h.id); else openAbout(h.id); }} onComp={() => { setShowModes(false); openAbout(); }} onMaster={() => { setShowModes(false); setShowControl('multi'); }} onClose={closeModes} />}
       {showComp && account && <CompDialog key={String(showComp)} code={linked} record={typeof showComp === 'string' ? showComp : undefined} gate={account.gate} cups={cups} first={about ?? hello?.id ?? null} here={arena?.mp.id ?? null} master={isOrganizer} onCups={l => onCups?.(l)} onOpen={openArena} onMaster={id => { setAbout(id ?? null); setShowComp(false); setShowControl('multi'); }} me={account.profile.uid} onReview={id => { setShowComp(false); openPast(id); }} onClose={() => setShowComp(false)} />}
       {showRole && arena && <RoleDialog feed={arena} onClose={() => setShowRole(false)} onDone={text => { setShowRole(false); setToast({ text }); }} />}
-      {showSettings && <SettingsDialog def={def} rates={rates} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} notSim={multi ? 'multi' : rpS.src ? 'replay' : null} cupTime={arena?.master && arena.view.st !== 'ended' ? <><h3>Multiplayer: time of {arena.name}</h3><p className="note tight">For all players in the same moment.</p><CupTime feed={arena} /></> : undefined} trades={src.closedTrades().length}
+      {showSettings && <SettingsDialog def={def} rates={rates} start={showSettings === true ? undefined : showSettings} settings={settings} seed={world.seed} storageKind={store.kind} account={account} save={sync ? sign : undefined} onChange={update} onClose={() => setShowSettings(false)} onKeys={() => { setShowSettings(false); setShowKeys(true); }} onLook={() => { setShowSettings(false); setWs('trade'); setShowChart(true); }} following={following} waiting={early} notSim={multi ? 'multi' : rpS.src ? 'replay' : null} cupTime={arena?.master && arena.view.st !== 'ended' ? <><h3>Multiplayer: time of {arena.name}</h3><p className="note tight">For all players in the same moment.</p><CupTime feed={arena} /></> : undefined} trades={src.closedTrades().length}
         onNewWorld={newWorld} onExport={doExport} onCopy={doCopy} onImport={doImport} />}
     </div>
   );

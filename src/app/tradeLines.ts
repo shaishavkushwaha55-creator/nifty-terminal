@@ -98,7 +98,7 @@ export async function tradeAct(t: Trades, a: TradeAction, say: (text: string, ba
   }
   if (a.op === 'close') {
     if (order) { const o = src.openOrders().find(x => 'o' + x.id === a.key); if (!o) return; if (src.multi) { const r = await src.cancelRemote(o.id); if (!r.ok) say(r.message || 'Not cancelled.', true); } else src.cancelOrder(o.id); redraw(); return; }
-    if (src.multi) { const r = await src.exitRemote(a.key); say(r.message || (r.ok ? 'Closed at market.' : 'Not closed.'), !r.ok); } else { const bad = src.exitPosition(a.key); say(bad ?? 'Closed at market.', !!bad); } redraw(); return;
+    if (src.multi) { const r = await src.exitRemote(a.key); say(r.message || (r.ok ? 'Closed at market.' : 'Not closed.'), !r.ok); } else { const bad = src.exitHurts(a.key) ?? src.exitPosition(a.key); say(bad ?? 'Closed at market.', !!bad); } redraw(); return;
   }
   const n = ++count, x = order ? null : src.positionsDetailed().find(p => p.key === a.key), o = order ? src.openOrders().find(p => 'o' + p.id === a.key) : null; if (!x && !o) return;
   let e: ExitChange & { price?: number } = {}; const show: { tp?: number | null; sl?: number | null; price?: number } = {}, put = (kind: ExitKind, level: number | null | undefined) => { if (level === undefined) return; e = { ...e, [kind]: level == null ? null : { v: level } }; show[kind] = level; };

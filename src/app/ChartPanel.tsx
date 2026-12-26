@@ -78,7 +78,7 @@ interface Props {
   /** patches on real prices count with this money (0.58.0) */ onPurse?: (k: 'paper' | 'own') => void;
   onTradePatch: (d: Drawing, r: PatchPlan, /** which sides go into the order ticket (0.40.0) */ with_: { tp: boolean; sl: boolean }) => void;
   /** Orders can be sent from this device; something about a trade was changed on the chart (0.35.0). */
-  canTrade: boolean; onTraded?: () => void;
+  canTrade: boolean; onTraded?: () => void; /** Google is asked where the market stands; it goes on in a moment (0.66.0) */ starting?: boolean;
   /** New Long and Short patches plan futures, because the order ticket stands on FUT. */
   futures?: boolean;
   /** A line at the bottom of the screen, with something to undo it (0.31.0). */
@@ -139,8 +139,9 @@ export function ChartPanel(p: Props) {
       for (const d of ['0', '1', '2', '3']) { el.dataset.dense = d; if (a.scrollWidth + z.scrollWidth + 4 + (more ? (d < '2' ? 88 : 66) : 0) <= w) return; } el.dataset.dense = 'rows';
     };
     fit(); let last = el.clientWidth; const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { if (el.clientWidth !== last) { last = el.clientWidth; fit(); } }) : null; ro?.observe(el); void document.fonts?.ready.then(fit);
-    return () => ro?.disconnect();
-  }, [more, String(p.chart.tfs ?? ''), viewOf(act).tf, !!p.replay.src, !!p.multi, !!p.follow, p.playing]);
+    const letters = () => { fit(); for (const c of charts.current) c?.requestDraw(); }; document.fonts?.addEventListener?.('loadingdone', letters);      // the page does not wait for its fonts (0.66.0): the toolbar and the charts take them when they are there
+    return () => { ro?.disconnect(); document.fonts?.removeEventListener?.('loadingdone', letters); };
+  }, [more, !!p.starting, String(p.chart.tfs ?? ''), viewOf(act).tf, !!p.replay.src, !!p.multi, !!p.follow, p.playing]);
   const textChart = useRef<0 | 1>(0);
   const allCharts = () => charts.current.filter((c): c is Chart => !!c);
   // the patch's market: the sim option model, refreshed every tick (balance, IV, expiries)
@@ -437,7 +438,7 @@ export function ChartPanel(p: Props) {
           </div>
         ) : (
         <div className="sim-ctl" role="group" aria-label="Simulator controls">
-          <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} />
+          <RunState src={p.src} playing={p.playing} closed={p.session.market === 'closed'} starting={p.starting} />
           <button className={'btn ' + (p.playing ? '' : 'primary')} onClick={p.onPlay} aria-label={p.playing ? 'Pause the simulation' : 'Play the simulation'}>
             <span aria-hidden="true">{p.playing ? '❚❚' : '▶'}</span><span className="lbl"> {p.playing ? 'Pause' : 'Play'}</span>
           </button>
@@ -447,7 +448,7 @@ export function ChartPanel(p: Props) {
           {!narrow && <button className={'icon-btn' + (p.timer ? ' on' : '')} onClick={() => p.onTimer(!p.timer)} aria-pressed={p.timer} aria-label="Timer between sessions" title={p.timer ? 'Timer between sessions: ON. After the close the market waits and a countdown runs. Click to turn it off' : 'Timer between sessions: OFF. After the close the next session opens by itself, the market runs until you pause it. Click to turn it on'}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5" /><path d="M12 9.5v4l2.5 2M9.5 3h5" />{!p.timer && <path d="M4 4l16 17" />}</svg>
           </button>}
-          {!p.playing && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
+          {!p.playing && !p.starting && <button className="btn" onClick={p.onStep} title="Advance one minute (opens the next session when the market is closed)" aria-label="Advance one minute">+1<span className="u-long"> min</span><span className="u-short">m</span></button>}
         </div>)}
         <div className="view-ctl" role="group" aria-label="Layout">
           <LayoutMenu layout={layout} solo={alone} onSolo={() => setSolo(s => !s)} onLayout={l => { p.onChart({ layout: l }); setSolo(false); if (l === 'one') setActive(0); }} saved={p.saved} narrow={narrow} onSettings={p.onChartSettings} />

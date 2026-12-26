@@ -44,6 +44,8 @@ export interface PatchMarket {
   strikeStep: number; lotSize: number; freezeQty: number;
   /** ₹ of margin for one lot of futures now (0.35.0). */
   futMargin: number;
+  /** … and for one lot of this option, sold (0.65.0). Absent: not known here, and its lots follow the risk alone. */
+  optMargin?(c: PatchContract): number;
   /** What orders cost here (0.41.0); absent: Zerodha's rates. */
   rates?: ChargeRates;
   /** Available balance (paper now, Kite later); null = not known. */
@@ -85,7 +87,7 @@ export interface Cell { prem: number; pnl: number }
 export interface PatchPlan {
   c: PatchContract; isDefault: boolean;
   a: number; b: number; h: HitTimes; dur: number;
-  pe: number; slEnd: number; lots: number; q: number; /** ₹ that a point of one unit is worth: 1 in NIFTY (0.43.0) */ w: number; mode: 'AUTO' | 'MANUAL' | 'POSITION';
+  pe: number; slEnd: number; lots: number; q: number; /** need is margin (futures, a sold option), not a premium (0.65.0) */ margin: boolean; /** ₹ that a point of one unit is worth: 1 in NIFTY (0.43.0) */ w: number; mode: 'AUTO' | 'MANUAL' | 'POSITION';
   lot: LotResult; grossRisk: number; riskNet: number; need: number; afford: boolean; orders: number; split: string;
   tpT: number; slT: number; tpLate: boolean; slLate: boolean; tpPrem: number; slPrem: number; tpNet: number; slNet: number;
   tpTheta: number; slTheta: number; rr: number; ptsRR: number; rrOk: boolean;
@@ -107,7 +109,8 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
   const peModel = pAt(geo.en, 0), avg = held > 0 ? m.positionAvg(c, key) : null;
   const pe = avg ?? peModel, slEnd = pAt(geo.sl, dur);                      // a held position uses its real average price
   // risk per lot without charges: what the premium loses at SL by the patch end (buy) or gains (sell)
-  const lot = suggestLots({ entryPrem: pe, slPrem: buy ? slEnd : 2 * pe - slEnd, lotSize: m.lotSize * w, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: buy || fut ? m.balance : null, freezeQty: m.freezeQty, ...(fut ? { perLot: m.futMargin } : {}), ...(m.fx ? { step: m.fx.step } : {}) });
+  const block = fut ? m.futMargin : buy ? null : m.optMargin?.(c) ?? null;                                                                                            // ₹ of margin for one lot; null: it is bought for its premium, or nobody knows
+  const lot = suggestLots({ entryPrem: pe, slPrem: buy ? slEnd : 2 * pe - slEnd, lotSize: m.lotSize * w, maxLoss: risk.maxLoss, minLoss: risk.minLoss, balance: buy || block != null ? m.balance : null, freezeQty: m.freezeQty, ...(block != null ? { perLot: block } : {}), ...(m.fx ? { step: m.fx.step } : {}) });
   const mode: PatchPlan['mode'] = held > 0 ? 'POSITION' : data?.lots != null ? 'MANUAL' : 'AUTO';
   const lots = Math.max(m.fx?.min ?? 1, held > 0 ? held : data?.lots ?? (lot.lots || (m.fx?.min ?? 1)));
   const q = lots * m.lotSize;
@@ -128,11 +131,11 @@ export function planPatch(geo: PatchGeo, data: PatchData | undefined, m: PatchMa
       return { dm, tag, clock: tag === 'close' ? m.clock(geo.g0 + day0 - 1, 60) : whenText(m, geo.g0 + dm, geo.g0), flat: cell(geo.en), tp: cell(geo.tp), sl: cell(geo.sl), isEnd: dm === dur };
     });
   const perOrder = Math.max(1, Math.floor(m.freezeQty / m.lotSize));
-  const orders = Math.ceil(lots / perOrder);
+  const orders = Math.ceil(lots / perOrder), need = block != null ? block * lots : pe * q;
   return {
-    c, isDefault, a, b, h, dur, pe, slEnd, lots, q, w, mode, lot,
+    c, isDefault, a, b, h, dur, pe, slEnd, lots, q, w, mode, lot, margin: block != null,
     grossRisk: Math.round(Math.abs(lot.riskPerLot) * lots), riskNet: -net(pe, slEnd),
-    need: Math.round(fut ? m.futMargin * lots : pe * q), afford: (!buy && !fut) || held > 0 || m.balance == null || (fut ? m.futMargin * lots : pe * q) <= m.balance,
+    need: Math.round(need), afford: (!buy && block == null) || held > 0 || m.balance == null || need <= m.balance,
     orders, split: lots > perOrder ? `${perOrder} + ${lots - perOrder}${lots > 2 * perOrder ? ' …' : ''} lots` : `${lots} lots`,
     tpT, slT, tpLate: h.tTP > dur, slLate: h.tSL > dur, tpPrem, slPrem, tpNet, slNet,
     tpTheta: tpNet - pnl(pe, pAt(geo.tp, 0)), slTheta: slNet - pnl(pe, pAt(geo.sl, 0)),

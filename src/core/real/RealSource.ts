@@ -33,6 +33,8 @@ export class RealSource extends SimSource {
   get atClose() { return !this.awake; }
   tick(): Tick { const mk = this.rk, g = mk.S.cursor, on = this.awake; return { spot: mk.spot(), time: mk.clock(g), date: mk.date(on ? mk.LIVE0 * mk.DAY : g), live: true, clock: on ? clockText(this.at(), true) : mk.clock(g, 60, true), market: on ? 'open' : 'closed' }; }
   fineClock() { return this.tick().clock!; }
+  /** The paper account counts its margin itself (RealPaper.ts). */
+  get blocks() { return false; }
   /** For the time left in the candle in progress; none when the index is closed. */
   sessionSeconds() { return this.phase() === 'open' && this.rk.running ? Math.floor((this.at() - this.rk.openAt(this.rk.LIVE0)) / 1000) : null; }
   session(): SessionInfo {
@@ -81,6 +83,6 @@ export class RealSource extends SimSource {
   patchMarket(): PatchMarket {
     const mk = this.rk, one = (c: PatchContract) => ({ type: c.type as 'CE' | 'PE', K: c.K, exp: c.exp });
     const base = super.patchMarket(), own = (c: PatchContract) => { const p = c.type === 'FUT' ? null : this.rk.own.pos[mk.ikey(one(c))], q = p ? (c.side === 'buy' ? p.q : -p.q) : 0; return q > 0 ? p : null; }, lots = (c: PatchContract) => (own(c) ? Math.round(Math.abs(own(c)!.q) / this.lotSize) : 0);
-    return { ...base, balance: this.purseNow === 'paper' ? this.getBalance().available : this.money, positionLots: (c, key) => (isOwn(key) ? lots(c) : base.positionLots(c) || (key ? 0 : lots(c))), positionAvg: (c, key) => (isOwn(key) ? own(c)?.avg ?? null : base.positionAvg(c) ?? (key ? null : own(c)?.avg ?? null)), positionIn: (c, key) => (isOwn(key) || (!key && !base.positionLots(c)) ? `your position at ${this.ownAt || 'your broker'}` : 'your paper position'), place: c => (c.type === 'FUT' ? mk.fut?.name : mk.contractOf(one(c))?.name) ?? null, ...(this.paper ? { paper: { now: this.purseNow, free: this.getBalance().available, own: this.money, at: this.ownAt || 'Broker' } } : {}), prem: (c, S, g) => r05(Math.max(0.05, mk.premAt(one(c), S, g).p)), greeks: (c, S, g) => { const x = mk.premAt(one(c), S, g); return { delta: x.d, gamma: x.g, thetaDay: mk.premAt(one(c), S, g + mk.DAY).p - x.p, vega: x.vega, iv: x.iv * 100 }; } };
+    return { ...base, balance: this.purseNow === 'paper' ? this.getBalance().available : this.money, positionLots: (c, key) => (isOwn(key) ? lots(c) : base.positionLots(c) || (key ? 0 : lots(c))), positionAvg: (c, key) => (isOwn(key) ? own(c)?.avg ?? null : base.positionAvg(c) ?? (key ? null : own(c)?.avg ?? null)), positionIn: (c, key) => (isOwn(key) || (!key && !base.positionLots(c)) ? `your position at ${this.ownAt || 'your broker'}` : 'your paper position'), place: c => (c.type === 'FUT' ? mk.fut?.name : mk.contractOf(one(c))?.name) ?? null, optMargin: this.paper && this.purseNow === 'paper' ? c => this.paper!.unit(one(c)) * this.lotSize : undefined, ...(this.paper ? { paper: { now: this.purseNow, free: this.getBalance().available, own: this.money, at: this.ownAt || 'Broker' } } : {}), prem: (c, S, g) => r05(Math.max(0.05, mk.premAt(one(c), S, g).p)), greeks: (c, S, g) => { const x = mk.premAt(one(c), S, g); return { delta: x.d, gamma: x.g, thetaDay: mk.premAt(one(c), S, g + mk.DAY).p - x.p, vega: x.vega, iv: x.iv * 100 }; } };
   }
 }

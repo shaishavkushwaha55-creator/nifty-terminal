@@ -44,12 +44,12 @@ export function useTradeSounds(src: SimSource | null, tickKey: string) {
 
 /** Is the margin low? It becomes low below 70% of what the positions need, and stays so until it is above 85% again. */
 export function marginLow(was: boolean, b: { need: number; equity: number } | null | undefined): boolean { if (!b || !(b.need > 0)) return false; const part = b.equity / b.need; return part < MARGIN_LOW || (was && part < MARGIN_FINE); }
-/** The margin of an account that has one: a competition's, or a private market's or replay's in a market with a fixed margin (NAS100, 0.44.1). */
-export function marginOf(arena: ArenaFeed | null, src: Pick<SimSource, 'marginAccount'> | null | undefined): { need: number; equity: number } | null { if (arena) return arena.bal ?? null; const a = src?.marginAccount(); return a ? { need: a.used, equity: a.equity } : null; }
-/** Margin: a word and a sound when it becomes low, once until it is fine again. */
-export function useMarginWarning(arena: ArenaFeed | null, src: SimSource | null | undefined, key: string | number, say: (text: string) => void) {
+/** The margin of an account that has one: a competition's, or a private market's or replay's: with a fixed margin (NAS100, 0.44.1), or NIFTY with futures or sold options (0.65.0), when it can be closed for it. */
+export function marginOf(arena: ArenaFeed | null, src: (Pick<SimSource, 'marginAccount'> & Partial<Pick<SimSource, 'marginUse'>>) | null | undefined): { need: number; equity: number } | null { if (arena) return arena.bal ?? null; const a = src?.marginAccount(); if (a) return { need: a.used, equity: a.equity }; const b = src?.marginUse?.(); return b && b.need > 0 && !b.spared ? { need: b.need, equity: b.equity } : null; }
+/** Margin: a word and a sound when it becomes low, once until it is fine again. over: it is fine, or nothing is open any more: the word goes. */
+export function useMarginWarning(arena: ArenaFeed | null, src: SimSource | null | undefined, key: string | number, say: (text: string) => void, over: () => void) {
   const low = useRef(false); useEffect(() => {
-    const b = marginOf(arena, src), now = marginLow(low.current, b); if (now && !low.current) { sound('margin'); say(`Margin low: your equity covers ${Math.max(0, Math.round(b!.equity / b!.need * 100))}% of the margin. Below 50% the exchange closes your positions.`); } low.current = now;
+    const b = marginOf(arena, src), now = marginLow(low.current, b); if (now && !low.current) { sound('margin'); say(`Margin low: your equity covers ${Math.max(0, Math.round(b!.equity / b!.need * 100))}% of the margin. Below 50% the exchange closes your positions.`); } else if (!now && low.current) over(); low.current = now;
   }, [arena, src, key]);      // eslint-disable-line react-hooks/exhaustive-deps
 }
 

@@ -29,6 +29,8 @@ interface Props {
   onChange: (s: SettingsV2) => void; onClose: () => void;
   /** This device only follows the market (0.27.1): a new market or a restore would be undone by the device that runs it. */
   following?: boolean;
+  /** Google has not said yet where this market stands (0.66.0). */
+  waiting?: boolean;
   /** Why the market of this device cannot be replaced now (0.30.0): in Multiplayer "Start new market" replaced the player's own SIM market behind his back. */
   notSim?: 'multi' | 'replay' | null;
   /** The Master, in a competition: Forward time or Real time for everybody in it (0.48.0). */
@@ -42,8 +44,9 @@ interface Props {
   onNewWorld: (seed: number) => void; onExport: () => void; onCopy: () => Promise<boolean>; onImport: (f: File) => void;
 }
 
-export function SettingsDialog({ start, rates, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following, notSim, cupTime, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
+export function SettingsDialog({ start, rates, def, settings, seed, storageKind, account, save, onChange, onClose, onKeys, onLook, following: follows, waiting = false, notSim, cupTime, trades, onNewWorld, onExport, onCopy, onImport }: Props) {
   const [tab, setTab] = useState<Tab>(start ?? 'general'), [say, setSay] = useState<string | null>(null);
+  const following = follows || waiting;
   const [capital, setCapital] = useState(String(settings.paper.capital));
   const [newSeed, setNewSeed] = useState(String(Math.floor(Math.random() * 1e8)));
   const [sure, setSure] = useState(false);
@@ -100,7 +103,7 @@ export function SettingsDialog({ start, rates, def, settings, seed, storageKind,
                 {!capOk && <p className="err">Enter an amount between ₹10,000 and ₹10,00,00,000.</p>}
                 {saveRow('cap', 'Save capital', capOk, cap === settings.paper.capital)}
               </form>
-              <p className="note">Current: {inr(settings.paper.capital)}. This is simulated money for paper trading in the SIM market only.</p>
+              <p className="note">Current: {inr(settings.paper.capital)}. This is simulated money for paper trading in the SIM market only. NIFTY futures and sold options tie up margin from it, as at a broker: about 12% of their value.</p>
               <h3>Risk and RR (Long/Short patch)</h3>
               <form onSubmit={saver('risk', riskOk && !riskSame, () => onChange({ ...settings, risk: { ...settings.risk, minLoss: mn, maxLoss: mx, rr: rrN } }))}>
               <div className="row-gap">
@@ -170,7 +173,7 @@ export function SettingsDialog({ start, rates, def, settings, seed, storageKind,
               <h3>Current simulated market: {def.name}</h3>
               <p className="note">World seed <b className="mono">{seed}</b>. The same seed always produces the same market, so your progress is restored exactly when you reopen the terminal.</p>
               <h3>Start a new simulated market</h3>
-              {following && <p className="note warn-note">This market runs on another device. Take it over first ("Use the market here").</p>}
+              {follows ? <p className="note warn-note">This market runs on another device. Take it over first ("Use the market here").</p> : waiting && <p className="note warn-note">Google Drive is asked for the latest of this market. A new one can be started in a moment.</p>}
               <label className="field">Seed<input inputMode="numeric" value={newSeed} onChange={e => setNewSeed(e.target.value.replace(/\D/g, ''))} /></label>
               {!sure
                 ? <button className="btn danger" disabled={!newSeed || following} onClick={() => setSure(true)}>Start new market</button>
@@ -186,7 +189,8 @@ export function SettingsDialog({ start, rates, def, settings, seed, storageKind,
                 ? <>{account.profile.role === 'admin'
                     ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). Your gatekeeper reads and writes it after checking your sign-in. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
                     : <p className="note">In the organizer's Google Drive, in a sheet of your own that no other player can read.</p>}
-                  <p className="note">Everything saves by itself: on this device within half a second, in Google Drive one to two seconds later. What Google Drive has is taken off this device again. After a crash, a power cut or lost internet, the next opening here sends what was missing.</p>
+                  <p className="note">Everything saves by itself: on this device within half a second, in Google Drive one to two seconds later. After a crash, a power cut or lost internet, the next opening here sends what was missing.</p>
+                  <p className="note">To open at once, this browser also keeps your simulated market, settings, drawings and replays until you sign out. Your real trades, the journal and everything about your broker are not part of that copy.</p>
                   {save && <p className={'note save-now ' + save.tone} role="status"><span className={'dot ' + save.tone} aria-hidden="true" /> {save.tip}</p>}</>
                 : storageKind === 'drive'
                 ? <p className="note">In your Google Drive: My Drive › your folder › NIFTY_Terminal › NIFTY_Terminal_Data (one row per saved item). This device keeps a copy for speed. Any device that opens the terminal inside Claude gets the same data. <a href={DRIVE.sheetUrl} target="_blank" rel="noreferrer">Open it in Google Drive</a></p>
@@ -196,7 +200,7 @@ export function SettingsDialog({ start, rates, def, settings, seed, storageKind,
               <div className="row-gap">
                 <button className="btn" onClick={onExport}>Download backup</button>
                 <button className="btn" onClick={() => { void onCopy().then(ok => setCopied(ok ? 'Backup copied. Paste it into a text file to keep it.' : 'Could not copy here.')); }}>Copy backup</button>
-                <label className={'btn file-btn' + (following ? ' off' : '')} title={following ? 'This market runs on another device. Take it over first.' : undefined}>Restore from backup<input type="file" accept="application/json,.json" disabled={following} onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); }} /></label>
+                <label className={'btn file-btn' + (following ? ' off' : '')} title={follows ? 'This market runs on another device. Take it over first.' : following ? 'Google Drive has not answered yet.' : undefined}>Restore from backup<input type="file" accept="application/json,.json" disabled={following} onChange={e => { const f = e.target.files?.[0]; if (f) onImport(f); }} /></label>
               </div>
               {copied && <p className="note" role="status">{copied}</p>}
             </>)}

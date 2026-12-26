@@ -13,6 +13,7 @@ import { EVEN, MEAN_FROM, averaged, expiryDays, ivAtMinute, ivAtmAt, lately, min
 import { plannedAt } from './halfhour';
 import { atAsk, wayOf } from '../arena/prints';
 import { cancelOrder, check, closePos, moveOrder, mtm, newAccount, place, setExits, setState, stateOf, tidy, type PaperMarket } from './paper';
+import { keepOld, marginCall, needsMargin } from '../margin';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type ReplayTf = number | 'D' | 'W' | 'M';
@@ -156,7 +157,8 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const tick = () => (R.byTime ? mk.utc(M[i].g) / 60_000 : M[i].g as number) * TICKS + Math.max(0, k - 1), asked = (x: { type: 'CE' | 'PE'; K: number; exp: number }, t: number, n: number) => atAsk(x.type, x.K, R.byTime && R.dayNo ? R.dayNo(x.exp) : x.exp - mk.LIVE0, spot(), t, wayOf(spot(), M[i].o), n);
   /** The lowest and the highest price of an option since a waiting stop looked last: it looks at least at every fourth tick. */
   let ear = 0; const range = (x: any): [number, number] => { const q = quote(x); if (x.type === 'FUT' || q.expired || !mk.moves()) return [q.ltp, q.ltp]; const to = tick(); let a = false, b = false; for (let n = Math.min(to, Math.max(ear + 1, to - 3)); n <= to && !(a && b); n++) if (asked(x, q.T!, n)) a = true; else b = true; return [b ? q.bid : q.ask, a ? q.ask : q.bid]; };
-  const heed = (hi: number, lo: number) => { check(A, view, hi, lo); ear = tick(); };
+  /** The account looks at the price. edge: the highest or the lowest one of a minute, or its last: there it is seen whether equity still covers the margin (0.65.0), so a margin call depends on the way alone. */
+  const heed = (hi: number, lo: number, edge = false) => { check(A, view, hi, lo); if (edge && !A.fx) marginCall(A, { spot, quote, now }, () => check(A, view, spot(), spot())); ear = tick(); };
   function chain(expD: number, width: number) {
     const Sp = spot(), at = Math.round(Sp / 50) * 50, rows: { K: number; ce: Quote; pe: Quote }[] = [];
     for (let k = -width; k <= width; k++) { const K = at + k * 50; rows.push({ K, ce: quote({ type: 'CE', K, exp: expD }), pe: quote({ type: 'PE', K, exp: expD }) }); }
@@ -175,8 +177,8 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
   const lock = <R>(f: () => R): R => { const v = A.ver, r = f(); if (A.ver !== v) mark(); return r; };
   const holds = () => Object.keys(A.pos).some(k => A.pos[k].q);
   const busy = () => holds() || A.orders.length > 0;
-  /** Something depends on the way inside a minute: a waiting order, or a margin account with an open position (0.43.0). */
-  const watch = () => A.orders.length > 0 || (!!A.fx && holds());
+  /** Something depends on the way inside a minute: a waiting order, or an open position that needs margin (0.43.0: NAS100, 0.65.0: futures and sold options). */
+  const watch = () => A.orders.length > 0 || (A.fx ? holds() : needsMargin(A));
   const way1 = (b: Bar) => minuteWay((real || R.byTime ? { ...b, g: mk.utc(b.g) / 60_000 } : b) as any, A.fx ? mk.def.step : undefined), /** the last minute of a day: also when the ones after it are missing in a file */ end = (j: number) => M[j].m === mk.lenOf(M[j].d) - 1 || (j + 1 < M.length && M[j + 1].d !== M[j].d);
 
   // ---------- time ----------
@@ -200,7 +202,7 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
    *  every fourth tick. Which moments are looked at depends on the way alone, never on how fast it is played. False: stopped by an exit. */
   function play(to: number): boolean {
     const w = way ?? (way = way1(M[i])), P = w.p, was = halt ? autoExits() : 0;
-    const at = (p: number) => { px = p; const v = A.ver; heed(p, p); if (A.ver === v) return true; mark(); return !halt || autoExits() === was; };
+    const at = (p: number, edge = false) => { px = p; const v = A.ver; heed(p, p, edge); if (A.ver === v) return true; mark(); return !halt || autoExits() === was; };
     while (k < to) {
       if (!watch()) { k = to; break; }
       const p = P[k];
@@ -208,13 +210,13 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
         const q = P[k - 1], dir = Math.sign(p - q), hit = (A.orders as any[]).map(levelOf).filter((x): x is number => x != null && (x - q) * dir > 0 && (p - x) * dir > 0).sort((x, y) => (x - y) * dir);
         for (const lvl of hit) if (!at(lvl)) { k++; return false; }
       }
-      const look = k === 0 || k === w.a || k === w.b || (k + 1) % 4 === 0 || (A.orders as any[]).some(x => levelOf(x) === p); k++;
-      if (look && watch() && !at(p)) return false;
+      const edge = k === w.a || k === w.b, look = edge || ((!!A.fx || A.orders.length > 0) && (k === 0 || (k + 1) % 4 === 0 || (A.orders as any[]).some(x => levelOf(x) === p))); k++;
+      if (look && watch() && !at(p, edge)) return false;
     }
     return true;
   }
   /** The end of minute i: its close, and expiry at the end of a day. */
-  function close_() { finish(); const v = A.ver; if (watch() || (ends(i) && holds())) heed(M[i].c, M[i].c); if (A.ver !== v) mark(); }
+  function close_() { finish(); const v = A.ver; if (watch() || (ends(i) && holds())) heed(M[i].c, M[i].c, true); if (A.ver !== v) mark(); }
   /** Shows the minutes up to index j (never past the market's last finished minute), playing every order and expiry on the way. */
   function forward(j: number): number {
     j = clamp(j); halt = false;
@@ -277,8 +279,8 @@ export function makeReplay(mk: Market, o: { capital: number; lot?: number }) {
     shown: () => k,
     /** The minute the account last changed (−1: never), and its place in time (null: never). */
     lockIndex: () => lockI, lockedAt: () => lockG,
-    state: (): ReplayState => ({ g: M[i].g, ...(part ? { k } : {}), lockG, paper: stateOf(A) }),
-    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); finish(); if (s.k && s.k > 0 && s.k < TICKS && M[i].g === s.g) { k = Math.floor(s.k); way = way1(M[i]); show(); } lockG = s.lockG ?? null; lockI = lockG == null ? -1 : mk.idxOfG(lockG); if (s.paper) { setState(A, s.paper); tidy(A); } }
+    state: (): ReplayState => ({ g: M[i].g, ...(part ? { k } : {}), lockG, paper: { ...stateOf(A), ...(A.fx ? {} : { mg: 1 }) } }),      // mg: margin was blocked when it was saved (0.65.0)
+    restore(s: ReplayState) { i = clamp(mk.idxOfG(s.g)); finish(); if (s.k && s.k > 0 && s.k < TICKS && M[i].g === s.g) { k = Math.floor(s.k); way = way1(M[i]); show(); } lockG = s.lockG ?? null; lockI = lockG == null ? -1 : mk.idxOfG(lockG); if (s.paper) { setState(A, s.paper); tidy(A); if (!A.fx && !(s.paper as { mg?: number }).mg) keepOld(A, { spot, quote, now }); } }
   };
 }
 export type ReplayMarket = ReturnType<typeof makeReplay>;

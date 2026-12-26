@@ -6,8 +6,9 @@
 // terminal can read it, nobody else.
 import type { Envelope } from './Store';
 
-/** env null: the document was removed. at: the time of the save or the removal. soft: only where something that runs was at the moment. */
-export interface OutItem { path: string; env: Envelope | null; at: string; soft?: boolean }
+/** env null: the document was removed. at: the time of the save or the removal. soft: only where something that runs was at the moment.
+ *  base: it was changed before Drive had answered (0.66.0), and this is what the person saw then: Drive may have had something later (SyncStore.restore). */
+export interface OutItem { path: string; env: Envelope | null; at: string; soft?: boolean; base?: Envelope }
 export interface Outbox {
   all(): Promise<OutItem[]>;
   /** A soft item is written twice a second; it may stay in the computer's own write buffer for a moment. */
@@ -36,7 +37,7 @@ export class MemoryOutbox implements Outbox {
 }
 
 const DB = 'maarg-unsent', TABLE = 'items', WORDS = 'maarg-unsent:';
-interface Row { env: Envelope | null; at: string; soft?: boolean }
+interface Row { env: Envelope | null; at: string; soft?: boolean; base?: Envelope }
 /** In the browser's database; at closing time in localStorage, which is the only place that is written at once. */
 export class BrowserOutbox implements Outbox {
   private constructor(private db: IDBDatabase, private who: string) {}
@@ -65,11 +66,11 @@ export class BrowserOutbox implements Outbox {
   async all(): Promise<OutItem[]> {
     const out = await new Promise<OutItem[]>((resolve, reject) => {
       const s = this.db.transaction(TABLE, 'readonly').objectStore(TABLE), k = s.getAllKeys(this.range()), v = s.getAll(this.range()); v.onerror = k.onerror = () => reject(v.error ?? k.error);
-      v.onsuccess = () => resolve((v.result as Row[]).map((r, i) => ({ path: String(k.result[i]).slice(this.who.length + 1), env: r.env, at: r.at, ...(r.soft ? { soft: true } : {}) })));
+      v.onsuccess = () => resolve((v.result as Row[]).map((r, i) => ({ path: String(k.result[i]).slice(this.who.length + 1), env: r.env, at: r.at, ...(r.soft ? { soft: true } : {}), ...(r.base ? { base: r.base } : {}) })));
     });
     return merge([out, this.words()]);
   }
-  put(item: OutItem) { return this.run(!!item.soft, s => { s.put({ env: item.env, at: item.at, ...(item.soft ? { soft: true } : {}) } satisfies Row, this.key(item.path)); }); }
+  put(item: OutItem) { return this.run(!!item.soft, s => { s.put({ env: item.env, at: item.at, ...(item.soft ? { soft: true } : {}), ...(item.base ? { base: item.base } : {}) } satisfies Row, this.key(item.path)); }); }
   done(path: string, at: string) { return this.run(true, s => { const k = this.key(path), g = s.get(k); g.onsuccess = () => { const r = g.result as Row | undefined; if (r && r.at <= at) s.delete(k); }; }); }
   async clear(prefix = '') { const w = prefix ? this.words().filter(x => !x.path.startsWith(prefix)) : []; this.last([]); if (w.length) this.last(w); await this.run(false, s => { s.delete(this.range(prefix)); }); }
   private words(prefix = ''): OutItem[] { try { const l = JSON.parse(localStorage.getItem(WORDS + this.who) ?? '[]') as OutItem[]; return Array.isArray(l) ? l.filter(x => x && typeof x.path === 'string' && typeof x.at === 'string' && x.path.startsWith(prefix)) : []; } catch { return []; } }

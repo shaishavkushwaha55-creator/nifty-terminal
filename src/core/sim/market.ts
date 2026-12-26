@@ -430,7 +430,17 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const tidyPaper = () => tidy(A);
 
   S.gen = 0;
+  // [device: kept.ts (0.66.0)
+  /** The engine was just put back to the close of a day that this device kept: its candles take the place of the few that a new market begins with, and what was worked out from those is forgotten. */
+  function resumed() {
+    M.length = rawMin.length; engN = 0; sync(); S.cursor = frontierG(); S.gen++; O = null; optFrom = eng.step; from = to = heard = eng.step * 15;
+    ivNow.step = -1; ivMin.clear(); known.length = 0; knew = { i: -1, v: null }; vw.pv.length = vw.v.length = 0; ft.day = -1; half = { d: -1, i: 0 };
+  }
+  // device]
   return { def, fx: money, lenOf, INDEX, stepIn, dayStart, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
+    // [device
+    resumed,
+    // device]
     bsFull, expiries, T, timeAt, means, meanSum, settles, planAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }
 export type Market = ReturnType<typeof makeMarket>;

@@ -276,8 +276,8 @@ describe('money and exits stay right (0.30.0)', () => {
     expect(s.openOrders().map(o => [o.type, o.exit])).toEqual([['LMT', false]]);
   });
   it('buying back a sold option needs no cash, only the lots beyond it do', () => {
-    const s = live(), inst = atmCE(s); s.setCapital(1000);
-    expect(s.placeOrder({ instrument: inst, side: -1, lots: 2, type: 'MKT' }).ok).toBe(true);
+    const s = live(), inst = atmCE(s);
+    expect(s.placeOrder({ instrument: inst, side: -1, lots: 2, type: 'MKT' }).ok).toBe(true); s.setCapital(1000);      // sold with enough margin (0.65.0), and then hardly anything is left
     expect(s.placeOrder({ instrument: inst, side: 1, lots: 3, type: 'MKT' }).message).toMatch(/^Not enough paper balance/);
     expect(s.placeOrder({ instrument: inst, side: 1, lots: 2, type: 'MKT' }).ok).toBe(true); expect(s.positionsDetailed()).toHaveLength(0);
   });

@@ -158,7 +158,7 @@ export function Login({ link, message, label, onDone }: Props) {
 
         {err && stage !== 'signup' && <p className="err" role="alert">{err}</p>}
         {stage !== 'link' && !GATEWAY_URL && <button type="button" className="link-btn" onClick={() => { setErr(null); setStage('link'); }}>Change gatekeeper link</button>}
-        <p className="note">Your market, settings and history are in Google Drive. This device keeps your sign-in, and a change only until Google Drive has it; signing out removes both.</p>
+        <p className="note">Your market, settings and history are in Google Drive. This device keeps your sign-in, a copy of your screen so that it opens at once, and a change until Google Drive has it. Signing out removes all of that.</p>
       </form>
     </div>
   );

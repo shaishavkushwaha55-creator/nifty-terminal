@@ -12,9 +12,10 @@ export function SimClock({ src }: { src: SimSource }) {
 }
 
 /** LIVE / PAUSED / CLOSED badge with the running sim clock. */
-export function RunState({ src, playing, closed }: { src: SimSource; playing: boolean; closed: boolean }) {
-  const state = closed ? 'closed' : playing ? 'live' : 'paused';
-  const label = closed ? 'CLOSED' : playing ? 'LIVE' : 'PAUSED';
+/** starting: this device shows where it knows the market; Google is asked whether another one brought it further, then it goes on (0.66.0). */
+export function RunState({ src, playing, closed, starting = false }: { src: SimSource; playing: boolean; closed: boolean; starting?: boolean }) {
+  const state = starting ? 'closed' : closed ? 'closed' : playing ? 'live' : 'paused';
+  const label = starting ? 'STARTING…' : closed ? 'CLOSED' : playing ? 'LIVE' : 'PAUSED';
   return (
     <span className={'run-state ' + state} role="status" aria-label={`Simulation ${label.toLowerCase()}`}>
       <i aria-hidden="true" />{label} <SimClock src={src} />

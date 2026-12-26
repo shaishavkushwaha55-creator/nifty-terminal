@@ -32,9 +32,21 @@ export function PositionsCard({ t, arena, charges, sending = false, onChanged }:
           {pro(arena) && <Pro key={'p' + p.key + (p.n ?? '')} t={t} x={p} feed={arena!} onSay={say} onChanged={onChanged} />}
         </div>
       ))}
+      <MarginLine src={src} />
       <ExitAll t={t} positions={list.length} waiting={waiting} onSay={say} onChanged={onChanged} />
       {msg && <p className={'note ' + (msg.ok ? 'ok-note' : 'err')} role="status">{moneyText(msg.text)}</p>}
     </section>
+  );
+}
+
+/** Futures and sold options tie up margin (0.65.0): how much, what is left, and where everything would be closed. */
+function MarginLine({ src }: { src: Trades['src'] }) {
+  const m = src.marginUse(); if (!m || !(m.need > 0 || m.wait > 0.5)) return null; const part = m.need > 0 ? m.equity / m.need : 9, low = part < 0.7 && !m.spared;
+  return (
+    <div className={'margin-line' + (low ? ' low' : '')} role="group" aria-label="Margin" title={m.need > 0 ? `What the account would lose if NIFTY moved 10% against it now, and 2% of the value of futures and sold options (4% on their last day).\n${m.spared ? 'A position from before margin was counted is open: nothing is closed for its margin.' : `Equity below ${inr(m.need / 2)}, half of it: everything is closed at market.`}` : 'What your waiting orders tie up'}>
+      {m.need > 0 && <span>Margin in use <b className="mono">{inr(m.need)}</b></span>}{m.wait > 0.5 && <span>Waiting orders <b className="mono">{inr(m.wait)}</b></span>}<span>Equity <b className="mono">{inr(m.equity)}</b></span><span>Free <b className={'mono' + (m.free < 0 ? ' down' : '')}>{inr(m.free)}</b></span>
+      {low && <span className="ml-low">Below {inr(m.need / 2)} equity everything is closed.</span>}
+    </div>
   );
 }
 

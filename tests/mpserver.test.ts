@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadGatekeeper } from './gasMock';
 import { DAY, DAY_STEPS, SPC, barsOf, decodeSteps } from '../src/core/mp/tape';
@@ -22,10 +24,8 @@ describe('server/Code.gs is the build of its sources', () => {
   it('the bundled market code is up to date (run npm run build:server after a change)', () => {
     const root = fileURLToPath(new URL('..', import.meta.url));
     const code = readFileSync(root + 'server/Code.gs', 'utf8');
-    const m = code.match(/\/\/ build ([0-9a-f]{16}) from: (.*)\n/)!;
-    const h = createHash('sha256');
-    for (const p of m[2].split(', ')) h.update(p + '\n' + readFileSync(root + p, 'utf8') + '\n');
-    expect(h.digest('hex').slice(0, 16)).toBe(m[1]);
+    // built once more: the same file (since 0.66.0 what only a device needs is left out, and the build number stays while the code does: scripts/device.mjs)
+    const to = join(tmpdir(), `code-${process.pid}.gs`); execFileSync('node', ['scripts/build-server.mjs'], { cwd: root, env: { ...process.env, OUT: to } }); expect(readFileSync(to, 'utf8') === code).toBe(true); expect(code).toMatch(/\/\/ build [0-9a-f]{16} from: scripts\/build-server\.mjs, server\/gatekeeper\.gs, /);
     expect(code.startsWith(readFileSync(root + 'server/gatekeeper.gs', 'utf8').trimEnd())).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.61.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.66.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -80,6 +80,31 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Crop button (kainchi) replay bar mein | Naya ✓ | Pehle ye "Go to" menu ke andar tha, isliye lagta tha ki ek hi baar crop hota hai. Ab jitni baar chaho. |
 | Undo | Naya ✓ | Galat candle par click ho jaye to wapas wahin. |
 | Aage ki candles crop karte waqt nahi dikhti | Waisa hi | Aage ka dikh gaya to test jhootha ho jata hai. Aage jaane ke liye Play, Next ya "Go to". |
+
+## Khulna aur market badalna (0.66.0)
+
+| Kya | Faisla | Kyun |
+|---|---|---|
+| SIM, MULTI, NIFTY aur NAS100 ke button | Improve ✓ | Pehle har badlav par 5 se 10 second ka khali page. Ab jo market khula tha wo memory mein rehta hai aur turant wapas aata hai. |
+| SIM wapas aaye to jaisa chhoda tha: chalta ya ruka, aur usi speed par | Naya ✓ | Pehle har baar 1x par chalne lagta tha, chahe aapne rok rakha ho. |
+| "STARTING…" aur upar "Asking Google Drive…" | Naya ✓ | Screen turant is device se aati hai. Google ke jawab tak market ruka hai aur trade band hai, isliye ye likha rehta hai. 2 se 3 second. |
+| Us pal mein Pause | Naya ✓ | Jo sirf chart dekhna chahta hai, uska market shuru hi na ho. |
+| "UPDATING…" competition mein | Naya ✓ | Purana chart dikh raha hai, isliye saaf likha hai. Order tab tak nahi jaate. |
+| "Opening…" ka page | Kam ✓ | Sirf tab aata hai jab sach mein kuch lana ya banana ho. |
+| Google jawab na de | Improve ✓ | Pehle error page. Ab terminal dikhta hai, ek line batati hai ki kya hua, aur wo khud dobara poochta hai. |
+| Real trades, Journal aur broker is copy mein nahi | Waisa hi | Koi aapke PC par baith jaye to Google ki haan ke bina ye na dikhein. |
+
+## Margin: futures aur beche hue option (0.65.0)
+
+| Cheez | Faisla | Kyun |
+|---|---|---|
+| SIM, Bar Replay aur BACKTEST mein futures aur beche hue option ka margin | Naya ✓ | Pehle ₹5 lakh mein 200 lots futures lag jaate the. Asli mein lagbhag 2. Ab competition wala hi hisaab. |
+| Ticket: "Margin about … · Available …, enough for 2 lots" | Naya ✓ | Order se pehle pata chale ki kitna rukega aur kitne lots aayenge. |
+| Positions ke neeche: Margin in use, Equity, Free | Naya ✓ | Sirf tab dikhta hai jab margin lag raha ho. Option buyer ko kuch naya nahi dikhega. |
+| Margin call: equity aadhe margin se neeche to sab band | Naya ✓ | Competition aur NAS100 jaisa. 70% par pehle warning. Replay wahin ruk jaata hai. |
+| Hedge hatane se pehle sawaal | Naya ✓ | Khareeda hua option pehle band kiya to beche hue ka margin kood jaata hai aur sab band ho jaata. |
+| Pehle se khuli positions | Waisa hi | Tab allowed thi, isliye unpar margin call nahi. Naya order margin maangega. |
+| Margin band karne ka switch | Nahi banaya | Bada position try karna ho to paper capital badhao: tab dikhega ki asli mein kitna lagta. |
 
 ## Bar Replay: chhoda wahin se shuru, aur 3 logs (0.64.0)
 

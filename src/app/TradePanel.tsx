@@ -110,8 +110,10 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
   const entryRef = otype === 'LMT' ? num(price) : otype === 'SL' ? num(price) : side > 0 ? q.ask : q.bid;
   const spot = src.tick().spot;
   const bullish = kind === 'PE' ? side < 0 : side > 0;
-  // futures and sold options need margin in a competition: what this order alone would need (a hedge lowers it)
+  // futures and sold options need margin. In a competition: what this order alone would need (a hedge lowers it). In SIM and in a replay (0.65.0): what it adds to the margin of the whole account
   const need = arena && (kind === 'FUT' || side < 0) ? marginOf(kind === 'FUT' ? null : { K: strike, type: kind, prem: q.bid, value: S => src.mk.bsFull(S, strike, src.mk.T(exp), src.mk.iv(strike, S, exp), kind).p }, spot) * qty : 0;
+
+  const asks = kind === 'FUT' || side < 0 || (src.marginUse()?.need ?? 0) > 0 ? src.asks({ instrument: inst, side, lots: lotN, type: otype, price: num(price), trigger: num(price) }) : null, ties = arena ? need : kind === 'FUT' || side < 0 ? asks?.need ?? 0 : 0;
 
   const check = (): string | null => {
     const most = src.maxLots; if (!(lotN >= 1 && lotN <= most)) return `Enter 1 to ${most.toLocaleString('en-IN')} lots.`;
@@ -229,11 +231,11 @@ export function TradePanel({ src, ds, onKind, onTraded, tickKey, canTrade, charg
           <AutoPatchSwitch a={autoPatch} />
           {riskLots && (
             <p className={'note tight risk-lots' + (riskLots.inRange ? '' : ' warn-t')}>
-              <span>By your risk {inr(risk.minLoss)}–{bare(risk.maxLoss)}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ' (limited by the balance)' : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>
+              <span>By your risk {inr(risk.minLoss)}–{bare(risk.maxLoss)}: <b>{riskLots.lots} lots</b>, loss about {inr(riskLots.risk)} {riskLots.note}{riskLots.by === 'paise' ? ` (limited by the ${side < 0 ? 'margin' : 'balance'})` : ''}{riskLots.inRange ? '' : ' · outside your range'}</span>
               {riskLots.lots > 0 && String(riskLots.lots) !== lots && <button className="btn small" onClick={() => setLots(String(riskLots.lots))}>Use {riskLots.lots}</button>}
             </p>
           )}
-          <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : arena && need > 0 ? <>Margin about <b className="mono">{inr(need)}</b> · </> : ''}Available {inr(bal)}{arena?.bal?.take != null && (src.canExitPart ? <> · <span title="A larger order is not refused: the lots beyond this number fill more slowly">{arena.bal.take} lots fill at once, more a little slower</span></> : <> · at market up to {arena.bal.take} futures lots now</>)}</p>
+          <p className="note tight">{kind !== 'FUT' && side > 0 ? `Premium about ${inr((Number.isFinite(entryRef) ? entryRef : q.ask) * qty)} · ` : ties > 0 ? <span title={arena ? undefined : 'What this order adds to the margin of your whole account. A bought option beside a sold one lowers it.'}>Margin about <b className={'mono' + (asks && !asks.ok ? ' down' : '')}>{inr(ties)}</b> · </span> : ''}Available {inr(bal)}{asks && asks.frees > 0.5 && !closes ? <span title="It protects what you sold, so less margin is needed"> · frees about <b className="mono">{inr(asks.frees)}</b> of margin</span> : ''}{asks && ties > 0 ? (asks.most < 200 ? <span className={asks.ok ? undefined : 'down'}>{asks.most ? `, enough for ${lotsWord(asks.most)}` : ', not enough for one lot'}</span> : '') : ''}{arena?.bal?.take != null && (src.canExitPart ? <> · <span title="A larger order is not refused: the lots beyond this number fill more slowly">{arena.bal.take} lots fill at once, more a little slower</span></> : <> · at market up to {arena.bal.take} futures lots now</>)}</p>
           <FeeEstimate kind={kind} side={side} value={(Number.isFinite(entryRef) ? entryRef : q.ltp) * qty} rates={src.rates} closing={closes} />
           {day.on && (
             <p className={'note tight day-line' + (day.lossHit || day.tradesHit ? ' hit' : '')} role="status">

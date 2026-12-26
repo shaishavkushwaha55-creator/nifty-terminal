@@ -46,7 +46,7 @@ export class MultiFeed {
   /** The device was signed out. */
   onSignedOut: () => void = () => undefined;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private stopped = true;
+  private stopped = true; private run = 0;
   private busy = false;
 
   constructor(private gate: Gateway, readonly eng: TapeEngine, readonly src: SimSource, readonly mp: MpPublic, readonly device = '') {
@@ -113,11 +113,11 @@ export class MultiFeed {
 
   /** Every 2.5 s while the page is visible (the market moves one step every 3 s), every 15 s in the background. */
   start(visibleMs = 2_500, hiddenMs = 15_000) {
-    if (!this.stopped) return; this.stopped = false;
+    if (!this.stopped) return; this.stopped = false; const my = ++this.run, over = () => this.stopped || this.run !== my;
     const loop = async () => {
-      if (this.stopped) return;
+      if (over()) return;
       await this.poll();
-      if (this.stopped) return;
+      if (over()) return;
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       const closed = this.clock && this.clock.status !== 'open';
       this.timer = setTimeout(loop, hidden ? hiddenMs : closed ? Math.max(visibleMs, Math.min(30_000, this.clock!.toOpenMs ?? 30_000)) : visibleMs);

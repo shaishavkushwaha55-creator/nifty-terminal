@@ -2,6 +2,7 @@
 // of it is one more press; "Exit all" asks once. The same controls stand in the Positions card, in Open orders and in the patch of the trade.
 import { useState } from 'react';
 import type { SimSource } from '../core/data/SimSource';
+import { moneyText } from '../core/money';
 import { f2, lots1 } from './format';
 import type { Pos, Trades } from './tradeLines';
 
@@ -16,8 +17,8 @@ export async function dropOrder(src: SimSource, id: number, say: Say) { if (src.
 
 /** Exit, and with the arrow a part: "Exit 2 of 5 lots". */
 export function ExitControl({ t, x, disabled, onSay, onChanged }: { t: Trades; x: Pos; disabled: boolean; onSay: Say; onChanged: () => void }) {
-  const lots = Math.abs(x.lots), [part, setPart] = useState<string | null>(null), [busy, setBusy] = useState(false), n = Number(part), { min, step } = t.src.fx ?? { min: 1, step: 1 }, snap = (v: number) => Math.round(Math.round(v / step) * step * 1e4) / 1e4, ok = part !== '' && Math.abs(snap(n) - n) < 1e-9 && n >= min && n <= lots, can = t.can && !disabled && !busy;
-  const go = async (k?: number) => { setBusy(true); onSay('Closing…', false); const r = await t.src.exitLots(x.key, k); setBusy(false); if (r.ok) setPart(null); onSay(r.ok ? `${x.name}: ${r.message ?? (k && k < lots ? `${lotsWord(k)} closed at market.` : 'closed at market.')}` : r.message || 'Not closed.', !r.ok); onChanged(); };
+  const lots = Math.abs(x.lots), [part, setPart] = useState<string | null>(null), [busy, setBusy] = useState(false), [sure, setSure] = useState<{ text: string; k?: number } | null>(null), n = Number(part), { min, step } = t.src.fx ?? { min: 1, step: 1 }, snap = (v: number) => Math.round(Math.round(v / step) * step * 1e4) / 1e4, ok = part !== '' && Math.abs(snap(n) - n) < 1e-9 && n >= min && n <= lots, can = t.can && !disabled && !busy;
+  const go = async (k?: number, yes = false) => { const hurts = yes ? null : t.src.exitHurts(x.key, k); if (hurts) { setSure({ text: hurts, k }); return; } setSure(null); setBusy(true); onSay('Closing…', false); const r = await t.src.exitLots(x.key, k); setBusy(false); if (r.ok) setPart(null); onSay(r.ok ? `${x.name}: ${r.message ?? (k && k < lots ? `${lotsWord(k)} closed at market.` : 'closed at market.')}` : r.message || 'Not closed.', !r.ok); onChanged(); };
   return (<>
     <span className="exit-ctl">
       <button className="btn small" disabled={!can} onClick={() => void go()} title={`Closes all ${lotsWord(lots)} at market`}>Exit</button>
@@ -28,6 +29,7 @@ export function ExitControl({ t, x, disabled, onSay, onChanged }: { t: Trades; x
       {[0.25, 0.5, 0.75].map(q => snap(lots * q)).filter((v, i, a) => v >= min && v < lots && a.indexOf(v) === i).map(v => <button key={v} type="button" className={'btn small' + (n === v ? ' on' : '')} onClick={() => setPart(String(v))}>{lots1(v)}</button>)}
       <button type="button" className="btn small primary" disabled={!can || !ok} onClick={() => void go(n)}>Exit {ok ? lotsWord(n) : ''}</button>
     </div>}
+    {sure && <div className="confirm exit-bare" role="alertdialog" aria-label={`Exit ${x.name}?`}><p>{moneyText(sure.text)}</p><div className="row-gap tight"><button className="btn small" onClick={() => setSure(null)} autoFocus>Keep it</button><button className="btn small danger" disabled={!can} onClick={() => void go(sure.k, true)}>Exit anyway</button></div></div>}
   </>);
 }
 

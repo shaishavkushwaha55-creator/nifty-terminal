@@ -13,10 +13,13 @@ export class LiveSync {
   private since = -1;
   private busy = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private stopped = true;
+  private stopped = true; private run = 0;
   private wake: (() => void) | null = null;
   status: LiveStatus = 'starting';
   onChanges: (c: LiveChange[]) => void | Promise<void> = () => undefined;
+  /** Between two screens (0.66.0: the market is being changed) nobody listens: what comes in that moment is kept for the next one. */
+  private missed: LiveChange[] = [];
+  listen(f: ((c: LiveChange[]) => void | Promise<void>) | null) { this.onChanges = f ?? (c => { this.missed.push(...c); }); if (f && this.missed.length) { const c = this.missed; this.missed = []; void f(c); } }
   /** The gatekeeper's list did not reach back far enough: everything was loaded again. */
   onReset: () => void | Promise<void> = () => undefined;
   onStatus: (s: LiveStatus) => void = () => undefined;
@@ -74,12 +77,12 @@ export class LiveSync {
 
   /** Every 2.5 s while the page is visible, every 15 s when it is in the background. */
   start(visibleMs = 2_500, hiddenMs = 15_000) {
-    if (!this.stopped) return; this.stopped = false;
+    if (!this.stopped) return; this.stopped = false; const my = ++this.run, over = () => this.stopped || this.run !== my;      // stopped and started again while an answer was on its way (0.66.0): the round of before ends there
     const loop = async () => {
       this.timer = null;                                             // set only while waiting: wake() never starts a second round next to a running one
-      if (this.stopped) return;
+      if (over()) return;
       await this.poll();
-      if (this.stopped) return;
+      if (over()) return;
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       this.timer = setTimeout(loop, hidden ? hiddenMs : visibleMs);
     };

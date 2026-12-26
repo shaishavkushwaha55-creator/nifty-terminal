@@ -27,7 +27,9 @@ const all = () => [...new Set([...Object.values(EVENT_SETS[prefs.set]), ...Objec
 /** What the player has chosen. The files of his sets are fetched in the background. */
 export function setSounds(p: SoundPrefs) { prefs = p; if (p.mute) return; for (const x of packsOf(p)) void pack(x); if (ctx?.state === 'running') for (const f of all()) void decoded(f); }
 /** Call once: the first click or key on the page lets sounds play later. */
+let armed = false;
 export function unlockAudioOnFirstGesture() {
+  if (armed) return; armed = true;      // once in a visit, however often the screen is made anew (0.66.0)
   const go = () => { window.removeEventListener('pointerdown', go, true); window.removeEventListener('keydown', go, true); audio(); if (!prefs.mute) for (const f of all()) void decoded(f); };
   window.addEventListener('pointerdown', go, true); window.addEventListener('keydown', go, true);
 }

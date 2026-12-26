@@ -166,21 +166,21 @@ export function PatchPanel({ d, ds, m, risk, onRisk, strikes, expiries, onClose,
             {r.mode !== 'POSITION' && m.paper && m.paper.own != null && onPurse && <div className="pp-row small"><span className="muted">Counts with</span><span className="seg small full" role="group" aria-label="Whose money the lots count with">{(['paper', 'own'] as const).map(k => <button key={k} type="button" className={m.paper!.now === k ? 'on' : ''} aria-pressed={m.paper!.now === k} onClick={() => onPurse(k)}>{k === 'paper' ? 'Paper' : m.paper!.at} {rupees(k === 'paper' ? m.paper!.free : m.paper!.own!)}</button>)}</span></div>}
             {r.mode !== 'POSITION' && (
               <div className="pp-2 small">
-                <div className={'pp-lim' + (r.lot.bind === 'risk' ? ' on' : '')}>Risk limit <b className="mono">{r.lot.nRisk}</b> lots</div>
-                <div className={'pp-lim' + (r.lot.bind === 'paise' ? ' on' : '')}>Balance limit <b className="mono">{r.lot.nFund ?? '–'}</b> lots</div>
+                <div className={'pp-lim' + (r.lot.bind === 'risk' ? ' on' : '')}>Risk limit <b className="mono">{r.lot.nRisk}</b> {r.lot.nRisk === 1 ? 'lot' : 'lots'}</div>
+                <div className={'pp-lim' + (r.lot.bind === 'paise' ? ' on' : '')}>{r.margin ? 'Margin' : 'Balance'} limit <b className="mono">{r.lot.nFund ?? '–'}</b> {r.lot.nFund === 1 ? 'lot' : 'lots'}</div>
               </div>
             )}
-            {fut && <div className="pp-row small"><span className="muted">Margin {linked ? 'used' : 'needed'}</span><b className="mono pp-right">{rupees(r.need)}</b></div>}
+            {r.margin && <div className="pp-row small"><span className="muted">Margin {linked ? 'used' : 'needed'}</span><b className="mono pp-right">{rupees(r.need)}</b></div>}
             <div className="pp-row small"><span className="muted">{fut ? 'Loss at SL (no charges)' : `Loss at SL by ${when(geo.g1)} (no charges)`}</span><b className="mono dn pp-right">{fut && r.slNet >= 0 ? rupees(0) : `−${rupees(r.grossRisk)}`}</b></div>
             <div className="pp-band" aria-hidden="true"><i style={{ left: pc(risk.minLoss), width: `calc(${pc(risk.maxLoss)} - ${pc(risk.minLoss)})` }} /><s style={{ left: pc(r.grossRisk) }} className={r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? 'ok' : 'warn'} /></div>
             <div className="pp-row tiny muted"><span>{rupees(0)}</span><span>{rupees(risk.minLoss)}–{bare(risk.maxLoss)} {r.grossRisk >= risk.minLoss && r.grossRisk <= risk.maxLoss ? '✓' : r.grossRisk < risk.minLoss ? 'below the range' : 'above the range'}</span><span>{rupees(scale)}</span></div>
             {r.mode === 'AUTO' && !r.lot.inRange && (
               <p className="pp-warn">{r.lot.below && r.lot.bind === 'paise'
-                ? `The balance ${rupees(m.balance ?? 0)} ${fut ? 'is margin for' : 'buys'} ${r.lot.nFund} lots only, so the risk is ${rupees(risk.minLoss - r.grossRisk)} below the range.`
+                ? `The balance ${rupees(m.balance ?? 0)} ${r.margin ? 'is margin for' : 'buys'} ${r.lot.nFund} lot${r.lot.nFund === 1 ? '' : 's'} only, so the risk is ${rupees(risk.minLoss - r.grossRisk)} below the range.`
                 : r.lot.nRisk === 0 ? `One lot already risks ${rupees(r.lot.riskPerLot)}, more than the maximum loss.` : `The risk is outside your range.`}</p>
             )}
             {!r.afford && <p className="pp-warn dn">Needs {rupees(r.need)}, the balance is {rupees(m.balance ?? 0)}.</p>}
-            <p className="tiny muted">1 lot = <b className="mono">{rupees(Math.abs(r.lot.riskPerLot))}</b> risk · needs <b className="mono">{rupees(r.need)}</b>{fut ? ' margin' : ''}{m.balance != null && (fut || r.c.side === 'buy') ? ` of ${rupees(m.balance)}` : ''} · {r.orders > 1 ? `${r.orders} orders (${r.split}, freeze ${L(m.freezeQty)} qty)` : '1 order'}{risk.charges && r.slNet < 0 && (!fx || fx.fee > 0) ? ` · with ${fx ? 'commission' : 'charges'} the SL is −${rupees(r.riskNet)}` : ''}{!fut && r.c.side === 'sell' ? ' · selling margin is not modelled' : ''}</p>
+            <p className="tiny muted">1 lot = <b className="mono">{rupees(Math.abs(r.lot.riskPerLot))}</b> risk · needs <b className="mono">{rupees(r.need)}</b>{r.margin ? ' margin' : ''}{m.balance != null && (r.margin || r.c.side === 'buy') ? ` of ${rupees(m.balance)}` : ''} · {r.orders > 1 ? `${r.orders} orders (${r.split}, freeze ${L(m.freezeQty)} qty)` : '1 order'}{risk.charges && r.slNet < 0 && (!fx || fx.fee > 0) ? ` · with ${fx ? 'commission' : 'charges'} the SL is −${rupees(r.riskNet)}` : ''}{!fut && r.c.side === 'sell' && !r.margin ? ' · what your broker asks as margin is not known here' : ''}</p>
           </div>
 
           {!fut && <>

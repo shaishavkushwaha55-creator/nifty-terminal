@@ -1,7 +1,7 @@
 // The terminal website talks to the user's gatekeeper (Google Apps Script, server/Code.gs).
 // The gatekeeper runs inside the user's own Google account, checks the user ID and password,
 // and reads or writes the spreadsheet NIFTY_Terminal_Data in Google Drive.
-// This device keeps only its sign-in (a random device pass), and for a moment what has not reached Drive yet (Outbox.ts).
+// This device keeps its sign-in (a random device pass), for a moment what has not reached Drive yet (Outbox.ts), and since 0.66.0 what the first screen needs (Device.ts).
 import type { Envelope } from './Store';
 import type { RemoteStore } from './SyncStore';
 import { GATEWAY_URL } from './gatewayConfig';
@@ -91,27 +91,40 @@ export class GatewayStore implements RemoteStore {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly gate: Gateway, readonly device: string) {}
 
-  async load() {
-    const r = await this.gate.call<{ docs: { path: string; json: string }[] }>('load');
-    this.docs.clear();
-    for (const d of r.docs || []) { try { this.docs.set(d.path, JSON.parse(d.json) as Envelope); } catch { /* a damaged row is skipped */ } }
+  /** Every document that Google has now, without putting it in place (0.66.0). limit: ms. */
+  async fetchAll(limit?: number): Promise<Map<string, Envelope>> {
+    const r = await this.gate.call<{ docs: { path: string; json: string }[] }>('load', {}, limit), out = new Map<string, Envelope>();
+    for (const d of r.docs || []) { try { out.set(d.path, JSON.parse(d.json) as Envelope); } catch { /* a damaged row is skipped */ } } return out;
   }
-  async get<T>(path: string) { return (this.docs.get(path) as Envelope<T> | undefined) ?? null; }
-  async list(prefix: string) { return [...this.docs.keys()].filter(k => k.startsWith(prefix)).sort(); }
+  async load() { this.take(await this.fetchAll()); }
+  /** This is what Google has. */
+  take(docs: Map<string, Envelope>) { this.docs = docs; this.early = null; this.onAll?.(docs); }
+
+  // ----- the first screen comes from this device (0.66.0) -----
+  /** Until Google has answered, what this device kept answers: only for what is in there; whoever asks for anything else waits. */
+  private early: { held: (path: string) => boolean; full: Promise<void> } | null = null;
+  begin(kept: Map<string, Envelope>, held: (path: string) => boolean, full: Promise<void>) { this.docs = kept; this.early = { held, full }; }
+  /** What Google has, as far as this device knows: told whenever something is new there. onAll: all of it. */
+  onHas: ((list: { path: string; env: Envelope | null }[]) => Promise<void> | void) | null = null; onAll: ((docs: Map<string, Envelope>) => void) | null = null;
+  names() { return [...this.docs.keys()]; }
+  peek(path: string) { return this.docs.get(path) ?? null; }
+
+  async get<T>(path: string) { if (this.early && !this.early.held(path)) await this.early.full; return (this.docs.get(path) as Envelope<T> | undefined) ?? null; }
+  async list(prefix: string) { if (this.early && !this.early.held(prefix)) await this.early.full; return [...this.docs.keys()].filter(k => k.startsWith(prefix)).sort(); }
   async put<T>(path: string, env: Envelope<T>) {
     this.docs.set(path, env as Envelope);
     const doc = { path, savedAt: env.savedAt, json: JSON.stringify(env) };
-    await this.serial(() => this.gate.call('put', { docs: [doc], device: this.device }));
+    await this.serial(() => this.gate.call('put', { docs: [doc], device: this.device })); await this.onHas?.([{ path, env: env as Envelope }]);
   }
   async remove(path: string) {
     this.docs.delete(path);
-    await this.serial(() => this.gate.call('remove', { path }));
+    await this.serial(() => this.gate.call('remove', { path })); await this.onHas?.([{ path, env: null }]);
   }
   /** Many documents in one request (0.33.0). */
   async putMany(list: { path: string; env: Envelope }[]) {
     for (const x of list) this.docs.set(x.path, x.env);
     const docs = list.map(x => ({ path: x.path, savedAt: x.env.savedAt, json: JSON.stringify(x.env) }));
-    await this.serial(() => this.gate.call('put', { docs, device: this.device }));
+    await this.serial(() => this.gate.call('put', { docs, device: this.device })); await this.onHas?.(list);      // before the outbox forgets it: one of the two always has the newest (0.66.0)
   }
   /** The gatekeeper removes many in one request since version 4; before, each one is a request. */
   many = false;
@@ -119,11 +132,12 @@ export class GatewayStore implements RemoteStore {
     for (const p of paths) this.docs.delete(p);
     if (this.many) await this.serial(() => this.gate.call('remove', { path: paths[0], paths }));
     else for (const path of paths) await this.serial(() => this.gate.call('remove', { path }));
+    await this.onHas?.(paths.map(path => ({ path, env: null })));
   }
   forget(path: string) { this.docs.delete(path); }
   /** Live sync: the copy this device knows (as the gatekeeper stores it), and taking a newer one. */
   jsonOf(path: string): string | null { const e = this.docs.get(path); return e ? JSON.stringify(e) : null; }
-  setRemote(path: string, env: Envelope | null) { if (env) this.docs.set(path, env); else this.docs.delete(path); }
+  setRemote(path: string, env: Envelope | null) { if (env) this.docs.set(path, env); else this.docs.delete(path); void this.onHas?.([{ path, env }]); }
   /** Writes go one at a time, in order. */
   private serial<R>(run: () => Promise<R>): Promise<R> {
     const p = this.queue.then(run, run);

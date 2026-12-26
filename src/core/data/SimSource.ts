@@ -8,7 +8,9 @@ import type { LabControls, WorldAction } from '../sim/lab';
 import type { PatchContract, PatchMarket } from '../patch';
 import { sigmaFromBars } from '../patch';
 import type { SimState } from '../sim/engine';
+import { putBack, takeState, type KeptDay, type KeptState } from '../sim/kept';
 import { available, freeCash, marginState } from '../sim/paper';
+import { LAST_DAY, bares, costOf, keepOld, marginCall, mostLots, needsMargin, purse, spared, type Extra } from '../margin';
 import { MARKETS, type FxPrefs, type MarketDef } from '../markets';
 import { WD, clockText, momentOf, shownStamp, shownZone, wallOf } from '../time';
 import { exitsOf, gainsUp, type ExitChange } from '../exits';
@@ -123,14 +125,22 @@ export class SimSource implements DataSource {
     return n.m * 60 + secs;
   }
 
+  /** Futures and sold options tie up margin here (0.65.0, core/margin.ts): not where a server counts it, and not in a market with a margin account of its own (NAS100). */
+  get blocks(): boolean { return !this.multi && !this.mk.A.fx; }
+  /** The market goes on by so many steps. As in a competition an account that needs margin is looked at after every fifth of them, so a margin call comes at the same moment at every speed. */
+  private walk(n: number) {
+    const mk = this.mk, A = mk.A; while (n > 0 && this.blocks && (A.orders.length || needsMargin(A))) { const k = Math.min(n, 5 - mk.eng.step % 5); mk.liveSteps(k); n -= k; if (mk.eng.step % 5 === 0) marginCall(A, mk, () => mk.check()); } mk.liveSteps(n);
+  }
   advance(steps = this.stepsPerTick) {
-    this.mk.liveSteps(steps); this.since = Math.floor(this.part * 15); this.mk.hear?.(this.since);
+    this.walk(steps); this.since = Math.floor(this.part * 15); this.mk.hear?.(this.since);
     this.mk.expiries();   // also extends the trading calendar ahead of the sim (it was only built ~120 days ahead)
     this.mk.check();
     this.paperChanged();  // a limit, stop, bracket or expiry may have filled
-    if (!this.atClose) this.closedUntil = null;
+    if (!this.atClose) this.closedUntil = null; else this.onClose?.();
     this.emit();
   }
+  /** A session has just closed (0.66.0): the moment at which a device can keep the market (sim/kept.ts). */
+  onClose: (() => void) | null = null;
 
   subscribe(onTick: (t: Tick) => void) {
     this.listeners.add(onTick);
@@ -234,16 +244,21 @@ export class SimSource implements DataSource {
     if (why === null) { this.record(a); this.emit(); }
     return why;
   }
-  /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. */
-  replay(target: number, actions: WorldAction[]) {
+  /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. mark (0.66.0): called on the way at the close before the day in which it ends. */
+  replay(target: number, actions: WorldAction[], mark?: () => void) {
     { const s = Math.max(0, target - 1); this.mk.optionsFrom(s - this.mk.stepIn(s)); }      // the options of the days before are over
-    for (const a of [...actions].sort((x, y) => x.step - y.step)) {
-      if (a.step > this.steps) this.mk.liveSteps(a.step - this.steps);
-      this.applyAction(a); this.actions.push(a);
-    }
-    if (target > this.steps) this.mk.liveSteps(target - this.steps);
+    let due = !!mark; const go = (n: number) => {
+      while (due && this.steps < n) { const k = this.toClose; if (this.atClose && this.steps + k >= target) { due = false; mark!(); break; } this.walk(Math.min(k, n - this.steps)); }
+      if (n > this.steps) this.walk(n - this.steps);
+    };
+    for (const a of [...actions].sort((x, y) => x.step - y.step)) { go(a.step); this.applyAction(a); this.actions.push(a); }
+    go(target); if (mark && this.atClose) mark();
     this.mk.expiries(); this.mk.check();
   }
+  /** Goes on from the close of a day that this device kept (0.66.0), right after this market was made; replay() does the rest. Throws when the two do not belong together: then a new one has to be made. */
+  resume(k: KeptState, days: KeptDay[], actions: WorldAction[]) { putBack(this.mk, k, days); this.actions = actions.slice(0, k.n); const c = this.mk.eng.ctl; if (c.fut) this.mk.historyFor(c.fut); if (c.per) this.mk.historyPer(c.per); }
+  /** The market at this close, to be kept; null while a session runs. */
+  keepsake(): KeptState | null { return takeState(this.mk.eng, this.actions); }
   /** At opening (0.33.0): the market went on for a moment after its last full save. The same steps give the same market, and the account's
    *  orders are checked at every one of them. */
   catchUp(target: number) { if (target > this.steps) this.replay(target, []); }
@@ -379,7 +394,8 @@ export class SimSource implements DataSource {
     if (this.atClose) return { ok: false, message: this.closedMsg() };
     const inst = SimSource.inst(o.instrument);
     const lots = Math.floor(o.lots), qty = lots * this.mk.A.lot;
-    if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash (buying back a sold one needs none)
+    if (this.blocks) { const x = this.extra(o), c = x && costOf(this.mk.A, this.mk, x); if (c && !c.ok) return { ok: false, message: this.tooDear(x!, c) }; }      // 0.65.0: the whole account is counted, with margin
+    else if (o.side > 0 && inst.type !== 'FUT' && lots >= 1) {                     // option buys use paper cash (buying back a sold one needs none)
       const q = this.mk.quote(inst as never), px = o.type === 'LMT' ? (o.price || 0) : o.type === 'SL' ? (o.trigger || q.ask) : this.mk.dealAt(inst, 1, qty, q.ask, false), had = this.mk.A.pos[this.mk.ikey(inst)]?.q || 0;
       const need = px * Math.max(0, had < 0 ? qty + had : qty), have = this.getBalance().available;
       if (need > have) return { ok: false, message: `Not enough paper balance: this order needs about ₹${Math.round(need).toLocaleString('en-IN')}, available ₹${Math.round(have).toLocaleString('en-IN')}.` };
@@ -390,6 +406,24 @@ export class SimSource implements DataSource {
     this.paperChanged();
     return { ok: msg === null, message: msg };
   }
+  /** An order as the margin rule counts it; null: it has no price, no lots or no contract that trades, and the account says so itself. */
+  private extra(o: OrderRequest): Extra | null {
+    const inst = SimSource.inst(o.instrument), lots = Math.floor(o.lots), qty = lots * this.mk.A.lot; if (!(lots >= 1 && lots <= 200) || (inst.type !== 'FUT' && !(this.mk.T(inst.exp) > 0))) return null;
+    const px = o.type === 'LMT' ? o.price : o.type === 'SL' ? o.trigger : this.dealPrice(o.instrument, o.side, lots); return px! > 0 ? { inst, side: o.side, qty, px: px!, ...(o.type === 'MKT' ? {} : { waits: true }) } : null;
+  }
+  private tooDear(x: Extra, c: { need: number; free: number }): string {
+    const inr = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`; if (x.side > 0 && x.inst.type !== 'FUT') return `Not enough paper balance: this order needs about ${inr(c.need)}, available ${inr(Math.max(0, c.free))}.`;
+    const n = mostLots(this.mk.A, this.mk, x, this.mk.A.lot, Math.round(x.qty / this.mk.A.lot)); return `Not enough margin: this order needs about ${inr(c.need)}, free ${inr(Math.max(0, c.free))}. ${n ? `At most ${n} lot${n === 1 ? '' : 's'} fit.` : 'Not even one lot fits.'}`;
+  }
+  /** What an order would tie up or set free, and how many lots of it the money is enough for. null: no margin is counted here, or the order is not complete. */
+  asks(o: OrderRequest): { need: number; frees: number; most: number; ok: boolean } | null { const x = this.blocks ? this.extra(o) : null; if (!x) return null; const c = costOf(this.mk.A, this.mk, x); return { need: c.need, frees: c.frees, ok: c.ok, most: mostLots(this.mk.A, this.mk, x, this.mk.A.lot, 200) }; }
+  /** Why closing this one (or so many lots of it) should be thought over: it protects what was sold, and without it everything would be closed for its margin. null: nothing speaks against it. */
+  exitHurts(key: string, lots?: number): string | null {
+    const p = this.blocks ? this.mk.A.pos[key] : null; if (!p?.q) return null; const q = this.mk.quote(p.inst), h = bares(this.mk.A, this.mk, key, lots == null ? Infinity : lots * this.mk.A.lot, p.q > 0 ? q.bid : q.ask), inr = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`;
+    return h && `This position protects what you sold. Without it the margin is ${inr(h.need)} and your equity ${inr(h.equity)}: everything would be closed at once. Close the sold ones first.`;
+  }
+  /** Margin of what is open in such an account, what waiting orders tie up, equity and what is free, ₹. spared: a position from before 0.65.0 is open, so nothing is closed for its margin. */
+  marginUse(): { need: number; wait: number; equity: number; free: number; spared: boolean } | null { return this.blocks ? { ...purse(this.mk.A, this.mk), spared: spared(this.mk.A) } : null; }
   cancelOrder(id: number) { this.mk.cancelOrder(id); this.paperChanged(); }
   exitPosition(key: string, lots?: number): string | null {
     if (!this.mk.isLive() || this.atClose) return 'Positions can be closed while the live market is open.';
@@ -458,8 +492,8 @@ export class SimSource implements DataSource {
   }
   closedTrades(): ClosedTrade[] { return this.mk.A.closed as ClosedTrade[]; }
   /** The paper account as data, saved with the market. */
-  paperSnapshot(): PaperSnapshot { return { v: 1, step: this.steps, state: this.mk.paperState() }; }
-  restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.mk.tidyPaper(); this.paperVer = this.mk.A.ver; } }
+  paperSnapshot(): PaperSnapshot { return { v: 1, step: this.steps, state: { ...this.mk.paperState(), ...(this.blocks ? { mg: 1 } : {}) } }; }      // mg: margin was blocked when it was saved
+  restorePaper(p: PaperSnapshot | null | undefined) { if (p && p.v === 1) { this.mk.setPaperState(p.state); this.mk.tidyPaper(); if (this.blocks && !(p.state as { mg?: number } | null)?.mg) keepOld(this.mk.A, this.mk); this.paperVer = this.mk.A.ver; } }
 
   /** The patch's view of the sim market (R5): the same option model as the chain, so patch and chain agree.
    *  IV = today's sim IV with its strike skew; time to expiry in trading minutes, like the chain. */
@@ -482,7 +516,7 @@ export class SimSource implements DataSource {
       greeks: (c, S, g) => { const x = raw(c, S, g); return { delta: x.d, gamma: x.g, thetaDay: raw(c, S, g + DAY).p - x.p, vega: x.vega, iv: x.iv * 100 }; },
       expiryFor: g => { const d = Math.floor(g / DAY); return (exps.find(e => e.d >= d) ?? exps[exps.length - 1]).d; },
       expiryLabel: exp => (exps.find(e => e.d === exp)?.label as string | undefined) ?? 'expired',
-      strikeStep: 50, lotSize: A.lot as number, freezeQty: fx ? fx.max : 1800, balance: bal, futMargin: fx ? (mk.spot() as number) * fx.value * fx.margin : marginOf(null, mk.spot() as number) * (A.lot as number), rates: this.rates,
+      strikeStep: 50, lotSize: A.lot as number, freezeQty: fx ? fx.max : 1800, balance: bal, futMargin: fx ? (mk.spot() as number) * fx.value * fx.margin : marginOf(null, mk.spot() as number) * (A.lot as number), ...(fx ? {} : { optMargin: (c: PatchContract) => this.soldMargin(c) }), rates: this.rates,
       name: this.def.name, stop: this.def.stop, ...(fx ? { tick: this.def.step, fx: { value: fx.value, rate: fx.rate, fee: fx.fee, min: fx.min, step: fx.step } } : {}), dayLen: (d: number) => Math.min(this.def.index ?? DAY, mk.lenOf(d)), sigma: this.sigmaCache.v,
       positionLots: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return 0; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (fx ? q / A.lot : Math.round(q / A.lot)) : 0; },
       positionAvg: c => { const p = A.pos[mk.ikey(c)]; if (!p || !p.q) return null; const q = c.side === 'buy' ? p.q : -p.q; return q > 0 ? (p.avg as number) : null; },
@@ -492,17 +526,22 @@ export class SimSource implements DataSource {
     };
   }
 
+  /** ₹ that one lot of a sold option ties up by itself. */
+  protected soldMargin(c: PatchContract): number {
+    const mk = this.mk, S = mk.spot() as number, i = { type: c.type as 'CE' | 'PE', K: c.K, exp: c.exp }; return (marginOf({ K: c.K, type: i.type, prem: mk.quote(i).mid, value: x => mk.quote(i, x).mid }, S) + (this.blocks && c.exp === mk.now().d ? S * LAST_DAY : 0)) * (mk.A.lot as number);
+  }
+
   getPositions(): Position[] {
     const A = this.mk.A;
     return Object.keys(A.pos).filter(k => A.pos[k].q).map(k => ({ key: k, name: this.mk.iname(A.pos[k].inst), qty: A.pos[k].q, avg: A.pos[k].avg, realised: A.pos[k].real }));
   }
 
-  // Paper account cash: starting capital + booked P&L − charges − premium locked in open option buys − what waiting buy orders
-  // will need. (Margin for futures and sold options is not counted here; in a competition the server counts it.)
+  // Paper account cash: starting capital + booked P&L − charges − premium locked in open option buys − what waiting orders will need −
+  // margin for futures and sold options (0.65.0: core/margin.ts; in a competition the server counts it).
   getBalance(): Balance {
     const A = this.mk.A;
     if (this.remoteFree != null) return { available: Math.round(this.remoteFree), asOf: this.tick().time, source: 'paper' };
     if (A.fx) return { available: Math.round(marginState(A, this.mk).free), asOf: this.tick().time, source: 'paper' };
-    return { available: Math.round(this.multi ? available(A) : freeCash(A)), asOf: this.tick().time, source: 'paper' };     // the older Multiplayer: as its gatekeeper counts it
+    return { available: Math.round(this.multi ? available(A) : this.blocks ? purse(A, this.mk).free : freeCash(A)), asOf: this.tick().time, source: 'paper' };     // the older Multiplayer: as its gatekeeper counts it
   }
 }

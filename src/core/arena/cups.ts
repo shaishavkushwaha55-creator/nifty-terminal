@@ -18,3 +18,6 @@ export const savedCup = () => { try { return localStorage.getItem(KEY); } catch 
 /** live (0.49.0): it runs on the live server, so without that server this screen says so instead of opening another one. */
 export const saveCup = (id: string, live = false) => { try { localStorage.setItem(KEY, id); if (live) localStorage.setItem(KEY + '-live', id); } catch { /* this visit only */ } };
 export const savedLive = (id: string | null) => { try { return !!id && localStorage.getItem(KEY + '-live') === id; } catch { return false; } };
+/** The market of a competition that was on the screen last (0.66.0): the next opening asks for it at once. It says nothing about which one he chose. */
+export const noteCup = (id: string, live = false) => { try { localStorage.setItem(KEY + '-last', JSON.stringify({ id, live })); } catch { /* the next opening asks for the list first */ } };
+export const lastCup = (): { id: string; live: boolean } | null => { try { const x = JSON.parse(localStorage.getItem(KEY + '-last') ?? 'null') as { id: string; live: boolean } | null; return x && typeof x.id === 'string' ? x : null; } catch { return null; } };

@@ -7,6 +7,7 @@
 // "One device at a time": a small lock document says which device is running the market.
 import type { Outbox, OutItem } from './Outbox';
 import type { Envelope, Store } from './Store';
+import { merge3 } from './merge';
 
 /** The shared copy in Google Drive: through Claude's Sheets connector (SheetStore) or the gatekeeper (GatewayStore). */
 export interface RemoteStore extends Store {
@@ -16,6 +17,8 @@ export interface RemoteStore extends Store {
   removeMany?(paths: string[]): Promise<void>;
   /** Forgets this device's copy of a document without telling Drive (it was removed here; Drive hears it with the next round). */
   forget?(path: string): void;
+  /** What is known of Drive, without asking or waiting (0.66.0). */
+  names?(): string[]; peek?(path: string): Envelope | null;
 }
 
 export type SyncState = { kind: 'off' } | { kind: 'ok'; at: Date | null } | { kind: 'saving' } | { kind: 'error'; message: string };
@@ -31,6 +34,9 @@ const refusal = (e: unknown) => ['too_large', 'too_many_docs', 'bad_request'].in
 /** One request: at most this many documents and characters. */
 const ROUND_DOCS = 40, ROUND_CHARS = 400_000;
 interface Out { path: string; env: Envelope; n: number }
+/** Documents with many separate things in them: when two devices changed different ones, both changes stay (merge.ts). */
+const mixed = (p: string) => p === 'settings/main' || p === 'drawings/presets' || p.endsWith('/folders');
+export interface Arrival { /** what is different from what the first screen showed */ changed: { path: string; env: Envelope | null }[]; /** changes of the last visit that had not reached Drive and go up now */ late: number }
 
 export class SyncStore implements Store {
   readonly kind = 'drive' as const;
@@ -45,6 +51,8 @@ export class SyncStore implements Store {
   private due = 0; private notBefore = 0; private fails = 0;
   private flushing: Promise<void> | null = null;
   private closing = false; private over: '' | 'retired' | 'stopped' = '';
+  /** The screen began with what this device kept, and Drive has not answered yet (0.66.0): nothing is sent, and nothing that is read here is known to be the latest. */
+  early: Promise<void> | null = null; /** removed here the last time, and Drive does not know it yet */ private hidden = new Set<string>(); /** what he saw before he changed it */ private bases = new Map<string, Envelope>();
   private off: () => void = () => undefined;
   onState: (s: SyncState) => void = () => undefined;
   /** Another device took the market over: this device must stop changing it. */
@@ -81,8 +89,10 @@ export class SyncStore implements Store {
     let items: OutItem[]; try { items = await this.box.all(); } catch { return []; }
     const lock = (await this.remote.get<Lock>(LOCK_PATH))?.data ?? null, theirs = !!lock && lock.deviceId !== device && Date.now() - Date.parse(lock.at) < LOCK_STALE_MS;
     const up: string[] = [];
-    for (const x of items) {
-      const r = await this.remote.get(x.path);
+    for (let x of items) {
+      const r = await this.remote.get(x.path), l = this.dirty.has(x.path) ? await this.local.get(x.path) : null;
+      if (l && l.savedAt > x.at) continue;                                                       // changed again since, and this browser could not write it down: it goes up from the memory
+      if (x.base) { this.bases.delete(x.path); x = x.env && r && r.savedAt > x.base.savedAt ? this.join(x.path, x.env, x.base, r) : { path: x.path, env: x.env, at: x.at }; }      // changed before Drive had answered: what another device had changed there stays too (0.66.0)
       if ((r && r.savedAt >= x.at) || (!r && !x.env)) { void this.box.done(x.path, x.at).catch(() => undefined); continue; }
       await this.box.put(x).catch(() => undefined);                                             // also what was only written at closing time
       if (theirs && isMarket(x.path)) continue;
@@ -95,18 +105,40 @@ export class SyncStore implements Store {
     return up;
   }
 
+  // ----- the first seconds (0.66.0) -----
+  /** The terminal opens with this device's copy of what Drive had, and what this device had not sent the last time. until: resolved when Drive has answered (arrived). */
+  async begin(until: Promise<void>) {
+    this.early = until; for (const x of (await this.box?.all().catch(() => [])) ?? []) { const r = this.remote.peek?.(x.path); if (r && r.savedAt >= x.at) continue; if (x.env) { await this.local.put(x.path, x.env); if (x.base) this.bases.set(x.path, x.base); } else this.hidden.add(x.path); }
+  }
+  /** Two changes of a document with many separate things in it: both stay; of the same thing, the later one. */
+  private join(path: string, mine: Envelope, base: Envelope, r: Envelope): OutItem {
+    const env: Envelope = { ...mine, savedAt: new Date(Math.max(Date.now(), Date.parse(r.savedAt) + 1)).toISOString(), data: mine.savedAt > r.savedAt ? merge3(base.data, mine.data, r.data) : merge3(base.data, r.data, mine.data) }; return { path, env, at: env.savedAt };
+  }
+  /** What the screens see of a document now. */
+  private async seen(path: string): Promise<Envelope | null> { return this.gone.has(path) || this.hidden.has(path) ? null : newer(await this.local.get(path), this.remote.peek?.(path) ?? null); }
+  /** Drive has answered. put: puts its documents in place. back: what this device had not sent goes on from there (restore). Whatever is different now from what was shown is given back, for the screen.
+   *  What he changed in these seconds stays: in the settings, the templates and the folders beside what another device had changed there. */
+  async arrived(held: (path: string) => boolean, put: () => void, back: () => Promise<number>): Promise<Arrival> {
+    const all = async () => { const m = new Map<string, Envelope | null>(); for (const p of new Set([...await this.local.list(''), ...(this.remote.names?.() ?? []), ...this.hidden])) if (held(p)) m.set(p, await this.seen(p)); return m; };
+    const before = await all(); put(); this.hidden.clear(); for (const p of await this.local.list('')) if (!this.dirty.has(p)) await this.local.remove(p); const late = await back();
+    for (const [p, base] of [...this.bases]) { const mine = this.dirty.has(p) ? await this.local.get(p) : null, r = this.remote.peek?.(p); if (mine && r && r.savedAt > base.savedAt) await this.put(p, this.join(p, mine, base, r).env!); }      // a browser that keeps nothing: restore did not know them
+    this.bases.clear(); this.early = null; const now = await all(), changed: Arrival['changed'] = []; for (const p of new Set([...before.keys(), ...now.keys()])) { const env = now.get(p) ?? null; if (JSON.stringify(before.get(p) ?? null) !== JSON.stringify(env)) changed.push({ path: p, env }); }
+    if (this.pending) this.schedule(0); return { changed, late };
+  }
+
   async get<T>(path: string): Promise<Envelope<T> | null> {
-    if (this.gone.has(path)) return null;
+    if (this.gone.has(path) || this.hidden.has(path)) return null;
     const [l, r] = await Promise.all([this.local.get<T>(path), this.remote.get<T>(path)]);
     const best = newer(l as Envelope | null, r as Envelope | null) as Envelope<T> | null;
     if (best && best === r && best !== l) await this.local.put(path, best);   // Drive was newer: refresh this device
-    if (best && best === l && l !== r && l) this.dirty.add(path);              // this device was newer: send it up
+    if (best && best === l && l !== r && l && !this.early) this.dirty.add(path);              // this device was newer: send it up
     return best;
   }
   async put<T>(path: string, env: Envelope<T>) {
+    if (this.early && mixed(path) && !this.bases.has(path)) { const was = await this.seen(path); if (was) this.bases.set(path, was); } this.hidden.delete(path);
     await this.local.put(path, env);
     this.gone.delete(path); this.away.delete(path); this.refused.delete(path); this.dirty.add(path); this.since ??= Date.now();
-    this.write({ path, env: env as Envelope, at: env.savedAt });
+    this.write({ path, env: env as Envelope, at: env.savedAt, ...this.based(path) });
     this.schedule(this.flushDelay);
   }
   /** Only on this device, for what changes all the time (where the running market is, twice a second): Drive gets it with the next put. */
@@ -120,10 +152,11 @@ export class SyncStore implements Store {
     this.box.put(x).then(() => { this.keptAt = Date.now(); }, () => { this.keeps = false; });       // storage full or taken away: Drive alone, as before
     if (this.closing) this.lastWords();
   }
+  private based(path: string) { const base = this.early ? this.bases.get(path) : undefined; return base ? { base } : {}; }
   private async rewrite() { for (const x of await this.unsent()) this.write(x); }
   private async unsent(): Promise<OutItem[]> {
     const out: OutItem[] = [...this.gone].map(([path, at]) => ({ path, env: null, at }));
-    for (const p of new Set([...this.dirty, ...this.sending.keys(), ...this.refused.keys()])) { const env = await this.local.get(p); if (env) out.push({ path: p, env, at: env.savedAt }); }
+    for (const p of new Set([...this.dirty, ...this.sending.keys(), ...this.refused.keys()])) { const env = await this.local.get(p); if (env) out.push({ path: p, env, at: env.savedAt, ...this.based(p) }); }
     return out;
   }
   /** The page is closing: everything that Drive has not confirmed, written before the browser goes on. */
@@ -145,7 +178,7 @@ export class SyncStore implements Store {
   isEcho(path: string, savedAt: string): boolean { const at = this.away.get(path); return (at != null && at >= savedAt) || !!this.own.get(path)?.includes(savedAt); }
   async list(prefix: string) {
     const [a, b] = await Promise.all([this.local.list(prefix), this.remote.list(prefix)]);
-    return [...new Set([...a, ...b])].filter(p => !this.gone.has(p)).sort();
+    return [...new Set([...a, ...b])].filter(p => !this.gone.has(p) && !this.hidden.has(p)).sort();
   }
   async remove(path: string) {
     const at = new Date().toISOString(); await this.local.remove(path);
@@ -169,7 +202,7 @@ export class SyncStore implements Store {
   /** Everything to Drive now, before this device forgets it (signing out). Gives how many changes did not get there. */
   async settle(ms = 10_000): Promise<number> {
     if (!this.over) await this.gather();
-    const end = Date.now() + ms, n = this.fails;
+    const end = Date.now() + ms, n = this.fails; if (this.early) await Promise.race([this.early, new Promise(r => setTimeout(r, ms))]); if (this.early) return this.unsaved;
     while (!this.over && (this.pending || this.flushing) && Date.now() < end && this.fails === n) await Promise.race([this.flush(), new Promise(r => setTimeout(r, end - Date.now()))]);
     return this.unsaved;
   }
@@ -177,7 +210,7 @@ export class SyncStore implements Store {
   /** Send every changed document to Drive now. */
   async flush(): Promise<void> {
     if (this.flushing) return this.flushing;
-    if (!this.pending || this.over) return;
+    if (!this.pending || this.over || this.early) return;      // Drive has not answered yet: what it has could be later than what is here
     this.flushing = (async () => {
       const began = Date.now(); let again = false; this.onState({ kind: 'saving' });
       try {

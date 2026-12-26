@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { FEE_NAMES, NSE_RATES, brokerage, fillFees, futuresCharges, readRates, roundTripCharges, sameRates, sumFees, type ChargeRates } from '../src/core/calc/charges';
 import { SimSource } from '../src/core/data/SimSource';
+import { freeCash } from '../src/core/sim/paper';
 import { openPnl } from '../src/core/calc/pnl';
 import { ArenaHost } from '../src/core/arena/host';
 import { FUT, boss, buy, ce, cup, futCh, leg, optCh, sell, who } from './arenaCup';
@@ -25,9 +26,11 @@ describe('the numbers of the document', () => {
 });
 
 describe('SIM', () => {
+  /** What is there in cash; since 0.65.0 the balance is less than that by the margin of what is open. */
+  const cash = (s: SimSource) => Math.round(freeCash(s.mk.A));
   const live = () => { const s = new SimSource(777); s.setCapital(5_000_000); s.advance(20 * 375 + 20 * 60); return s; }, go = (s: SimSource, side: 1 | -1, lots: number) => expect(s.placeOrder({ instrument: { type: 'FUT' }, side, lots, type: 'MKT' }).ok).toBe(true);
   it('paid when the order fills; an open position is worth what is left after closing it; the closed trade has every part', () => {
-    const s = live(), b0 = s.getBalance().available; go(s, 1, 2); const p = s.positionsDetailed()[0]; expect(p.paid).toBeCloseTo(leg('FUT', 1, p.avg, 130), 2); expect(b0 - s.getBalance().available).toBe(Math.round(p.paid)); expect(openPnl(p, true)).toBeCloseTo(p.pnl - futCh(p.avg, p.ltp, 130), 1); expect(openPnl(p, false)).toBe(p.pnl);
+    const s = live(), b0 = s.getBalance().available; go(s, 1, 2); const p = s.positionsDetailed()[0]; expect(p.paid).toBeCloseTo(leg('FUT', 1, p.avg, 130), 2); expect(b0 - cash(s)).toBe(Math.round(p.paid)); expect(cash(s) - s.getBalance().available).toBeGreaterThan(3e5); expect(openPnl(p, true)).toBeCloseTo(p.pnl - futCh(p.avg, p.ltp, 130), 1); expect(openPnl(p, false)).toBe(p.pnl);
     s.advance(40); s.exitPosition('FUT'); const c = s.closedTrades()[0]; expect(c.charges).toBeCloseTo(futCh(c.entry, c.exit, 130), 1); expect(c.fees).toHaveLength(6); expect(sumFees(c.fees!)).toBeCloseTo(c.charges!, 1); expect(c.fees![0]).toBe(40); expect(s.getBalance().available).toBe(Math.round(b0 + c.gross - c.charges!)); expect(s.orderHistory()[0].ch).toBeCloseTo(leg('FUT', -1, c.exit, 130), 1);
   });
   it('a part sold pays its share of the entry and its own order; turned round: the new position starts with its own part', () => {
@@ -35,7 +38,7 @@ describe('SIM', () => {
     go(s, -1, 5); const x = s.closedTrades()[0], full = leg('FUT', -1, x.exit, 325); expect(x.charges).toBeCloseTo(e * 3 / 4 + full * 3 / 5, 1); const p = s.positionsDetailed()[0]; expect(p.qty).toBe(-130); expect(p.paid).toBeCloseTo(full * 2 / 5, 1);
   });
   it('a position from before 0.41.0: its entry is counted once, when it is closed', () => {
-    const s = live(), b0 = s.getBalance().available; go(s, 1, 3); const snap: any = JSON.parse(JSON.stringify(s.paperSnapshot())), e = s.positionsDetailed()[0].paid; snap.state.ch -= e; delete snap.state.pos.FUT.fee; const t = live(); t.restorePaper(snap); expect(t.getBalance().available).toBe(b0); expect(t.positionsDetailed()[0].paid).toBeCloseTo(e, 2);
+    const s = live(), b0 = s.getBalance().available; go(s, 1, 3); const snap: any = JSON.parse(JSON.stringify(s.paperSnapshot())), e = s.positionsDetailed()[0].paid; snap.state.ch -= e; delete snap.state.pos.FUT.fee; const t = live(); t.restorePaper(snap); expect(cash(t)).toBe(b0); expect(t.positionsDetailed()[0].paid).toBeCloseTo(e, 2);
     go(t, -1, 1); go(t, -1, 2); const all = t.closedTrades(); expect(all.reduce((n, c) => n + c.charges!, 0)).toBeCloseTo(e + leg('FUT', -1, all[1].exit, 65) + leg('FUT', -1, all[0].exit, 130), 1); expect(t.getBalance().available).toBe(Math.round(b0 + all.reduce((n, c) => n + c.gross - c.charges!, 0)));
   });
 });

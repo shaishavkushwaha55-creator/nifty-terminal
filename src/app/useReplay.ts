@@ -66,7 +66,7 @@ export interface ReplayCtl {
   step: () => void; back: () => void; playPause: () => void; setRate: (n: number) => void; setUnit: (u: ReplayUnit) => void;
 }
 
-export function useReplay(o: { src: SimSource; store: Store; wk: string; capital: number; charges: boolean; onSwitch: () => void; /** real prices (0.57.0): their own kind of replay, and how its places in time are saved */ make?: (src: SimSource, capital: number) => ReplaySource; kept?: Kept | null; far?: Far | null; /** the market is on the screen: the replay that was open there goes on (0.64.0) */ ready: boolean; /** what has to be said while no replay is open */ say: (text: string) => void }): ReplayCtl {
+export function useReplay(o: { src: SimSource; store: Store; wk: string; capital: number; charges: boolean; onSwitch: () => void; /** real prices (0.57.0): their own kind of replay, and how its places in time are saved */ make?: (src: SimSource, capital: number) => ReplaySource; kept?: Kept | null; far?: Far | null; /** the market is on the screen: the replay that was open there goes on (0.64.0) */ ready: boolean; /** Google has not answered yet, and this device may not have the latest of it (0.66.0): the replay is shown, and saved only when he did something in it */ wait?: boolean; /** what has to be said while no replay is open */ say: (text: string) => void }): ReplayCtl {
   const [cur, setCur] = useState<Session | null>(null);
   const curRef = useRef(cur); curRef.current = cur;
   const [picking, setPicking] = useState(false);
@@ -89,12 +89,12 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   const probe = useMemo(() => makeReplay(o.src.mk, { capital: 1 }), [o.src]); useEffect(() => () => probe.leave(), [probe]);
 
   // ----- saving -----
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null), due = useRef(0), /** something is to be saved, once Google has answered; and it is something that he did */ owed = useRef(false), did = useRef(false);
   const docOf = (s: Session): ReplayDoc => { const st = s.src.save(), t = (g: number) => (s.kept ? s.kept.ms(g) : g); return { id: s.id, created: s.created, updated: new Date().toISOString(), startG: t(s.startG), g: t(st.g), ...(st.k ? { k: st.k } : {}), lockG: st.lockG == null ? null : t(st.lockG), capital: s.src.mk.A.cash0 as number, paper: s.kept?.paper ? s.kept.paper.out(st.paper) : st.paper,
     drawings: s.kept ? s.ds.every().map(s.kept.out) : s.ds.every(), folders: s.ds.folderList(), trades: s.src.closedTrades().length, label: s.src.label(), slot: s.slot, ...(s.name ? { name: s.name } : {}), rate: s.src.currentSpeed, unit: s.src.unit }; };
   const write = useCallback(async (s: Session | null = curRef.current) => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    if (!s) return;
+    if (!s || (opt.current.wait && !did.current)) return;
     const doc = docOf(s), { store, wk } = opt.current; if (s.wk === wk) putDoc(doc);
     try { await saveDoc(store, REPLAY, replayPrefix(s.wk) + s.id, doc); } catch { /* the next change tries again */ }
   }, [putDoc]);
@@ -102,15 +102,17 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
   const put = useCallback((d: ReplayDoc) => { const { store, wk } = opt.current; putDoc(d); void saveDoc(store, REPLAY, replayPrefix(wk) + d.id, d).catch(() => undefined); }, [putDoc]);
   const drop = useCallback((id: string) => { const { store, wk } = opt.current; setAll(allRef.current.filter(x => x.id !== id)); void store.remove(replayPrefix(wk) + id).catch(() => undefined); }, [setAll]);
   /** The numbers of the logs are written down as they are now. */
-  const settleNumbers = useCallback(() => { for (const d of numbered(allRef.current)) if (d.id !== curRef.current?.id) put(d); }, [put]);
+  const settleNumbers = useCallback(() => { if (opt.current.wait) return; for (const d of numbered(allRef.current)) if (d.id !== curRef.current?.id) put(d); }, [put]);
   /** While it plays: on this device at most every half second (0.33.0), in Google Drive every 10 s and at once with every trade, drawing and pause. */
   const keptAt = useRef(0);
-  const keep = useCallback(() => { const s = curRef.current, now = Date.now(); if (!s || now - keptAt.current < 500) return; keptAt.current = now; void keepDoc(opt.current.store, REPLAY, replayPrefix(s.wk) + s.id, docOf(s)); }, []);
+  const keep = useCallback(() => { const s = curRef.current, now = Date.now(); did.current = true; if (!s || opt.current.wait || now - keptAt.current < 500) return; keptAt.current = now; void keepDoc(opt.current.store, REPLAY, replayPrefix(s.wk) + s.id, docOf(s)); }, []);
   const soon = useCallback((ms: number) => {
+    did.current = true; if (opt.current.wait) { owed.current = true; return; }
     const at = Date.now() + ms; if (timer.current && due.current <= at) return;
     if (timer.current) clearTimeout(timer.current);
     due.current = at; timer.current = setTimeout(() => { timer.current = null; void write(); }, ms);
   }, [write]);
+  useEffect(() => { if (!o.wait && owed.current) { owed.current = false; soon(400); } }, [o.wait, soon]);
   useEffect(() => {
     const now = () => { if (document.visibilityState === 'hidden') void write().then(() => { const s = opt.current.store; if (s instanceof SyncStore) void s.flush(); }); };
     const s = opt.current.store, all = () => write(); if (s instanceof SyncStore) s.before.add(all);
@@ -148,7 +150,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     rs.tf = () => tf.current as ReplayTf;
     rs.onExit = (t: ClosedTrade[]) => {
       const net = t.reduce((a, x) => a + netOf(x, opt.current.charges), 0);
-      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${s.src.shown(t[0].closedAt, t[0].at1).slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}. Paused.`, trade: t[0].id });
+      setNote({ good: net > 0, text: `${t[0].exitWhy} · ${s.src.shown(t[0].closedAt, t[0].at1).slice(-5)} · ${net > 0 ? '+' : ''}${inr(net)}${t.length > 1 ? ` (${t.length} exits)` : ''}.${t[0].exitWhy === 'Margin call' ? ' Equity fell below half of the margin.' : ''} Paused.`, trade: t[0].id });
     };
     rs.onEnd = () => setNote({ good: false, text: opt.current.far ? 'This is the last candle of the data.' : 'This is the latest finished candle. Exit to go on with the live market.' });
     rs.onStuck = () => setNote({ good: false, text: 'The next months did not come. Press Play to try again.' });
@@ -158,7 +160,7 @@ export function useReplay(o: { src: SimSource; store: Store; wk: string; capital
     setNote(was ? { good: true, text: `New replay in ${logName(no, s)}.${stays ? ' The one before is in Older replays.' : ''}`, undo: () => undoRef.current(s, { ...was, slot: no }) } : null);
     keepOpen(wk, id); void sit(id); opt.current.onSwitch();
     rs.subscribe(() => { bump(); if (quiet.current) return; if (rs.playing) keep(); soon(rs.playing ? 10_000 : 400); });
-    if (!doc) soon(400);                                         // it is a log from its first moment
+    if (doc) did.current = false; else soon(400);                // a new one is a log from its first moment; one that is only opened again has nothing new
   }, [soon, keep, write, put, drop, settleNumbers, aim, sit]);
   /** A new replay needs a log: the one he chose, or the first empty one; when all three are in use he is asked. own: the log of the replay that begins anew. */
   const place = useCallback((run: () => void, own?: Session) => {
