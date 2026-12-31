@@ -31,7 +31,7 @@ export interface Balance { cash: number; free: number; need: number; equity: num
 export interface MasterPlayer { uid: string; name: string; lid: string; role: Role; cap: number; /** the role was taken back, positions are still open (0.37.0) */ wind?: boolean; adm?: Control[]; want: Role | null; out: string | null; eq: number; n: number; held: { fut: number; opt: number }; on: boolean; idle: number }
 export interface MasterView { /** this server knows admins (0.56.0) */ admins?: true; code: string; codeOn: boolean; ask: boolean; days: number; /** 0.36.0: prices a market order takes at once; a minute's break between two market days */ range?: number; /** the charges now (0.41.0) */ rates?: ChargeRates; /** ₹ crore on an average day (0.42.0) */ vol?: { fut: number; opt: number }; /** … or in another market its money, commission and contracts a day (0.44.0) */ fx?: FxPrefs; timer?: boolean; /** 0.48.0: it goes on while nobody is connected; and its time, which can be changed */ alone?: boolean; hours?: TimeKind; caps: Record<Role, number>; asks: { uid: string; name: string; lid: string; role: Role; at: number; was?: number }[]; ctl: Controls; players: MasterPlayer[] }
 interface AcctView { ver: number; role: Role; cap: number; base: number; want: Role | null; out: string | null; since: number; dev?: string; note: { n: number; step: number; text: string; bad: boolean } | null; tool: Tools; /** advanced orders of a player with a role (0.37.0) */ adv?: Adv[]; /** the role was taken back: the Retail capital that starts when the open positions are closed */ wind?: number; adm?: Control[]; ctl?: Controls; state: { real: number; ch: number; pos: Record<string, unknown>; orders: Order[]; closed: Closed[]; trades: unknown[]; nid: number; cid: number } }
-interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
+export interface DayView { k: number; date: string; prev: number; open: number; close: number; bars: string }
 type Today = NonNullable<View['today']>;
 /** The minutes of a day that is over, as [open, high, low, close, lots]. */
 const barsOf = (d: DayView) => { const s = decodeSteps(d.open, d.bars); return s.last.map((c, i) => [i ? s.last[i - 1] : d.open, s.hi[i], s.lo[i], c, s.v[i]]); };
@@ -76,6 +76,15 @@ const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const LOOK_MS = 12_000, SEND_MS = 24_000;
 /** The server works out 20,000 steps at most for one look (host.ts: tick). Whoever sees nearly as many at once has a server that is not in the present yet. */
 const FULL = 19_000;
+/** What stands still in a competition, as this device keeps it (0.68.0, Device.ts): its beginning, and the days that are over. */
+export interface CupBase { mp: ArenaPublic; days: DayView[] }
+export interface CupShelf { cup(id: string): Promise<CupBase | null>; keepCup(id: string, mp: ArenaPublic, days: DayView[]): Promise<void> }
+/** The answer to a screen that has these days already, made whole. null: it does not fit to them (a server that does not know single days, or that went back to an older copy), so everything is asked for. */
+function whole(r: Answer, had: CupBase, at: number): Answer | null {
+  const v = r.view; if (!v) return r; const n = had.days.length, next = v.days?.[0] ?? v.today;
+  if (v.again || (next ? next.k !== n || next.prev !== had.days[n - 1].close : v.steps ? v.k !== n || v.from !== 0 : v.G !== at)) return null;
+  return { ...r, view: { ...v, mp: { ...had.mp, name: v.name, ...(v.fx ? { fx: v.fx } : {}) }, days: [...had.days, ...(v.days ?? [])] } };
+}
 /** One request that changes something. The connection may break on the way, or Google may never answer: it is sent again with the same mark, and the server
  *  does it once. */
 export async function sendArena(gate: Gateway, m: Record<string, unknown>, more: Record<string, unknown> = {}): Promise<Answer> {
@@ -153,10 +162,15 @@ export class ArenaFeed {
     this.link = first.hello?.live ? gate.live : null; this.take(first, true); this.latest(); this.catching = this.behind;
   }
   /** Loads the whole market of the competition this person is in. */
-  static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string, /** its five years of candles take a quarter of a second: nobody waits for them now, so they can wait for a quiet moment (0.66.0) */ quiet?: () => Promise<void>, /** ms; now and then Google keeps a question for minutes */ limit = 25_000, /** only to have it in the memory: nobody is there yet (0.67.0) */ peek = false): Promise<ArenaFeed | null> {
-    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: SCREEN, ...(peek ? { peek: 1 } : {}) } }, limit); if (!r.view?.mp) return null; await quiet?.(); const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
-    return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices, spread: worldOf(mp).spread }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : defOfCup(mp).index ? { def: defOfCup(mp) } : undefined), mp, device, uid, r);
+  static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string, /** its five years of candles take a quarter of a second: nobody waits for them now, so they can wait for a quiet moment (0.66.0) */ quiet?: () => Promise<void>, /** ms; now and then Google keeps a question for minutes */ limit = 25_000, /** only to have it in the memory: nobody is there yet (0.67.0) */ peek = false, /** this device has the days that are over (0.68.0): only what is new is asked for */ shelf: CupShelf | null = null): Promise<ArenaFeed | null> {
+    const ask = (G: number) => askArena(gate, { ...(id ? { c: id } : {}), cur: { G, ver: -1, fn: 0, bn: -1, cid: 0, mk: SCREEN, join: 1, ...(peek ? { peek: 1 } : {}) } }, limit), had = id && shelf ? await shelf.cup(id).catch(() => null) : null, at = had ? had.days.length * worldOf(had.mp).DAY * SPC : -1;
+    const r = (had && whole(await ask(at), had, at)) ?? await ask(-1); if (!r.view?.mp) return null; await quiet?.(); const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
+    const feed = new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices, spread: worldOf(mp).spread }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : defOfCup(mp).index ? { def: defOfCup(mp) } : undefined), mp, device, uid, r);
+    if (shelf) { feed.shelf = shelf; feed.onShelf = had?.days.length ?? 0; feed.shelve(r.view.days ?? []); } return feed;
   }
+  private shelf: CupShelf | null = null; /** so many of its days lie there */ private onShelf = 0;
+  /** Days that are over go to this device: the next opening does not ask for them again. */
+  private shelve(days: DayView[]) { const l = days.filter(d => d.k >= this.onShelf); if (!this.shelf || !l.length || l[0].k !== this.onShelf) return; this.onShelf += l.length; void this.shelf.keepCup(this.mp.id, this.mp, l).catch(() => { this.shelf = null; }); }
   get name() { return this.view.name; }
   /** It runs on the live server: milliseconds to there and back (null: not measured yet); undefined: it runs on Google. */
   get ms(): number | null | undefined { return this.link ? this.link.rtt : undefined; }
@@ -192,7 +206,7 @@ export class ArenaFeed {
     if (r.cups) this.cups = r.cups; if (r.hello !== undefined) this.hello = r.hello ?? (this.hello && { ...this.hello, st: 'ended' }); const v = r.view; if (!v) return true;      // it is over and another one has its place: what is on the screen stays
     if (v.again || (this.behind && !this.tells)) return this.missed(v); if (v.days && !first && v.G < this.have) return this.early(); this.lag = 0; if (v.G !== this.spot.G) this.spot = { G: v.G, now: v.now };
     const { feed, board, flows, acct: acct0, bal, master, days, today, flow, ...rest } = v, pub = { ...rest, part: v.part }, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, due: undefined, ...pub } as View; this.skew = v.now - Date.now(); if (this.tells) this.moves = this.behind = (v.due ?? 0) > 1_500;
-    if (days && !first) { try { this.join(days, today); } catch { this.onRebuild(); return false; } }
+    if (days && !first) { try { this.join(days, today); } catch { this.onRebuild(); return false; } this.shelve(days); }
     else { for (const d of days ?? []) this.eng.addBars(d.k, barsOf(d)); if (today) { this.eng.addBars(today.k, today.bars); if (today.steps) this.eng.addSteps(today.k, today.from, today.open, today.steps); } }
     const n = this.eng.next, D = this.D; if (v.steps && v.k != null && v.k * D + (v.from ?? 0) === n.day * D + n.step) this.eng.addSteps(v.k, v.from ?? 0, v.open ?? 0, v.steps);
     this.src.rates = this.view.rates ?? NSE_RATES; if (v.tv && this.src.shared) { this.src.shared.tv = v.tv; if (this.W.inr) this.src.mk.historyFor(v.tv[4]); else { this.eng.ctl.per = v.tv[1]; this.src.mk.historyPer(v.tv[1]); } } this.eng.ivx = v.ivx; if (v.iv !== undefined) this.eng.vs = v.iv; this.eng.touch = v.touch[0] != null && v.touch[1] != null ? [v.touch[0], v.touch[1]] : null;

@@ -120,12 +120,12 @@ export class Visit {
     const older = soon(gate.call<{ mp: MpPublic | null }>('mpInfo', {}, 20_000).then(r => (r.mp && r.mp.on ? r.mp : null)).catch(() => null), null), newer = soon(join ? sendArena(gate, { a: 'join', code: join }).then(r => { if (r.r?.ok && r.hello) { saveCup(r.hello.id, r.hello.live); this.wanted = r.hello.id; } return r.cups; }).catch(which) : which(), null);
     return Promise.all([this.remote.fetchAll(), who, older, newer]);
   }
-  private know(prof: Profile, mp: MpPublic | null, list: Hello[] | null) { this.profile = prof; this.mp = prof.version >= 3 ? mp : null; this.known = !!list; this.remote.many = prof.version >= 4; }
+  private know(prof: Profile, mp: MpPublic | null, list: Hello[] | null) { this.profile = prof; this.mp = prof.version >= 3 ? mp : null; this.known = !!list; this.remote.many = prof.version >= 4; if (list) void this.device?.onlyCups(this.list.map(h => h.id)).catch(() => undefined); }
   /** The first opening, and everything anew. join: a code typed at the registration. look: the first screen may come from this device. */
   async start(mode: MarketMode, join = '', look = true): Promise<Boot> {
     const { gate, login, remote } = this, multi = mode === 'multi', boxed = this.boxed = BrowserOutbox.open(login.id), kept = this.kept = Device.open(login.id), asked = this.ask(multi, join); asked.catch(() => undefined);
     // the competition that was open the last time is asked for at once, not after these answers (0.66.0)
-    const guess = this.wanted ? { id: this.wanted, live: savedLive(this.wanted) } : lastCup(), first = multi && !join && !this.older && guess && !guess.live ? ArenaFeed.open(gate, this.me, '', guess.id, undefined, 15_000).catch(() => null) : null;
+    const guess = this.wanted ? { id: this.wanted, live: savedLive(this.wanted) } : lastCup(), first = multi && !join && !this.older && guess && !guess.live ? kept.then(d => ArenaFeed.open(gate, this.me, '', guess.id, undefined, 15_000, false, d)).catch(() => null) : null;
     const box = await boxed, device = this.device = await kept, copy = look && !join && box && device ? await device.first(APP_VERSION).catch(() => null) : null; if (this.over) throw new Error('Another start took its place.');
     const store = this.store = new SyncStore(new MemoryStore(), remote, box), back = () => takeBack(store, this.me); this.live = new LiveSync(gate, remote, store); this.live.listen(null);
     const keep = (docs: Map<string, Envelope>) => void device?.keepAll(APP_VERSION, this.profile!, docs).catch(() => undefined); remote.onHas = l => device?.keepDocs(l);
@@ -172,7 +172,7 @@ export class Visit {
     const id = this.wanted ?? lastCup()?.id, h = this.list.find(x => x.id === id), idle = () => !this.over && !this.early && !!this.now && !this.now.multi && this.aside.size < this.room; if (!h?.me || h.st !== 'live' || this.aside.has('cup/' + h.id) || !idle()) return;      // it waits there already
     // a market in forward time waits while nobody is in it, and this look must not wake it. Google knows such a look since version 19; one before it counted him in the first of his list anyway. Real time goes on by itself
     const peek = !h.live && this.profile!.version >= 19; if (!peek && !h.live && h.hours !== 'real' && this.list.find(x => !x.live && x.me && x.st !== 'ended')?.id !== h.id) return;
-    const f = await ArenaFeed.open(this.gate, this.me, this.profile!.uid, h.id, stillness, undefined, peek).catch(() => null); if (f && idle()) this.aside.set('cup/' + h.id, f);
+    const f = await ArenaFeed.open(this.gate, this.me, this.profile!.uid, h.id, stillness, undefined, peek, this.device).catch(() => null); if (f && idle()) this.aside.set('cup/' + h.id, f);
   }
   /** A new private market was started on this screen. */
   began(src: SimSource, world: SimWorldV2) { if (!this.now) return; this.now.src = src; this.now.world = world; if (this.device) new Keeper(this.device, keptName(src.def.id, world), src, null); }
@@ -205,7 +205,7 @@ export class Visit {
   private async cup(id: string, first: Promise<ArenaFeed | null> | null): Promise<ArenaFeed | null> {
     const was = this.take('cup/' + id) as ArenaFeed | null; if (was?.goesOn()) { was.back(); return was; }
     const f = first && await Promise.race([first, new Promise<null>(r => setTimeout(() => r(null), 4_000))]);      // that question may have got lost while the others were answered
-    if (f && f.mp.id === id) { f.uid = this.profile!.uid; return f; } return ArenaFeed.open(this.gate, this.me, this.profile!.uid, id);
+    if (f && f.mp.id === id) { f.uid = this.profile!.uid; return f; } return ArenaFeed.open(this.gate, this.me, this.profile!.uid, id, undefined, undefined, false, this.device);
   }
   private async cupBoot(feed: ArenaFeed): Promise<Boot> {
     const s = await loadDoc(this.store!, SETTINGS, PATHS.settings), world: SimWorldV2 = { ...SIM_WORLD.defaults(), seed: feed.mp.hseed, createdAt: cupStamp(feed.mp.id), steps: 0, actions: [] };

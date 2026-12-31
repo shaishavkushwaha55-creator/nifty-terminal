@@ -1,11 +1,13 @@
 // What this device keeps so that the terminal is there at once (0.66.0):
 //  - the private SIM market as it was at the close of a day (sim/kept.ts), so that it does not have to be worked out from its first step again. Google Drive has all that is needed to work it
 //    out anew; when nothing is kept here, or it does not fit, that is what happens;
+//  - the finished days of the competitions (0.68.0): they never change, and with every market day there is more of them to load;
 //  - what the first screen shows: the settings, where SIM stands, and drawings, templates and replays. The screen begins with them while Google is asked, and takes over what is different there.
 // Never here: his real trades and the journal, what he drew or replayed on real prices, anything about his broker. Whoever looks at those waits for Google.
 //
 // Only for the person who is signed in, and nothing after signing out: whoever can open this browser's terminal can read it, nobody else. A device that was signed out from elsewhere hears it
 // with Google's first answer, two to three seconds after its first screen, and forgets everything.
+import type { CupBase } from '../arena/ArenaFeed';
 import type { WorldAction } from '../sim/lab';
 import { fits, type KeptDay, type KeptState } from '../sim/kept';
 import type { Profile } from './Gateway';
@@ -83,6 +85,13 @@ export class Device {
   async forgetMarket(key: string) { await this.box.write([], [this.name(`market/${key}/*`)]); }
   /** A new market was started in the place of another one, here or on another device: only these are still opened. */
   async onlyMarkets(keys: string[]) { const at = this.name('market/'), have = new Set((await this.box.names(at)).map(x => x.slice(at.length).split('/').slice(0, -2).join('/'))); const gone = [...have].filter(k => !keys.includes(k)); if (gone.length && !this.over) await this.box.write([], gone.map(k => `${at}${k}/*`)); }
+
+  // ---------------------------------------------------------------- competitions (0.68.0)
+  /** What stands still in a competition: its beginning and the days that are over. They never change, and every one is about 4 KB. */
+  async cup(id: string): Promise<CupBase | null> { const at = this.name(`cup/${id}/`), mp = (await this.box.get(at + 'mp')) as CupBase['mp'] | null; if (!mp) return null; const days = (await this.box.all(at + 'd/')).map(x => x[1]) as CupBase['days']; return days.length && days.every((d, i) => d.k === i) ? { mp, days } : null; }
+  async keepCup(id: string, mp: CupBase['mp'], days: CupBase['days']) { if (this.over || !days.length) return; const at = this.name(`cup/${id}/`); await this.box.write([[at + 'mp', mp], ...days.map(d => [at + 'd/' + no(d.k, 6), d] as [string, unknown])]); }
+  /** Only these are still there: what is kept of others goes. */
+  async onlyCups(ids: string[]) { const at = this.name('cup/'), gone = [...new Set((await this.box.names(at)).map(x => x.slice(at.length).split('/')[0]))].filter(id => !ids.includes(id)); if (gone.length && !this.over) await this.box.write([], gone.map(id => `${at}${id}/*`)); }
 
   // ---------------------------------------------------------------- the first screen
   private whole = false;

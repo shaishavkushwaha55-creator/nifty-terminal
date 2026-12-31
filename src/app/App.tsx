@@ -187,7 +187,10 @@ function SiteApp() {
   }, [login, run]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Another market comes on the screen, or this one once more (anew). What is here already is there at once; else the sign "Opening…" comes after a moment. */
   const go = (m: MarketMode, anew = false) => {
-    const v = visit.current; setMode(m); if (!v?.started) { setRun(r => r + 1); return; } const my = ++turn.current, wait = setTimeout(() => { if (my === turn.current) setB(null); }, 200); v.wanted = wanted.current;
+    const v = visit.current; setMode(m); if (!v?.started) { setRun(r => r + 1); return; } if (!anew && !roomFor() && !v.older) { const mine = ++turn.current; setB(null); const stay = () => { if (turn.current === mine) inPage(v, m, false); }; newPage(v).then(ok => { if (!ok) stay(); }, stay); return; } inPage(v, m, anew);
+  };
+  const inPage = (v: Visit, m: MarketMode, anew: boolean) => {
+    const my = ++turn.current, wait = setTimeout(() => { if (my === turn.current) setB(null); }, 200); v.wanted = wanted.current;
     v.open(m, anew).then(x => { if (my === turn.current) put(v, x); }, e => { if (my === turn.current) failed(e); }).finally(() => clearTimeout(wait));
   };
   // some seconds after SIM is there: the competition of the last time comes into the memory (0.66.0)
@@ -249,8 +252,16 @@ function ClaudeApp() {
   return <Terminal key={run} past={past} boot={b} account={null} restart={() => setRun(r => r + 1)} again={() => setRun(r => r + 1)} />;
 }
 
-/** How many markets may wait in the memory beside the one on the screen (0.66.0): each needs 200 to 300 MB. A phone keeps only the one that it shows. */
-const roomFor = () => (smallDevice() ? 0 : ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) >= 8 ? 2 : 1);
+/** How many markets may wait in the memory beside the one on the screen (0.66.0): each needs 200 to 300 MB. A phone and an iPad keep only the one that they show. */
+const roomFor = () => (smallDevice() || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 0 : ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) >= 8 ? 2 : 1);
+/** On such a device another market comes on a new page (0.67.1). In the same page the old one lies in the memory until the browser clears it away, and that can take minutes: 1.3 GB were measured in the engine of the
+ *  iPhone after one change between MULTI and SIM, and more after every further one. The browser of a phone closes such a page and opens it again. What Google Drive does not have by then is kept on this device and goes up
+ *  from the new page. false: the page cannot be loaded now (no connection); then the change is made in this one. */
+async function newPage(v: Visit): Promise<boolean> {
+  const by = <T,>(p: Promise<T>, ms: number, other: T) => Promise.race([p.catch(() => other), new Promise<T>(r => setTimeout(() => r(other), ms))]), site = location.href.split('#')[0];
+  const [there] = navigator.onLine === false ? [false] : await Promise.all([by(fetch(site, { method: 'HEAD', cache: 'no-cache' }).then(r => r.ok), 4_000, false), by(v.settle(), 2_500, 0)]);
+  if (there) location.reload(); return there;
+}
 /** A phone or an old computer keeps fewer candles of the past in its memory (0.59.0). */
 const smallDevice = () => ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) < 4 || Math.min(screen.width, screen.height) < 600;
 function deviceId(): string {

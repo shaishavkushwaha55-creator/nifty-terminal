@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.67.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.68.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -91,6 +91,8 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Us pal mein Pause | Naya ✓ | Jo sirf chart dekhna chahta hai, uska market shuru hi na ho. |
 | "UPDATING…" competition mein | Naya ✓ | Purana chart dikh raha hai, isliye saaf likha hai. Order tab tak nahi jaate. |
 | "Opening…" ka page | Kam ✓ | Sirf tab aata hai jab sach mein kuch lana ya banana ho. |
+| MULTI kholna (0.68.0) | Improve ✓ | Competition ke khatam ho chuke din is browser mein rehte hain, isliye kholne par sirf naya data aata hai: 273 din ki Nifty Cup mein 711 KB ki jagah 34 KB. PC par isse sirf 0.6 s bachta hai, baaki waqt Google khud leta hai. Sign out par ye sab hat jaata hai. |
+| Phone par SIM, MULTI, NAS100 ya competition badalna (0.67.1) | Improve ✓ | Naya page khulta hai, isliye do market ek saath memory mein nahi rehte. Pehle iPhone ke browser engine mein 1.3 GB tak jaata tha. Trade, line aur timeframe sab wahi milte hain. |
 | "Working out your market: 44%" aur patti (0.66.1) | Naya ✓ | Naye device par SIM pehli baar shuru se nikalta hai. Pehle sirf "Opening…" likha rehta tha aur phone par page baar baar khulta tha. Ab dikhta hai ki kitna hua, aur beech mein band ho jaye to wahin se aage. |
 | "CATCHING UP · 12 days to go" (0.66.2, 0.67.0) | Improve ✓ | Multiplayer mein jab market kai din peeche ho. Pehle poora terminal baar baar khulta tha. Ab chart khula rehta hai aur saath saath aage badhta hai, kitne din baaki hain ye dikhta hai, aur aapka likha hua kuch nahi jata. |
 | "Open MULTI instead" (0.66.1) | Naya ✓ | Sirf us waqt dikhta hai jab SIM nikal raha ho aur aap kisi competition mein ho: jisko MULTI chahiye wo ruke nahi. |
