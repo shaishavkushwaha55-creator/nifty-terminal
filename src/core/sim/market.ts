@@ -39,6 +39,8 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   prices?: VolBase | null;
   /** A competition with a gap between bid and ask like the real one (0.52.0). */
   spread?: boolean;
+  /** On a device: the years before it are left out for now, takeYears() brings them (0.66.1, data/workOut.ts). */
+  later?: boolean;
   /** A market in another currency: the rate, the size of a lot, the margin and the contracts a day this world was started with. */
   fx?: FxPrefs }) {
   opt = opt || {}; const def = opt.market ?? MARKETS.nifty, NIFTY = def.id === 'nifty', money = fxPrefsOf(opt.fx, def), perDay = def.volume == null ? null : money.volume;
@@ -96,6 +98,9 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
     vr = 0.0000042 + 0.09 * r * r + 0.86 * vr; lp = c;
   }
   let histInfo: DayInfo[] = [];
+  // [device: the years before can come later (0.66.1). The bots know nothing of them, they begin at the same price whatever came before
+  if (opt.later) rawMin.push({ d: LIVE0 - 1, m: INDEX - 1, o: lp, h: lp, l: lp, c: lp, v: 1 }); else
+  // device]
   if (opt?.history === 'realistic') {
     // R3: regimes, day types, gaps, sudden moves, expiry days (see history.ts)
     const g = genRealisticIntraday({ rnd, randn, days, d0: HD, n: HI, DAY: INDEX, tod, todN, lp, vr, isTD, ...(NIFTY ? (LATE ? { len: lenOf } : {}) : { len: lenOf, vol: def.history.vol, expiries: false, busy: def.busy ?? undefined }) });
@@ -118,6 +123,9 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   const scale = (v: number) => Math.round(END_PRICE * Math.exp(v - lp));
   const hDaily: Bar[] = rawDaily.map(b => ({ g: b.d * DAY, d: b.d, m: 0, o: scale(b.o), h: scale(b.h), l: scale(b.l), c: scale(b.c), v: b.v, hist: true }));
   const M: any[] = rawMin.map(b => { const o = scale(b.o), c = scale(b.c); return { g: b.d * DAY + b.m, d: b.d, m: b.m, o, c, h: Math.max(scale(b.h), o, c), l: Math.min(scale(b.l), o, c), v: b.v, hist: true }; });
+  // [device: what they were made from has done its work (0.66.1)
+  rawMin.fill(null as never);
+  // device]
   const FIRST_INTRA_G = INTRA0 * DAY;
 
   // ---------- live engine ----------
@@ -433,13 +441,21 @@ export function makeMarket(seed: number, opt?: { histDays?: number; intraDays?: 
   // [device: kept.ts (0.66.0)
   /** The engine was just put back to the close of a day that this device kept: its candles take the place of the few that a new market begins with, and what was worked out from those is forgotten. */
   function resumed() {
-    M.length = rawMin.length; engN = 0; sync(); S.cursor = frontierG(); S.gen++; O = null; optFrom = eng.step; from = to = heard = eng.step * 15;
-    ivNow.step = -1; ivMin.clear(); known.length = 0; knew = { i: -1, v: null }; vw.pv.length = vw.v.length = 0; ft.day = -1; half = { d: -1, i: 0 };
+    M.length = rawMin.length; engN = 0; sync(); S.cursor = frontierG(); O = null; optFrom = eng.step; from = to = heard = eng.step * 15;
+    forget(); ivNow.step = ft.day = -1;
+  }
+  /** What was worked out from the minutes before, by their numbers. */
+  function forget() { S.gen++; ivMin.clear(); known.length = 0; knew = { i: -1, v: null }; vw.pv.length = vw.v.length = 0; half = { d: -1, i: 0 }; }
+  const yearsOf = () => ({ n: rawMin.length, M, hDaily, histInfo });
+  /** The years before it come in front of it (0.66.1). of: a market with the same beginning and with these years, which is of no use any more after this. */
+  function takeYears(of: { yearsOf: typeof yearsOf }) {
+    const h = of.yearsOf(), live = M.splice(rawMin.length); M.length = 0; for (let i = 0; i < h.n; i++) M.push(h.M[i]); for (const c of live) M.push(c); rawMin.length = h.n; hDaily.splice(0, hDaily.length, ...h.hDaily); histInfo.push(...h.histInfo);
+    histV = histD = null; const k = histK; histK = 1; scaleHistory(k); forget();
   }
   // device]
   return { def, fx: money, lenOf, INDEX, stepIn, dayStart, before, histInfo, S, M, days, DAY, OPEN, ZONE, utc, gAt, dayOf, minuteFrom, minuteAt, clock, date, TF, HD, LIVE0, INTRA0, FIRST_INTRA_G, eng, sync, isLive, frontierG, curIdx, idxOfG, liveSteps, fwdMinute, backMinute, setCursor, goLive, bars, touched, vwapAt, spot, now, hhmm, dlabel, prevClose, MON, WD,
     // [device
-    resumed,
+    resumed, takeYears, yearsOf,
     // device]
     bsFull, expiries, T, timeAt, means, meanSum, settles, planAt, volIn, baseOf, base, minsLeft, iv, ivAtm, quote, chain, turnover, contracts, depth, dealAt, within, prints, moves, spread, hear, optionsFrom, optSet, historyFor, historyPer, setMoney, get options() { return O; }, A, ikey, iname, place, check, cancelOrder, closePos, setExits, moveOrder, mtm, busy, paperState, setPaperState, tidyPaper };
 }

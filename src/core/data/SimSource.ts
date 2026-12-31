@@ -47,6 +47,8 @@ export { MP_HISTORY };
 const another = (o?: { def: MarketDef; fx?: FxPrefs }) => (o && o.def.id === 'nifty' ? { market: o.def } : o ? { intraDays: o.def.history.days ?? SIM_HISTORY.intraDays, market: o.def, fx: o.fx } : {});
 export interface MultiplayerMarket { engine: TapeEngine; histEnd: Date; endPrice: number; /** five years of one-minute candles before the first day (competitions from 0.30.0) */ long?: boolean; /** its own option prices (0.46.0) */ prices?: VolBase | null; /** a gap between bid and ask like the real one (0.52.0) */ spread?: boolean }
 
+/** A long way is worked out for so many ms at a time (0.66.1). */
+export const WORK = 100;
 /** Sessions in a row without a break before SIM pauses by itself: a trading year. */
 const ALONE = 250;
 export interface SessionInfo { market: MarketState; nextOpen: string | null; reopensInMs: number | null }
@@ -78,10 +80,10 @@ export class SimSource implements DataSource {
   private closedUntil: number | null = null;
 
   /** clock is injectable for tests; the browser uses performance.now(). market: a ready one instead of a new one (Bar Replay, 0.27.0). */
-  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with; or NIFTY with its hours since August 2026 (0.60.0) */ other?: { def: MarketDef; fx?: FxPrefs }) {
+  constructor(readonly seed: number, private clock: () => number = () => performance.now(), readonly multi: MultiplayerMarket | null = null, market?: Market, /** another market than NIFTY (0.43.0), with the rate, lot, margin and volume it was started with; or NIFTY with its hours since August 2026 (0.60.0) */ other?: { def: MarketDef; fx?: FxPrefs }, /** without the years before it for now (0.66.1, workOut.ts): addYears() */ later = false) {
     this.mk = market ? market : multi
       ? makeMarket(seed, { ...(multi.long ? SIM_HISTORY : MP_HISTORY), ...another(other), engine: multi.engine as unknown as SimState, histEnd: multi.histEnd, endPrice: multi.endPrice, remoteFills: true, prices: multi.prices, spread: multi.spread })
-      : makeMarket(seed, { ...SIM_HISTORY, ...another(other) });
+      : makeMarket(seed, { ...SIM_HISTORY, ...another(other), later });
     if (this.mk.A.fx) this.priceStep = this.mk.def.step; if (!multi && !market) this.mk.within?.(() => this.since);      // not a Bar Replay: it stands on the same market, whose clock goes on by itself
   }
   /** Which market this is: its name, hours, money and rules (0.43.0). */
@@ -245,18 +247,28 @@ export class SimSource implements DataSource {
     return why;
   }
   /** Rebuild a saved market: run the engine to each recorded step, apply what happened there, continue. mark (0.66.0): called on the way at the close before the day in which it ends. */
-  replay(target: number, actions: WorldAction[], mark?: () => void) {
+  replay(target: number, actions: WorldAction[], mark?: () => void) { const w = this.way(target, actions, mark, Infinity); while (!w.next().done); }
+  /** The same with a rest now and then (0.66.1): the browser has a moment to draw, to write, to clean its memory. rest throws when nobody needs this market any more. */
+  async replayCalmly(target: number, actions: WorldAction[], mark: (() => void) | undefined, rest: () => Promise<void>) { let t = performance.now(); const w = this.way(target, actions, mark, 250); while (!w.next().done) if (performance.now() - t >= WORK) { await rest(); t = performance.now(); } }
+  /** A market that nobody looks at goes on to this step, with what the user changed on the way (0.66.1, workOut.ts): without an account and without expiries. */
+  pass(target: number, actions: WorldAction[]) { for (const a of actions) { this.mk.liveSteps(a.step - this.steps); this.applyAction(a); this.actions.push(a); } this.mk.liveSteps(target - this.steps); }
+  /** The way there; it can be left alone for a moment after at most so many steps. */
+  private *way(target: number, actions: WorldAction[], mark: (() => void) | undefined, piece: number): Generator<void> {
     { const s = Math.max(0, target - 1); this.mk.optionsFrom(s - this.mk.stepIn(s)); }      // the options of the days before are over
-    let due = !!mark; const go = (n: number) => {
-      while (due && this.steps < n) { const k = this.toClose; if (this.atClose && this.steps + k >= target) { due = false; mark!(); break; } this.walk(Math.min(k, n - this.steps)); }
-      if (n > this.steps) this.walk(n - this.steps);
-    };
-    for (const a of [...actions].sort((x, y) => x.step - y.step)) { go(a.step); this.applyAction(a); this.actions.push(a); }
-    go(target); if (mark && this.atClose) mark();
+    let due = !!mark; for (const a of [...[...actions].sort((x, y) => x.step - y.step), null]) {
+      for (const n = a ? a.step : target; this.steps < n;) {
+        const k = due ? this.toClose : Infinity; if (due && this.atClose && this.steps + k >= target) { due = false; mark!(); }
+        this.walk(Math.min(piece, k, n - this.steps)); if (piece < Infinity) yield;
+      }
+      if (a) { this.applyAction(a); this.actions.push(a); }
+    }
+    if (mark && this.atClose) mark();
     this.mk.expiries(); this.mk.check();
   }
   /** Goes on from the close of a day that this device kept (0.66.0), right after this market was made; replay() does the rest. Throws when the two do not belong together: then a new one has to be made. */
   resume(k: KeptState, days: KeptDay[], actions: WorldAction[]) { putBack(this.mk, k, days); this.actions = actions.slice(0, k.n); const c = this.mk.eng.ctl; if (c.fut) this.mk.historyFor(c.fut); if (c.per) this.mk.historyPer(c.per); }
+  /** The years before it, from a whole market with the same beginning (0.66.1). */
+  addYears(of: SimSource) { this.mk.takeYears(of.mk); }
   /** The market at this close, to be kept; null while a session runs. */
   keepsake(): KeptState | null { return takeState(this.mk.eng, this.actions); }
   /** At opening (0.33.0): the market went on for a moment after its last full save. The same steps give the same market, and the account's

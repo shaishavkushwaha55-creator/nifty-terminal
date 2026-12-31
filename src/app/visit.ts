@@ -4,9 +4,10 @@
 // market worked out anew. Now a visit begins once. A change of the market takes what is here: the documents, which live sync keeps fresh, the list of the competitions, and the market
 // itself when it was open before; only what is new comes from the server, while its chart is on the screen already.
 import { Keeper } from '../core/data/Keeper';
+import { AT_ONCE, CALM, FAR, Left, workOut, type Calm } from '../core/data/workOut';
 import { SimSource } from '../core/data/SimSource';
 import { ArenaFeed, askBoth, both, sendArena, type Hello } from '../core/arena/ArenaFeed';
-import { canOpen, lastCup, noteCup, pickCup, saveCup, savedLive } from '../core/arena/cups';
+import { canOpen, forgetLive, lastCup, noteCup, pickCup, saveCup, savedLive } from '../core/arena/cups';
 import { cupStamp } from '../core/arena/past';
 import { worldKey } from '../core/journal';
 import { AWAY } from '../core/live/LiveLink';
@@ -46,30 +47,22 @@ export interface Boot { store: Store; settings: SettingsV2; world: SimWorldV2; s
 export const marketOf = (s: SettingsV2): MarketId => (s.market && s.market in MARKETS ? s.market : 'nifty');
 /** A new SIM market: smart bots in the size of the real market. */
 export const FRESH = (m: MarketId) => (m === 'nifty' ? { ...SMART_DEFAULTS, ...REAL_SIZE, ...REAL_PRICES, ...REAL_SPREAD } : { ...SMART_DEFAULTS });
-export const simOf = (seed: number, m: MarketId, w: Pick<SimWorldV2, 'fx' | 'late' | 'mean'>) => (m === 'nifty' ? (sawNifty(!!w.late), new SimSource(seed, undefined, null, undefined, w.late ? { def: defOf(m, w.late, w.mean) } : undefined)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(w.fx, MARKETS[m]) }));
+export const simOf = (seed: number, m: MarketId, w: Pick<SimWorldV2, 'fx' | 'late' | 'mean'>, later = false) => (m === 'nifty' ? (sawNifty(!!w.late), new SimSource(seed, undefined, null, undefined, w.late ? { def: defOf(m, w.late, w.mean) } : undefined, later)) : new SimSource(seed, undefined, null, undefined, { def: MARKETS[m], fx: fxPrefsOf(w.fx, MARKETS[m]) }, later));
 /** A NIFTY market that begins now has the hours of today (0.60.0) and the settlement of the exchange (0.62.0). One that runs keeps what it began with. */
 export const AS_TODAY: Pick<SimWorldV2, 'late' | 'mean'> = { late: true, mean: true };
 /** The name of a private market on this device (0.66.0): its seed and when it was started, and by which hours and rules it goes. */
 export const keptName = (m: MarketId, w: Pick<SimWorldV2, 'seed' | 'createdAt' | 'late' | 'mean'>) => `${m}${w.late ? '-late' : ''}${w.mean ? '-mean' : ''}/${worldKey(w.seed, w.createdAt)}`;
 
-/** The private market where it was: from the last close that this device kept, else worked out from its first step (0.66.0). The same seed with the same recorded actions gives the same market. */
-/** So many steps are worked out without a word: about two days, a quarter of a second to half a second. */
-const AT_ONCE = 16_000;
-async function workOut(w: SimWorldV2, m: MarketId, capital: number, device: Device | null, long: () => Promise<void>): Promise<SimSource> {
-  const acts = w.actions || [], name = keptName(m, w), make = () => { const s = simOf(w.seed, m, w); s.setCapital(capital); return s; }, kept = (await device?.market(name, w.steps, acts).catch(() => null)) ?? null; if (w.steps - (kept?.k.step ?? 0) > AT_ONCE) await long(); let src = make(), from = kept?.k ?? null;
-  if (kept) try { src.resume(kept.k, kept.days, acts); } catch { from = null; src = make(); void device!.forgetMarket(name).catch(() => undefined); }
-  const keep = device ? new Keeper(device, name, src, from) : null; src.replay(w.steps, acts.slice(from?.n ?? 0), keep ? () => keep.mark() : undefined); return src;
-}
-/** SIM as it is in this store. was: the same market from before in this visit; it goes on when it still is the one that is saved. long: called before something that takes seconds. */
-async function openSim(store: Store, device: Device | null, was: SimSource | null = null, long: () => Promise<void> = async () => undefined): Promise<Boot> {
+/** SIM as it is in this store. was: the same market from before in this visit; it goes on when it still is the one that is saved. calm: how something that takes seconds is done. */
+async function openSim(store: Store, device: Device | null, was: SimSource | null = null, calm: Calm = CALM): Promise<Boot> {
   const s = await loadDoc(store, SETTINGS, PATHS.settings), market = marketOf(s.data), w = await loadDoc(store, SIM_WORLD, worldPath(market));
   if (market !== 'nifty') { w.data.market = market; w.data.fx = fxPrefsOf(w.data.fx ?? s.data.fx?.[market], MARKETS[market]); }      // the rate and the rules it starts with stay
   if (w.status === 'new' && market === 'nifty') Object.assign(w.data, AS_TODAY);
   // meanwhile another device may have moved it, or changed something in it: it goes along, or it is opened anew
-  if (was && w.data.steps - was.steps > AT_ONCE) await long(); const on = was && w.status === 'ok' && was.follow(w.data.steps, w.data.actions || []) === 'ok' ? was : null; if (on) { on.setCapital(s.data.paper.capital); if (w.data.fx && on.fx && FX_KEYS.some(k => k !== 'volume' && w.data.fx![k] !== on.mk.fx[k])) on.setMoney(w.data.fx, true); }
-  const src = on ?? await workOut(w.data, market, s.data.paper.capital, device, long); src.restorePaper(w.data.paper);      // paper positions, orders and closed trades
+  const behind = was ? w.data.steps - was.steps : 0; if (behind > AT_ONCE && behind <= FAR) await calm.long(); const on = was && w.status === 'ok' && behind <= FAR && was.follow(w.data.steps, w.data.actions || []) === 'ok' ? was : null; if (on) { on.setCapital(s.data.paper.capital); if (w.data.fx && on.fx && FX_KEYS.some(k => k !== 'volume' && w.data.fx![k] !== on.mk.fx[k])) on.setMoney(w.data.fx, true); }
+  const src = on ?? await workOut(later => { const x = simOf(w.data.seed, market, w.data, later); x.setCapital(s.data.paper.capital); return x; }, w.data.steps, w.data.actions || [], device, keptName(market, w.data), calm); src.restorePaper(w.data.paper);      // paper positions, orders and closed trades
   const { data: at } = await loadDoc(store, SIM_LIVE, PATHS.live);    // the market is saved whole every few seconds, where it is much more often: on from there (0.33.0)
-  if (at.k === worldKey(w.data.seed, w.data.createdAt) && at.a === src.actions.length) src.catchUp(at.steps);
+  if (at.k === worldKey(w.data.seed, w.data.createdAt) && at.a === src.actions.length) { if (at.steps - src.steps > 4_000) await src.replayCalmly(at.steps, [], undefined, calm.rest); else src.catchUp(at.steps); }
   if (!src.actions.length) src.setControls(FRESH(market));   // a new market starts with smart bots, in the size of the real one
   let notice: string | null = null;
   if (s.status === 'migrated' || w.status === 'migrated') notice = 'Saved data was upgraded to the new version. The original was kept as a backup.';
@@ -107,10 +100,13 @@ export class Visit {
   /** Markets that were open in this visit and wait in the memory, the last one last: "sim/…" and "cup/…". They stand still, and catch up when they are on the screen again. */ private aside = new Map<string, SimSource | ArenaFeed>(); private runs = new Map<string, Boot['run']>();
   /** me: this device. room: so many markets may wait in its memory beside the one on the screen. */
   constructor(readonly login: SavedLogin, private me: string, private room: number, onCups: (l: Hello[]) => void) {
+    this.calm = { long: () => this.onLong(), part: x => { if (!this.over) this.onPart(x); }, rest: async () => { await CALM.rest(); if (this.over) throw new Left('Another start took its place.'); } };
     this.gate = new Gateway(login.url, login.token); this.remote = new GatewayStore(this.gate, me); this.gate.onLive = l => { l.onCups = () => { if (!this.over) onCups(both(this.gate)); }; };
   }
   /** Something begins that takes seconds: the screen says "Opening…" first. */
   onLong: () => Promise<void> = async () => undefined;
+  /** How far it is (0.66.1), 0 to 1; null: it is done. */ onPart: (share: number | null) => void = () => undefined;
+  /** How a long way is worked out, as long as this visit goes on. */ private readonly calm: Calm;
   /** Every competition that this person can see. */
   get list(): Hello[] { return both(this.gate); }
 
@@ -156,11 +152,17 @@ export class Visit {
 
   /** Another market comes on the screen, or the same one once more. anew: what is in the memory of it does not count any more. */
   async open(mode: MarketMode, anew = false): Promise<Boot> {
-    const was = this.now, early = this.early; await this.store!.gather();                    // whoever saves a moment after a change saves it now
+    const my = ++this.way, calm: Calm = { ...this.calm, rest: async () => { await this.calm.rest(); if (my !== this.way) throw new Left('Another market was chosen.'); } };
+    const early = this.early; await this.store!.gather();                    // whoever saves a moment after a change saves it now
     if (this.live?.status === 'unsupported') await this.remote.load();      // a gatekeeper without live sync: only now it is known what other devices did
-    if (was) { const x = was.multi ?? was.src, k = was.multi ? 'cup/' + was.multi.mp.id : 'sim/' + keptName(was.src.def.id, was.world); this.aside.delete(k); this.runs.set(k, was.run); if (!anew && !(x instanceof MultiFeed)) { this.aside.set(k, x); while (this.aside.size > this.room) this.aside.delete(this.aside.keys().next().value!); } }
-    return this.show(await this.market(mode), early);
+    this.release(anew); return this.show(await this.market(mode, null, calm), early);
   }
+  /** The market that was on the screen waits in the memory, or goes: a phone has no room for it while the next one is worked out (0.66.1). */
+  private release(anew: boolean) {
+    const was = this.now; this.now = null; if (!was) return; const x = was.multi ?? was.src, k = was.multi ? 'cup/' + was.multi.mp.id : 'sim/' + keptName(was.src.def.id, was.world);
+    this.aside.delete(k); this.runs.set(k, was.run); if (!anew && !(x instanceof MultiFeed)) { this.aside.set(k, x); while (this.aside.size > this.room) this.aside.delete(this.aside.keys().next().value!); }
+  }
+  /** Every opening has its number: one that takes long stops when the next one begins (0.66.1). */ private way = 0;
   /** One that waited, if it did. */
   private take(k: string) { const x = this.aside.get(k) ?? null; this.aside.delete(k); return x; }
   /** early: Google had not answered when this screen was put together: what comes from there goes to it, even when it came in that very moment. */
@@ -175,10 +177,10 @@ export class Visit {
   /** A new private market was started on this screen. */
   began(src: SimSource, world: SimWorldV2) { if (!this.now) return; this.now.src = src; this.now.world = world; if (this.device) new Keeper(this.device, keptName(src.def.id, world), src, null); }
 
-  private async market(mode: MarketMode, first: Promise<ArenaFeed | null> | null = null): Promise<Boot> {
+  private async market(mode: MarketMode, first: Promise<ArenaFeed | null> | null = null, calm = this.calm): Promise<Boot> {
     let behind: string | null = null; this.invited = false;
     if (mode === 'multi') { const b = await this.multi(first); if (typeof b !== 'string') return b; behind = b || null; }
-    const store = this.store!, m = marketOf((await loadDoc(store, SETTINGS, PATHS.settings)).data), w = (await loadDoc(store, SIM_WORLD, worldPath(m))).data, k = 'sim/' + keptName(m, w), b = await openSim(store, this.device, this.take(k) as SimSource | null, () => this.onLong()); b.run = this.runs.get(k); if (behind) b.notice = behind; return b;
+    const store = this.store!, m = marketOf((await loadDoc(store, SETTINGS, PATHS.settings)).data), w = (await loadDoc(store, SIM_WORLD, worldPath(m))).data, k = 'sim/' + keptName(m, w), b = await openSim(store, this.device, this.take(k) as SimSource | null, calm); b.run = this.runs.get(k); if (behind) b.notice = behind; return b;
   }
   /** The market of a competition; or a word about why it is SIM after all ('': nothing to say). */
   private async multi(first: Promise<ArenaFeed | null> | null): Promise<Boot | string> {
@@ -189,8 +191,9 @@ export class Visit {
     if (!this.known && !this.older && this.started) this.known = await askBoth(gate, 20_000, 8_000).then(() => true, e => { if (codeOf(e) === 'signed_out') throw e; return false; });      // it did not say at the start; now it is asked for that alone
     const prof = this.profile!, mp = this.mp; let list = this.list, h = pickCup(list, this.wanted);
     if (!this.known && !(mp && this.older)) throw new Error(SILENT);
-    if (!this.older && gate.live && gate.live.state !== 'on' && h?.live) await Promise.race([gate.live.open().catch(() => undefined), new Promise(r => setTimeout(r, 8_000))]);      // nobody needed that connection in SIM
-    if (!this.older && gate.live?.state !== 'on' && (h?.live || (savedLive(this.wanted) && !list.some(x => x.id === this.wanted)))) throw new Error(AWAY);      // the chosen one runs there: another competition must not open in its place without a word
+    const L = gate.live, on = () => gate.live?.state === 'on', gone = () => savedLive(this.wanted) && !list.some(x => x.id === this.wanted);
+    if (!this.older && L && !on() && (h?.live || gone())) { await Promise.race([L.open().catch(() => undefined), new Promise(r => setTimeout(r, 8_000))]); list = this.list; h = pickCup(list, this.wanted); }      // nobody needed that connection in SIM, and after some quiet minutes it closes by itself
+    if (gone() && on()) forgetLive(); else if (!this.older && !on() && (h?.live || gone())) throw new Error(AWAY);      // the chosen one runs there: another competition must not open in its place without a word
     if (canOpen(h, prof.role === 'admin') && !(mp && this.older)) {
       const feed = await this.cup(h!.id, first); if (feed) return this.cupBoot(feed);
       list = this.list; const again = pickCup(list, this.wanted);         // with that answer came the list as it is now

@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.66.0 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.66.2 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -91,6 +91,9 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | Us pal mein Pause | Naya ✓ | Jo sirf chart dekhna chahta hai, uska market shuru hi na ho. |
 | "UPDATING…" competition mein | Naya ✓ | Purana chart dikh raha hai, isliye saaf likha hai. Order tab tak nahi jaate. |
 | "Opening…" ka page | Kam ✓ | Sirf tab aata hai jab sach mein kuch lana ya banana ho. |
+| "Working out your market: 44%" aur patti (0.66.1) | Naya ✓ | Naye device par SIM pehli baar shuru se nikalta hai. Pehle sirf "Opening…" likha rehta tha aur phone par page baar baar khulta tha. Ab dikhta hai ki kitna hua, aur beech mein band ho jaye to wahin se aage. |
+| "CATCHING UP · day 241" (0.66.2) | Naya ✓ | Multiplayer mein jab market kai din peeche ho. Pehle poora terminal baar baar khulta tha. Ab chart wahin rehta hai, din badhte dikhte hain, aur aapka likha hua kuch nahi jata. |
+| "Open MULTI instead" (0.66.1) | Naya ✓ | Sirf us waqt dikhta hai jab SIM nikal raha ho aur aap kisi competition mein ho: jisko MULTI chahiye wo ruke nahi. |
 | Google jawab na de | Improve ✓ | Pehle error page. Ab terminal dikhta hai, ek line batati hai ki kya hua, aur wo khud dobara poochta hai. |
 | Real trades, Journal aur broker is copy mein nahi | Waisa hi | Koi aapke PC par baith jaye to Google ki haan ke bina ye na dikhein. |
 

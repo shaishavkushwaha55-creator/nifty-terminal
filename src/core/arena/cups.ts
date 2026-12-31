@@ -17,6 +17,8 @@ export function pickCup(cups: Hello[], id: string | null | undefined, now = Date
 export const savedCup = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
 /** live (0.49.0): it runs on the live server, so without that server this screen says so instead of opening another one. */
 export const saveCup = (id: string, live = false) => { try { localStorage.setItem(KEY, id); if (live) localStorage.setItem(KEY + '-live', id); } catch { /* this visit only */ } };
+/** The live server does not know it any more (0.66.2): without this the screen would wait for it whenever that server is away. */
+export const forgetLive = () => { try { localStorage.removeItem(KEY + '-live'); } catch { /* the next visit asks again */ } };
 export const savedLive = (id: string | null) => { try { return !!id && localStorage.getItem(KEY + '-live') === id; } catch { return false; } };
 /** The market of a competition that was on the screen last (0.66.0): the next opening asks for it at once. It says nothing about which one he chose. */
 export const noteCup = (id: string, live = false) => { try { localStorage.setItem(KEY + '-last', JSON.stringify({ id, live })); } catch { /* the next opening asks for the list first */ } };

@@ -12,7 +12,7 @@ import { MasterControl } from './MasterControl';
 import { ModeDialog, type MultiStatus } from './ModeDialog';
 import type { MpPublic } from '../core/mp/MultiFeed';
 import { askArena, type Hello } from '../core/arena/ArenaFeed';
-import { canOpen, isNews, pickCup, saveCup, savedCup } from '../core/arena/cups';
+import { lastCup, canOpen, isNews, pickCup, saveCup, savedCup } from '../core/arena/cups';
 import { AWAY } from '../core/live/LiveLink';
 import { ROLES, TURNOVER_1 } from '../core/arena/rules';
 import { ArenaPill, ArenaStrip, CompDialog, RoleDialog } from './Arena';
@@ -30,6 +30,7 @@ import { REAL_PRICES, REAL_SIZE, REAL_SPREAD } from '../core/sim/lab';
 import { TurnoverLine } from './Market';
 import { CupMenu, MarketMenu } from './MarketMenu';
 import { AS_TODAY, FRESH, Visit, marketOf, openInClaude, simOf, type Boot, type MarketMode } from './visit';
+import { AT_ONCE, FAR } from '../core/data/workOut';
 import { FX_KEYS, MARKETS, fxPrefsOf, type FxPrefs, type MarketId } from '../core/markets';
 import { onChart, palette } from '../chart/themes';
 import type { Chart } from '../chart/Chart';
@@ -168,7 +169,7 @@ function SiteApp() {
   const setMode = (m: MarketMode) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* this visit only */ } modeNow.current = m; setModeState(m); };
   const label = useMemo(deviceLabel, []), fresh = useRef(false);            // just registered: the competition window opens once
   // one visit from the sign-in on (0.66.0, visit.ts): it goes on when he changes between SIM and MULTI. n: every market on the screen has its number; turn: only the last way counts
-  const visit = useRef<Visit | null>(null), turn = useRef(0), [n, setN] = useState(0);
+  const visit = useRef<Visit | null>(null), turn = useRef(0), [n, setN] = useState(0), /** the own market is being worked out: per cent (0.66.1) */ [part, setPart] = useState<number | null>(null);
   const put = (v: Visit, x: Boot) => { v.now = x; v.started = true; if (v.invited) fresh.current = true; if (v.wanted !== wanted.current) setCup(v.wanted); setMpInfo(v.mp); setCups(v.list); setErr(null); setB(x); setN(k => k + 1); };
   const signOut = useCallback((m?: string) => {
     const v = visit.current; turn.current++; visit.current = null; hub.current?.end(); hub.current = null; past.current?.end(); past.current = null; seat?.leave(); clearLogin(); toTrade(); forgetOpen(); setB(null); setAcct(null); setMsg(m ?? null); setLogin(null);
@@ -177,7 +178,7 @@ function SiteApp() {
   const failed = (e: unknown) => { if ((e as { code?: string }).code === 'signed_out') signOut((e as Error).message); else { if (visit.current) setCups(visit.current.list); setB(null); setErr((e as Error).message || String(e)); } };      // the list: another competition can be opened from there
   useEffect(() => {
     if (!login) return; const my = ++turn.current, older = visit.current?.older ?? false; setB(null); setErr(null); visit.current?.end();
-    const v = visit.current = new Visit(login, deviceId(), roomFor(), setCups); v.wanted = wanted.current; v.older = older; v.onSilent = why => { if (visit.current === v) setSilent(why); }; setSilent(null); v.onLong = async () => { if (visit.current !== v) return; setB(null); await new Promise<void>(r => { const t = setTimeout(r, 150); requestAnimationFrame(() => setTimeout(() => { clearTimeout(t); r(); }, 0)); }); };
+    const v = visit.current = new Visit(login, deviceId(), roomFor(), setCups); v.wanted = wanted.current; v.older = older; v.onSilent = why => { if (visit.current === v) setSilent(why); }; setSilent(null); v.onPart = x => { if (visit.current === v) setPart(x === null ? null : Math.min(99, Math.floor(x * 100))); }; setPart(null); v.onLong = async () => { if (visit.current !== v) return; setB(null); await new Promise<void>(r => { const t = setTimeout(r, 150); requestAnimationFrame(() => setTimeout(() => { clearTimeout(t); r(); }, 0)); }); };
     const known = () => { const prof = v.profile!; if (prof.role === 'admin' && prof.version >= 13) hub.current ??= new RealHub(v.gate); setProfile(prof); };
     v.start(modeNow.current, joinCode.current, !location.hash).then(x => {      // a link with a code or with tools in it: the terminal waits for Google, and then looks at it
       if (my !== turn.current) return; known(); past.current ??= PastHub.of(v.gate, login.id, { small: smallDevice() }); setAcct({ id: login.id, gate: v.gate, signOut, settle: () => v.settle() }); put(v, x);
@@ -208,7 +209,7 @@ function SiteApp() {
   if (err) return (
     <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="err">Could not open your market: {err}</p>
       <div className="row-gap"><button className="btn primary" onClick={() => setRun(r => r + 1)}>Try again</button>{mode === 'multi' && err === AWAY && cups.filter(h => h.st !== 'ended' && h.me && !h.live).map(h => <button key={h.id} className="btn" onClick={() => { toTrade(); saveCup(h.id, h.live); wanted.current = h.id; setCup(h.id); setErr(null); go('multi'); }}>Open {h.name}</button>)}{mode === 'multi' && <button className="btn" onClick={() => { toTrade(); setErr(null); go('sim'); }}>Open SIM</button>}</div></div>);
-  if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : 'Opening your market…'}</p></div>;
+  if (!b || !account) return <div className="boot"><h1 className="brand-name">MAARG</h1><p className="brand-tag" title="The seeker will find the path.">Khoji ko maarg mil jayega.</p><p className="muted">{mode === 'multi' ? 'Opening the Multiplayer market…' : part === null ? 'Opening your market…' : `Working out your market: ${part}%`}</p>{mode !== 'multi' && part !== null && <><div className="boot-bar" role="progressbar" aria-label="Your market is being worked out" aria-valuenow={part} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${part}%` }} /></div><p className="note">This device keeps what it works out, so the next opening is quick.</p>{lastCup() && <div className="row-gap"><button className="btn" onClick={() => { toTrade(); go('multi'); }}>Open MULTI instead</button></div>}</>}</div>;
   const here = b.multi ? 'multi' : 'sim';
   const v = visit.current;
   return <Terminal key={n} silent={silent} hub={hub.current} past={past.current!} boot={b} account={account} restart={() => setRun(r => r + 1)} again={(anew = true) => go(here, anew)} cups={cups} cup={cup} onCups={setCups} onCup={id => { toTrade(); saveCup(id, cups.find(h => h.id === id)?.live); wanted.current = id; setCup(id); if (v) v.older = false; go('multi'); }} welcome={fresh}
@@ -501,7 +502,8 @@ function Terminal({ boot, account, restart, again, silent = null, mode = 'sim', 
   const live = boot.visit?.live ?? null;                        // it belongs to the visit (0.66.0): what other devices do while another market is opened is not missed
   const [liveStatus, setLiveStatus] = useState<LiveStatus | 'off'>(live?.status ?? 'off');
   const toMarketRef = useRef<(s: SettingsV2) => void>(() => undefined);
-  const applyRef = useRef<(c: LiveChange[]) => void>(() => undefined);
+  /** false: another screen takes the place of this one, which must not save or run anything any more (0.66.1). */
+  const applyRef = useRef<(c: LiveChange[]) => boolean>(() => true);
   applyRef.current = (changes: LiveChange[]) => {
     const prefix = drawingsPrefix(wk);
     let paper = false;
@@ -510,7 +512,7 @@ function Terminal({ boot, account, restart, again, silent = null, mode = 'sim', 
         const merged = { ...(env.data as SettingsV2), layout: settings.layout };
         remoteSettings.current = JSON.stringify(merged);
         setSettings(merged); toMarketRef.current(merged);
-        if (!multi && marketOf(merged) !== def.id) { src.pause(); setPlaying(false); void persistWorld().then(() => again(false)); return; }      // SIM shows another market now, on every device (0.43.0)
+        if (!multi && marketOf(merged) !== def.id) { src.pause(); setPlaying(false); void persistWorld().then(() => again(false)); return false; }      // SIM shows another market now, on every device (0.43.0)
       } else if (path.startsWith(prefix)) {
         const id = path.slice(prefix.length);
         if (id === 'folders') { if (env) applyFolders((env.data as { folders: Folder[] }).folders || []); }
@@ -527,17 +529,17 @@ function Terminal({ boot, account, restart, again, silent = null, mode = 'sim', 
         else if (!holdingRef.current && lock.deviceId !== myId) setOther(lock);
       } else if (!holdingRef.current && path === savedAt && env) {
         const w = env.data as SimWorldV2;
-        if (w.seed !== world.seed || w.createdAt !== world.createdAt) { again(); return; }     // a new market was started there
-        if (src.follow(w.steps, w.actions || []) === 'rebuild') { again(); return; }
+        if (w.seed !== world.seed || w.createdAt !== world.createdAt) { again(); return false; }     // a new market was started there
+        if (w.steps - src.steps > FAR || src.follow(w.steps, w.actions || []) === 'rebuild') { again(); return false; }      // much further: it is worked out like at the opening, with a word about it (0.66.1)
         src.restorePaper(w.paper); if (w.fx && src.fx && FX_KEYS.some(k => k !== 'volume' && w.fx![k] !== src.mk.fx[k])) { src.setMoney(w.fx, true); setWorld(x => ({ ...x, fx: w.fx })); } paper = true; heard.current = Date.now();
       } else if (!holdingRef.current && path === PATHS.live && env) {
         const l = env.data as SimLive; if (l.k && l.k !== wk) continue;                          // another market runs there: this device is about to be told
-        if (src.follow(l.steps, src.actions) === 'rebuild') { again(); return; }
+        if (l.steps - src.steps > FAR || src.follow(l.steps, src.actions) === 'rebuild') { again(); return false; }
         setPlaying(false); setFollowSpeed(l.playing ? l.speed : 0); heard.current = Date.now();
       }
     }
     if (paper) setPaperKey(k => k + 1);
-    setTickKey(k => k + 1);
+    setTickKey(k => k + 1); return true;
   };
   const [followSpeed, setFollowSpeed] = useState<number | null>(null);    // a following device: the other device's speed (0 = paused)
   const heard = useRef(Date.now());                              // when that device was last heard
@@ -553,14 +555,14 @@ function Terminal({ boot, account, restart, again, silent = null, mode = 'sim', 
   useEffect(() => {
     if (!boot.early) return; let on = true;
     void boot.early.then(async r => {
-      const w = r.changed.find(x => x.path === savedAt)?.env?.data as SimWorldV2 | undefined; if (on && !multi && w && w.seed === world.seed && w.steps - src.steps > 16_000) { setToast({ text: 'Another device brought this market further. Catching up…' }); await new Promise(x => setTimeout(x, 60)); }      // some days of it are worked out now
-      if (!on) return; if (r.changed.length) applyRef.current(r.changed); if (r.late) setToast({ text: lateText(r.late) }); setEarly(false);
+      const w = r.changed.find(x => x.path === savedAt)?.env?.data as SimWorldV2 | undefined; if (on && !multi && w && w.seed === world.seed && w.steps - src.steps > AT_ONCE) { setToast({ text: 'Another device brought this market further. Catching up…' }); await new Promise(x => setTimeout(x, 60)); }      // some days of it are worked out now
+      if (!on || (r.changed.length && !applyRef.current(r.changed))) return; if (r.late) setToast({ text: lateText(r.late) }); setEarly(false);
     }, () => undefined);
     return () => { on = false; };
   }, [boot]);
   useEffect(() => {
     if (!live || early) return;
-    live.listen(c => applyRef.current(c));
+    live.listen(c => { applyRef.current(c); });
     live.onStatus = setLiveStatus; setLiveStatus(live.status);
     live.onSignedOut = () => signOutRef.current('This device was signed out. Please sign in again.');
     live.start();

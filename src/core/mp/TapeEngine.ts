@@ -65,6 +65,9 @@ export class TapeEngine {
   addBars(day: number, bars: number[][]) {
     this.flushQueue(); const a = this.first(day), n = this.X.len(day), D = this.X.DAY * SPC;
     for (const b of bars) {
+      // [device: the servers never go back
+      if (this.early) { this.again(day, b); continue; }
+      // device]
       const m = this.candles.length - a;
       if (m < 0 || m >= n) throw new Error('tape out of order');
       if (m === 0) { this.prevClose = this.last; this.dayN = day; }
@@ -74,6 +77,17 @@ export class TapeEngine {
       this.step = this.end = m + 1 >= n ? (day + 1) * D : day * D + (m + 1) * SPC;
     }
   }
+  // [device: a screen that missed something (0.66.2)
+  /** Back to the beginning of the minute in progress, so that a whole picture of the market can go on from there: this screen missed something. The candle of that minute stays in its place, empty,
+   *  because the chart has it too. Gives the day that is not complete here, how many of its minutes are, and where that candle stands in the list. */
+  rewind(): { day: number; minutes: number; at: number } {
+    const D = this.X.DAY * SPC, day = Math.floor(this.step / D), inDay = this.step % D, minutes = Math.floor(inDay / SPC), open = this.early || inDay % SPC > 0, before = this.candles[this.candles.length - (open ? 2 : 1)];
+    this.queue = []; this.half = 0; this.early = open; this.step = this.end = day * D + minutes * SPC; this.last = this.fair = this.tail = this.hiStep = this.loStep = before ? before.c : this.prevClose;      // before the first minute of all that is the price it began with
+    if (open) { const c = this.cur!; c.h = c.l = c.c = c.o; c.v = c.buyV = c.sellV = 0; c.fp = null as unknown as Candle['fp']; (c as { ht?: Heat | null }).ht = null; } return { day, minutes, at: this.candles.length - (open ? 1 : 0) };
+  }
+  /** The first minute after that: it is worked out like every other one, and its candle keeps its place. */
+  private again(day: number, b: number[]) { const c = this.candles.pop()!; this.early = false; this.addBars(day, [b]); Object.assign(c, this.cur); this.cur = this.candles[this.candles.length - 1] = c; }
+  // device]
   /** Steps of day k from step `from` of that day (`open`: the day's first price, used when from = 0). */
   addSteps(day: number, from: number, open: number, text: string) {
     const have = this.end, at = day * this.X.DAY * SPC + from;
