@@ -35,7 +35,7 @@ interface DayView { k: number; date: string; prev: number; open: number; close: 
 type Today = NonNullable<View['today']>;
 /** The minutes of a day that is over, as [open, high, low, close, lots]. */
 const barsOf = (d: DayView) => { const s = decodeSteps(d.open, d.bars); return s.last.map((c, i) => [i ? s.last[i - 1] : d.open, s.hi[i], s.lo[i], c, s.v[i]]); };
-export interface View { id: string; name: string; /** the money, commission and size of another market than NIFTY as they are now (0.44.0) */ fx?: FxPrefs; st: Status; now: number; G: number; speed: number; /** its time now (0.48.0); absent: as it began (ArenaPublic) */ hours?: TimeKind; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; /** points around the price within which a market order takes lots (0.36.0) */ range?: number; /** charges of this competition; null: Zerodha's (0.41.0) */ rates?: ChargeRates | null; /** 0.42.0: the money in the market, ₹: the bots' and the players' (null while roles are hidden) */ pot?: [number, number | null]; /** 0.42.0: traded today (host.ts: turnover), the option book that was asked for, and lots by contract of an expiry */ tv?: number[]; book?: { k: string; b: number[][]; a: number[][] }; chain?: { exp: number; v: Record<string, number> }; /** the step in progress: last price, high, low, lots */ part?: number[]; /** order flow and the book of the minutes from `from` on, of the one in progress, and the book now (0.36.0) */ flow?: { k: number; from: number; f: string[]; h: string[]; now: string; book: string }; until: number | null; ivx: number; /** 0.46.0: what the server knows of the volatility (prices.ts) */ iv?: VolNews | null; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView; /** an admin (0.56.0): the usual capital of each role, and the requests he may answer */ caps?: Record<Role, number>; asks?: Waiting[] }
+export interface View { id: string; name: string; /** the money, commission and size of another market than NIFTY as they are now (0.44.0) */ fx?: FxPrefs; st: Status; now: number; G: number; speed: number; /** its time now (0.48.0); absent: as it began (ArenaPublic) */ hours?: TimeKind; /** what the server can do: 5 = targets and stops of an open position (0.35.0) */ can?: number; /** steps that are not worked out yet, when they are many, else 0; absent: a server from before 0.67.0 */ due?: number; /** points around the price within which a market order takes lots (0.36.0) */ range?: number; /** charges of this competition; null: Zerodha's (0.41.0) */ rates?: ChargeRates | null; /** 0.42.0: the money in the market, ₹: the bots' and the players' (null while roles are hidden) */ pot?: [number, number | null]; /** 0.42.0: traded today (host.ts: turnover), the option book that was asked for, and lots by contract of an expiry */ tv?: number[]; book?: { k: string; b: number[][]; a: number[][] }; chain?: { exp: number; v: Record<string, number> }; /** the step in progress: last price, high, low, lots */ part?: number[]; /** order flow and the book of the minutes from `from` on, of the one in progress, and the book now (0.36.0) */ flow?: { k: number; from: number; f: string[]; h: string[]; now: string; book: string }; until: number | null; ivx: number; /** 0.46.0: what the server knows of the volatility (prices.ts) */ iv?: VolNews | null; touch: [number | null, number | null]; dep: { b: number[][]; a: number[][] }; players: number; mp?: ArenaPublic; days?: DayView[]; today?: { k: number; date: string; prev: number; open: number; bars: number[][]; from: number; steps: string }; again?: boolean; k?: number; from?: number; open?: number; steps?: string; feed?: Feed[]; bn?: number; board?: Row[]; flows?: { k: string; name: string; v: number }[]; bal?: Balance; acct?: AcctView; master?: MasterView; /** an admin (0.56.0): the usual capital of each role, and the requests he may answer */ caps?: Record<Role, number>; asks?: Waiting[] }
 export interface Answer { r?: Reply; hello: Hello | null; view?: View | null; /** every competition that this person can see (0.47.0); an older server knows one */ cups: Hello[] }
 
 /** A competition that follows the real market, while that is closed, or while it still waits for its first opening. The calendar says it too, not only the last answer: a page that only shows the sign asks rarely. */
@@ -100,18 +100,20 @@ export class ArenaFeed {
   onEnd: () => void = () => undefined;
   /** The market of the competition: its hours, and how the server counts sizes there. */
   readonly W: World; private D: number;
-  private cur: { G: number; ver: number; fn: number; bn: number; cid: number; F: number; mk: typeof SCREEN; bk?: string; ch?: number } = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1, mk: SCREEN }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
+  private cur: { G: number; ver: number; fn: number; bn: number; cid: number; F: number; mk: typeof SCREEN; join: 1; bk?: string; ch?: number } = { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, F: -1, mk: SCREEN, join: 1 }; private noteN = -1; private skew = 0; private closed = new Map<number, Closed>();
   private timer: ReturnType<typeof setTimeout> | null = null; private pacer: ReturnType<typeof setInterval> | null = null; private stopped = true; private run = 0; private busy = false; private per = 0; private due = 0;
 
   /** It was open before in this visit and is on the screen again (0.66.0): what it shows is from then, until the first answer. Meanwhile no order can be sent. */
-  catching = false; private left = Date.now();
+  catching = false;
   /** It goes on from where it stood. */
-  back() { this.catching = true; }
-  /** Its market day is certainly not over yet since it was last on the screen: the server knows the steps from there. After the end of a day it has to be loaded again. */
-  goesOn(now = Date.now()) { const v = this.view, left = this.D - (v.G % this.D); return v.st !== 'ended' && this.status !== 'error' && (v.st !== 'live' || v.until != null ? now - this.left < 3_600_000 : (now - this.left) * v.speed / 3000 < left - 20); }
+  back() { this.catching = true; this.behind = false; this.view = { ...this.view, due: this.tells ? 0 : undefined }; }
+  /** It can: since 0.66.2 what it missed goes behind what it shows, however long it waited. (Before, only until the market day was over.) */
+  goesOn() { return this.view.st !== 'ended' && this.status !== 'error'; }
   /** The server is still working out the time when nobody was here (0.66.2). A market on Google does that while somebody looks, two or three market days with every look. Until 0.66.1 the screen missed the
    *  end of a day each time and the whole terminal was opened again, for minutes. Now it keeps what it shows, says so, and looks on without candles until the server is there. */
   behind = false;
+  /** It says itself how far behind it is, and sends the days that a screen lacks (Darbaan 19, 0.67.0): then the chart goes on while the server catches up. */
+  private get tells() { return this.view.due != null; }
   /** Where the server was with its last answer, and when; and whether it moved with it: then the next look comes at once, else somebody else's look is moving it. */
   private spot = { G: -1, now: 0 }; private moves = false;
   /** How often in a row the server was behind this screen. */
@@ -148,11 +150,11 @@ export class ArenaFeed {
       look: x => { const c = this.cur, was = c.bk + ' ' + c.ch; if (x.bk !== undefined) { if (x.bk) c.bk = own(x.bk); else delete c.bk; } if (x.ch !== undefined) { if (x.ch != null) c.ch = x.ch - L; else delete c.ch; } if ((this.view.can ?? 0) >= 9 && was !== c.bk + ' ' + c.ch && (c.bk || c.ch != null) && !this.stopped) { if (this.link) this.link.look({ bk: c.bk ?? null, ch: c.ch ?? null }); else void this.poll(); } }
     };
     if (this.W.prints) src.mk.prints(() => (eng.waiting ? eng.step * 15 : this.view.G * 15 + (this.view.part?.[4] ?? 0)));      // 0.51.0: where the options traded last follows from the server's own beat
-    this.link = first.hello?.live ? gate.live : null; this.take(first, true); this.latest();
+    this.link = first.hello?.live ? gate.live : null; this.take(first, true); this.latest(); this.catching = this.behind;
   }
   /** Loads the whole market of the competition this person is in. */
-  static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string, /** its five years of candles take a quarter of a second: nobody waits for them now, so they can wait for a quiet moment (0.66.0) */ quiet?: () => Promise<void>, /** ms; now and then Google keeps a question for minutes */ limit = 25_000): Promise<ArenaFeed | null> {
-    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: SCREEN } }, limit); if (!r.view?.mp) return null; await quiet?.(); const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
+  static async open(gate: Gateway, device: string, uid: string, /** which competition; absent: the one this person is in */ id?: string, /** its five years of candles take a quarter of a second: nobody waits for them now, so they can wait for a quiet moment (0.66.0) */ quiet?: () => Promise<void>, /** ms; now and then Google keeps a question for minutes */ limit = 25_000, /** only to have it in the memory: nobody is there yet (0.67.0) */ peek = false): Promise<ArenaFeed | null> {
+    const r = await askArena(gate, { ...(id ? { c: id } : {}), cur: { G: -1, ver: -1, fn: 0, bn: -1, cid: 0, mk: SCREEN, ...(peek ? { peek: 1 } : {}) } }, limit); if (!r.view?.mp) return null; await quiet?.(); const mp = r.view.mp, eng = tapeFor(mp.price0, mp);
     return new ArenaFeed(gate, eng, new SimSource(mp.hseed, undefined, { engine: eng, histEnd: historyEnd(mp.start, mp.market), endPrice: mp.price0, long: true, prices: worldOf(mp).prices, spread: worldOf(mp).spread }, undefined, mp.market && mp.fx ? { def: MARKETS[mp.market], fx: mp.fx } : defOfCup(mp).index ? { def: defOfCup(mp) } : undefined), mp, device, uid, r);
   }
   get name() { return this.view.name; }
@@ -184,12 +186,12 @@ export class ArenaFeed {
     for (const x of A.adv ?? []) for (const k of ['lots', 'done', 'val', 'show', 'now', 'base'] as const) if (x[k] != null) x[k] = u(x[k]!); const q = A.tool?.mm; if (q) { q.size = u(q.size); q.max = u(q.max); } return A;
   }
   /** What a look asks for: what is new since the last one; while the server catches up nothing but where it is. */
-  private get sight(): typeof this.cur & { quick?: true } { return this.behind ? { ...this.cur, G: -2, ver: -2, fn: 1e9, quick: true } : this.cur; }
+  private get sight(): typeof this.cur & { quick?: true } { return this.behind && !this.tells ? { ...this.cur, G: -2, ver: -2, fn: 1e9, quick: true } : this.cur; }
   /** True: what the screen has now is the present. */
   private take(r: Answer, first = false): boolean {
     if (r.cups) this.cups = r.cups; if (r.hello !== undefined) this.hello = r.hello ?? (this.hello && { ...this.hello, st: 'ended' }); const v = r.view; if (!v) return true;      // it is over and another one has its place: what is on the screen stays
-    if (v.again || this.behind) return this.missed(v); if (v.days && !first && v.G < this.have) return this.early(); this.lag = 0; if (v.G !== this.spot.G) this.spot = { G: v.G, now: v.now };
-    const { feed, board, flows, acct: acct0, bal, master, days, today, flow, ...rest } = v, pub = { ...rest, part: v.part }, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, ...pub } as View; this.skew = v.now - Date.now();
+    if (v.again || (this.behind && !this.tells)) return this.missed(v); if (v.days && !first && v.G < this.have) return this.early(); this.lag = 0; if (v.G !== this.spot.G) this.spot = { G: v.G, now: v.now };
+    const { feed, board, flows, acct: acct0, bal, master, days, today, flow, ...rest } = v, pub = { ...rest, part: v.part }, over = !first && v.st === 'ended' && this.view.st !== 'ended'; this.view = { ...this.view, due: undefined, ...pub } as View; this.skew = v.now - Date.now(); if (this.tells) this.moves = this.behind = (v.due ?? 0) > 1_500;
     if (days && !first) { try { this.join(days, today); } catch { this.onRebuild(); return false; } }
     else { for (const d of days ?? []) this.eng.addBars(d.k, barsOf(d)); if (today) { this.eng.addBars(today.k, today.bars); if (today.steps) this.eng.addSteps(today.k, today.from, today.open, today.steps); } }
     const n = this.eng.next, D = this.D; if (v.steps && v.k != null && v.k * D + (v.from ?? 0) === n.day * D + n.step) this.eng.addSteps(v.k, v.from ?? 0, v.open ?? 0, v.steps);
@@ -207,7 +209,7 @@ export class ArenaFeed {
     }
     if (over) this.onEnd(); return true;
   }
-  private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; this.latest(); this.catching = false; }
+  private playAll() { if (this.eng.waiting) this.src.advance(this.eng.waiting); this.per = 0; this.latest(); this.catching = this.behind; }
   /** Everything that has arrived was played: now the price of the step in progress. */
   private latest() { const p = this.view.part; if (this.eng.waiting) return; if (p && this.view.G === this.src.steps) this.eng.setPart(p); this.src.refresh(); const i = this.eng.applyFlow(); if (i != null) { this.src.mk.touched(this.src.mk.idxOfG(this.src.mk.LIVE0 * this.W.DAY + i)); this.src.refresh(); } }
   /** The live server: what is new, as it happens. */
@@ -240,7 +242,7 @@ export class ArenaFeed {
   private get filling() { return this.view.st === 'live' && !!this.acct?.state.orders.some(o => o.type === 'MKT' || o.hot); }
   /** Back on this screen: look at once. */
   private wake = () => { if (document.visibilityState === 'visible' && !this.stopped) void this.poll(); };
-  stop() { if (!this.stopped) this.left = Date.now(); this.stopped = true; if (this.follower) this.link?.leave(this.follower); this.follower = null; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
+  stop() { this.stopped = true; if (this.follower) this.link?.leave(this.follower); this.follower = null; if (this.timer) clearTimeout(this.timer); if (this.pacer) clearInterval(this.pacer); this.timer = null; this.pacer = null; document.removeEventListener('visibilitychange', this.wake); }
 
   /** A line of the news with its times as this player reads them (0.45.0). */
   newsText(f: Feed) { return zoneText(f.text, this.W.def.zone, this.W.date(Math.floor((f.step ?? this.view.G) / this.W.steps))); }
@@ -254,18 +256,20 @@ export class ArenaFeed {
   /** Milliseconds until the next market day opens (between two days). */
   toOpen() { return this.view.until == null ? null : Math.max(0, this.view.until - (Date.now() + this.skew)); }
   label(): { state: 'live' | 'closed' | 'wait'; text: string; extra?: string } {
-    const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (this.behind) return { state: 'wait', text: `CATCHING UP · day ${this.dayNow}` }; if (this.catching) return { state: 'wait', text: 'UPDATING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Not open yet' }; if (v.st === 'paused') return { state: 'closed', text: 'CLOSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
+    const v = this.view; if (this.status === 'error') return { state: 'closed', text: 'RECONNECTING…' }; if (this.behind) return { state: 'wait', text: `CATCHING UP · ${this.toGo || 'day ' + this.dayNow}` }; if (this.catching) return { state: 'wait', text: 'UPDATING…' }; if (v.st === 'lobby') return { state: 'wait', text: 'Not open yet' }; if (v.st === 'paused') return { state: 'closed', text: 'CLOSED by the Master' }; if (v.st === 'ended') return { state: 'closed', text: 'COMPETITION OVER' };
     if (v.until != null && this.real) return { state: 'closed', text: `MARKET CLOSED · opens ${this.nextOpen()}` };
     if (v.until != null) { const s = Math.ceil((this.toOpen() ?? 0) / 1000); return { state: 'closed', text: `CLOSED · ${this.nextOpen()} · in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }; }
     return { state: 'live', text: 'LIVE', extra: v.speed > 1 ? v.speed + 'x' : '' };
   }
+  /** "12 days to go", when the server says it. */
+  private get toGo() { const n = Math.round((this.view.due ?? 0) / this.D); return this.view.due == null ? '' : n > 1 ? `${n} days to go` : 'nearly there'; }
   /** The market day that the server is in, counted from 1. */
   get dayNow() { return Math.floor(this.view.G / this.D) + 1; }
   /** What the Master handed to this player (0.56.0). */
   get adm(): Control[] { return this.view.st === 'ended' || !this.hello?.me ? [] : this.acct?.adm ?? []; }
   /** Why no order can be sent now. */
   get closedText(): string {
-    if (this.status === 'error') return 'Reconnecting… Orders wait until the server answers.'; if (this.behind) return `Nobody was here for a while, and this market goes on without anybody. The server is working out what happened since then: it is at day ${this.dayNow} now. The chart goes on from there, and orders are possible.`; if (this.catching) return 'Bringing this market up to now… Orders are possible in a moment.'; const v = this.view;
+    if (this.status === 'error') return 'Reconnecting… Orders wait until the server answers.'; if (this.behind) return `Nobody was here for a while, and this market goes on without anybody. The server is working out what happened since then: it is at day ${this.dayNow} now${this.toGo && ', ' + this.toGo}. Then orders are possible.`; if (this.catching) return 'Bringing this market up to now… Orders are possible in a moment.'; const v = this.view;
     if (!this.hello?.me) return this.hello?.out === 'removed' ? 'The Master removed you from this competition. You can still watch it.' : 'You manage this competition but do not play in it. Give yourself a role in Master Control to trade.';
     return v.st === 'lobby' ? 'The market is not open yet. It opens for everybody in the same moment.' : v.st === 'paused' ? 'The market is closed. Positions and orders stay as they are; it opens again for everybody in the same moment.' : v.st === 'ended' ? 'This competition is over.' : v.until != null ? (this.real ? `The ${this.W.name} market is closed. It opens ${this.opensText()}.` : `The ${this.W.name} market is closed. The next day opens ${this.opensText()}, in a moment.`) : 'The market opens in a moment.';
   }

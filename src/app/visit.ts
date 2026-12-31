@@ -170,9 +170,9 @@ export class Visit {
   /** He is in SIM and nothing else is to be done: the competition that he opened the last time comes into the memory, so that MULTI is there at once as well. */
   async prepare(): Promise<void> {
     const id = this.wanted ?? lastCup()?.id, h = this.list.find(x => x.id === id), idle = () => !this.over && !this.early && !!this.now && !this.now.multi && this.aside.size < this.room; if (!h?.me || h.st !== 'live' || this.aside.has('cup/' + h.id) || !idle()) return;      // it waits there already
-    // a market in forward time waits while nobody is in it, and this look must not wake it: only the one that the list counts him in anyway (keeper.ts: pick, present). Real time goes on by itself
-    if (!h.live && h.hours !== 'real' && this.list.find(x => !x.live && x.me && x.st !== 'ended')?.id !== h.id) return;
-    const f = await ArenaFeed.open(this.gate, this.me, this.profile!.uid, h.id, stillness).catch(() => null); if (f && idle()) this.aside.set('cup/' + h.id, f);
+    // a market in forward time waits while nobody is in it, and this look must not wake it. Google knows such a look since version 19; one before it counted him in the first of his list anyway. Real time goes on by itself
+    const peek = !h.live && this.profile!.version >= 19; if (!peek && !h.live && h.hours !== 'real' && this.list.find(x => !x.live && x.me && x.st !== 'ended')?.id !== h.id) return;
+    const f = await ArenaFeed.open(this.gate, this.me, this.profile!.uid, h.id, stillness, undefined, peek).catch(() => null); if (f && idle()) this.aside.set('cup/' + h.id, f);
   }
   /** A new private market was started on this screen. */
   began(src: SimSource, world: SimWorldV2) { if (!this.now) return; this.now.src = src; this.now.world = world; if (this.device) new Keeper(this.device, keptName(src.def.id, world), src, null); }

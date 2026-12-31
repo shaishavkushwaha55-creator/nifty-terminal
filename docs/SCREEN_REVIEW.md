@@ -1,4 +1,4 @@
-# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.66.2 tak)
+# Har screen, button aur feature: Keep, Improve ya Remove (22 Dec 2026, app 0.32.0; naye hisse 0.67.0 tak)
 
 Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche ke faisle meri raay hain (Opinion). "Improve ✓" = 0.30.0 ya 0.30.1 mein sudhar diya, dobara test kiya. "Improve" bina ✓ = abhi baaki. **Remove = sirf aapki haan ke baad**; kuch bhi hataya nahi gaya hai.
 
@@ -92,7 +92,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | "UPDATING…" competition mein | Naya ✓ | Purana chart dikh raha hai, isliye saaf likha hai. Order tab tak nahi jaate. |
 | "Opening…" ka page | Kam ✓ | Sirf tab aata hai jab sach mein kuch lana ya banana ho. |
 | "Working out your market: 44%" aur patti (0.66.1) | Naya ✓ | Naye device par SIM pehli baar shuru se nikalta hai. Pehle sirf "Opening…" likha rehta tha aur phone par page baar baar khulta tha. Ab dikhta hai ki kitna hua, aur beech mein band ho jaye to wahin se aage. |
-| "CATCHING UP · day 241" (0.66.2) | Naya ✓ | Multiplayer mein jab market kai din peeche ho. Pehle poora terminal baar baar khulta tha. Ab chart wahin rehta hai, din badhte dikhte hain, aur aapka likha hua kuch nahi jata. |
+| "CATCHING UP · 12 days to go" (0.66.2, 0.67.0) | Improve ✓ | Multiplayer mein jab market kai din peeche ho. Pehle poora terminal baar baar khulta tha. Ab chart khula rehta hai aur saath saath aage badhta hai, kitne din baaki hain ye dikhta hai, aur aapka likha hua kuch nahi jata. |
 | "Open MULTI instead" (0.66.1) | Naya ✓ | Sirf us waqt dikhta hai jab SIM nikal raha ho aur aap kisi competition mein ho: jisko MULTI chahiye wo ruke nahi. |
 | Google jawab na de | Improve ✓ | Pehle error page. Ab terminal dikhta hai, ek line batati hai ki kya hua, aur wo khud dobara poochta hai. |
 | Real trades, Journal aur broker is copy mein nahi | Waisa hi | Koi aapke PC par baith jaye to Google ki haan ke bina ye na dikhein. |
@@ -237,7 +237,7 @@ Sawaal har cheez se ek hi: **asli trader ise samjhega, aur use karega?** Neeche 
 | NAS100 competition: paise ke box (0.44.0) | Naya ✓ | Dollar ka rate, lot, margin, commission, roz ke contracts. Pehle teen poore competition ke liye fix; baaki do beech mein badal sakte ho. |
 | "Market closed · opens …" (0.44.0) | Naya ✓ | Asli time wale competition mein: chart ke upar, top bar ke nishan par, Trade tab aur Master Control mein. |
 | Competition ki patti: "Forward time ▾" (0.48.0) | Naya ✓ | Chalti competition mein time badlo, sab players ke liye ek saath. Forward time: market khula rehta hai. Real time: aaj ka market din poora hota hai, phir asli market ke agle opening par khulta hai. Wapas Forward time: turant khul jaata hai. Master Control aur Settings mein bhi yahi. Server version 12 ke baad. |
-| "Goes on while nobody is connected" (0.48.0) | Naya ✓ | On: koi bhi na ho tab bhi market chalta hai, 5 market din tak. Off (pehle se): 15 minute baad ruk kar intezaar karta hai. |
+| "Goes on while nobody is connected" (0.48.0) | Naya ✓ | On: koi bhi na ho tab bhi market chalta hai, 5 market din tak. Off (pehle se): 15 minute baad ruk kar intezaar karta hai. 0.67.0 se ginti sirf unki hoti hai jo is competition ko dekh rahe hain; pehle SIM khula rakhne se bhi chalta rehta tha. |
 | Size of the market: "As in SIM" (0.48.0) | Naya ✓ | Purani NIFTY competition (jaise December Cup) ko ek click mein SIM jitna volume: roz ₹51,500 crore. |
 | MULTI kya kholta hai (0.47.1) | Improve ✓ | Hamesha chalti hui competition. Purana Multiplayer market sirf Markets window ke sabse neeche hai; usme upar "OLDER MARKET" likha aata hai. |
 | NIFTY ▾ in MULTI: "NAS100 · Start one" (0.47.1) | Naya ✓ | Jis market mein abhi competition nahi hai, woh bhi list mein. Master ke liye ek click se form khulta hai, NAS100 pehle se chuna hua. |

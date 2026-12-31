@@ -1,5 +1,5 @@
 // MAARG live server for Cloudflare. Generated from src/live and src/core by scripts/build-live.mjs; do not edit here.
-// build a06a63d0a3dc964e
+// build 91cfa0e9a88a95f6
 import { DurableObject } from "cloudflare:workers";
 // src/live/brokers.ts
 const enc = encodeURIComponent;
@@ -5266,9 +5266,12 @@ var ArenaHost = class ArenaHost {
 		return this.s.st === "live" && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0);
 	}
 	tick(now, max = 2e4) {
+		return this.run(now, max * 15);
+	}
+	run(now, most) {
 		const s = this.s, c = s.clock, from = this.step;
 		let n = 0;
-		while (s.st === "live" && n < max * 15) {
+		while (s.st === "live" && n < most) {
 			if (c.until != null) {
 				if (now < c.until) break;
 				c.at = c.until;
@@ -5276,18 +5279,32 @@ var ArenaHost = class ArenaHost {
 			}
 			const per = BEAT_MS$1 / c.speed, due = Math.floor((now - c.at) / per + 1e-6);
 			if (due <= 0) break;
-			const left = (this.daySteps - this.inDay) * 15 - this.E.d.bt, run = Math.min(due, left, max * 15 - n);
-			for (let i = 0; i < run; i++) this.one();
-			n += run;
-			c.at += run * per;
-			if (run === left) {
+			const left = (this.daySteps - this.inDay) * 15 - this.E.d.bt, go = Math.min(due, left, most - n);
+			for (let i = 0; i < go; i++) this.one();
+			n += go;
+			c.at += go * per;
+			if (go === left) {
 				this.closeDay(c.at);
 				if (s.st !== "live") break;
 				if (s.conf.hours === "real") this.waitReal(c.at);
 				else c.until = c.at + s.conf.breakMs;
-			} else if (run === due) break;
+			} else if (go === due) break;
 		}
 		return this.step - from;
+	}
+	late(now) {
+		const c = this.s.clock, from = c.until ?? c.at;
+		return this.s.st === "live" && now > from ? Math.floor((now - from) * c.speed / STEP_MS) : 0;
+	}
+	get beat() {
+		return this.step * 15 + this.E.d.bt;
+	}
+	redo(w, m, now, beat) {
+		for (let b = -1; this.beat < beat && this.beat !== b;) {
+			b = this.beat;
+			this.run(now, beat - b);
+		}
+		return this.req(w, m, now, true);
 	}
 	waited(from, to) {
 		const c = this.s.clock;
@@ -6533,24 +6550,24 @@ var ArenaHost = class ArenaHost {
 		return largestOrder(this.s.conf.market, this.s.conf.fx?.lot) * this.W.parts;
 	}
 	ridsKept = 60;
-	req(w, m, now) {
+	req(w, m, now, still = false) {
 		const s = this.s, a = String(m?.a ?? ""), A = s.accts[w.uid], inIt = !!A && !A.out;
 		const rid = typeof m?.rid === "string" ? w.uid + ":" + m.rid.slice(0, 24) : "";
 		if (rid) {
 			const old = s.rids.find((x) => x[0] === rid);
 			if (old) return old[1];
 		}
-		const out = this.does(w, a, m, now, A, inIt);
+		const out = this.does(w, a, m, now, A, inIt, still);
 		if (rid) {
 			s.rids.push([rid, out]);
 			if (s.rids.length > this.ridsKept) s.rids.shift();
 		}
 		return out;
 	}
-	does(w, a, m, now, A, inIt) {
+	does(w, a, m, now, A, inIt, still) {
 		const s = this.s;
 		if (s.st === "ended") return no$2("This competition is over.");
-		this.tick(now);
+		if (!still) this.tick(now);
 		if (s.st === "ended") return no$2("This competition is over.");
 		this.P.last = this.E.d.last;
 		if ((this.real || s.conf.alone) && s.st === "live" && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && ![
@@ -8148,7 +8165,22 @@ var ArenaHost = class ArenaHost {
 			exp: Number(cur.ch),
 			v: this.O.chain(Number(cur.ch))
 		};
-		const dayStart = T ? T.k * this.W.steps : 0;
+		const dayStart = T ? T.k * this.W.steps : 0, late = this.late(now), picture = (from) => {
+			out.days = from > 0 ? s.days.filter((d) => d.k >= from) : s.days;
+			if (T && s.days.length <= T.k) {
+				const n = T.bars.length * 20;
+				out.today = {
+					k: T.k,
+					date: T.date,
+					prev: T.prev,
+					open: T.open,
+					bars: T.bars,
+					from: n,
+					steps: this.stepsFrom(T, n).steps
+				};
+			}
+		};
+		out.due = late > 200 && !cur.peek ? late : 0;
 		if (cur.G === -2) {} else if (cur.G < 0) {
 			out.mp = {
 				id: s.conf.id,
@@ -8165,29 +8197,16 @@ var ArenaHost = class ArenaHost {
 				...s.conf.hours ? { hours: s.conf.hours } : {},
 				...s.conf.gen ? { gen: s.conf.gen } : {}
 			};
-			out.days = s.days;
-			if (T && s.days.length <= T.k) {
-				const n = T.bars.length * 20;
-				out.today = {
-					k: T.k,
-					date: T.date,
-					prev: T.prev,
-					open: T.open,
-					bars: T.bars,
-					from: n,
-					steps: this.stepsFrom(T, n).steps
-				};
-			}
+			picture(0);
 		} else if (cur.G < G) {
-			if (T && cur.G >= dayStart) {
-				const x = this.stepsFrom(T, cur.G - dayStart);
-				if (x.ok) {
-					out.k = T.k;
-					out.from = cur.G - dayStart;
-					out.open = T.open;
-					out.steps = x.steps;
-				} else out.again = true;
-			} else out.again = true;
+			const x = T && cur.G >= dayStart ? this.stepsFrom(T, cur.G - dayStart) : null;
+			if (x?.ok) {
+				out.k = T.k;
+				out.from = cur.G - dayStart;
+				out.open = T.open;
+				out.steps = x.steps;
+			} else if (cur.join) picture(Math.floor(cur.G / this.W.steps));
+			else out.again = true;
 		} else if (cur.G > G) out.again = true;
 		if (cur.F != null && !cur.quick && T && s.days.length <= T.k) {
 			const n = T.bars.length, from = Math.max(0, n - 240, Math.min(n, cur.F - T.k * this.W.DAY)), F = T.flow ?? [], H = T.heat ?? [], lo = this.E.d.last - 40;
@@ -10193,7 +10212,10 @@ var Place = class {
 		const h = this.host(safe);
 		for (const e of readJson(this.d.logGet(this.at)) ?? []) if (e.q > h.seq) {
 			if (e.to != null) h.waited(e.t, e.to);
-			else if (e.w && e.m) h.req(e.w, e.m, e.t);
+			else if (e.w && e.m) {
+				if (e.b != null) h.redo(e.w, e.m, e.t, e.b);
+				else h.req(e.w, e.m, e.t);
+			}
 			h.seq = e.q;
 		}
 		return h;
@@ -10309,8 +10331,8 @@ var Place = class {
 	}
 	serve(w, q, meta, now) {
 		let h = null, r;
-		const inIt = w.admin || !!meta.who[w.uid], before = inIt ? this.present(w, now) : 0;
-		if (q.m || inIt && q.cur !== void 0 && meta.st === "live" && now - meta.t >= TICK_MS) {
+		const inIt = w.admin || !!meta.who[w.uid], here = !!q.m || q.cur !== void 0 && !q.cur?.peek, before = inIt && here ? this.present(w, now) : 0;
+		if (q.m || inIt && here && meta.st === "live" && now - meta.t >= TICK_MS) {
 			const got = this.d.turn(q.m ? 15e3 : 50, () => {
 				const x = this.load();
 				if (!x) return null;
@@ -10330,7 +10352,8 @@ var Place = class {
 						q: ++x.seq,
 						w,
 						m: q.m,
-						t: now
+						t: now,
+						b: x.beat
 					});
 					const t = JSON.stringify(log);
 					if (x.s.st === "ended" && was !== "ended") {
@@ -10815,7 +10838,7 @@ var Hall = class {
 		return {
 			ok: true,
 			app: "maarg-live",
-			version: 10,
+			version: 11,
 			paired: !!this.g.store.get("key"),
 			markets: P.filter((m) => m.st !== "ended").length,
 			seats: this.size
@@ -10934,7 +10957,7 @@ var Hall = class {
 			}
 			this.say(s.sock, ok ? {
 				paired: true,
-				v: 10
+				v: 11
 			} : {
 				no: "pair",
 				why: String(r.code ?? "refused")
@@ -10962,7 +10985,7 @@ var Hall = class {
 				admin: w.admin
 			},
 			pass,
-			v: 10,
+			v: 11,
 			cups
 		});
 	}
@@ -11072,7 +11095,8 @@ var Hall = class {
 			bn: num(c.bn, -1),
 			cid: num(c.cid, 0),
 			mk: Math.max(2, Math.min(5, num(c.mk, 2))),
-			...c.F == null ? {} : { F: num(c.F, -1) }
+			...c.F == null ? {} : { F: num(c.F, -1) },
+			...c.join ? { join: 1 } : {}
 		};
 		this.shows(s.cur, c);
 		this.push(s, this.g.now(), true);

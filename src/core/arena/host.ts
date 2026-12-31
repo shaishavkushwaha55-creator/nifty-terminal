@@ -112,6 +112,8 @@ export type Reply = { ok: true; msg?: string; id?: number } | { ok: false; msg: 
 export interface Cursor { G: number; ver: number; fn: number; bn: number; /** the newest closed trade the screen has */ cid?: number; /** order flow (0.36.0): the first minute the screen does not have yet, counted from the start; absent: it does not want any */ F?: number;
   /** 0.42.0. bk: the contract whose order book it shows ('FUT' or 'day|strike|type'); ch: the expiry whose traded lots it wants. */ bk?: string; ch?: number;
   /** 0.44.0: this screen can show other markets than NIFTY; 2 (0.46.0): and work out NIFTY's option prices since then; 3 (0.52.0): and the gap between bid and ask. */ mk?: 1 | 2 | 3 | 4 | 5;
+  /** 0.67.0: this screen can put what it missed in its place. The days from there on come, instead of the word that it has to load everything again. */ join?: 1;
+  /** 0.67.0: nobody is there yet: this look is for a screen that he may open next. It does not bring the market up to now, and it does not count as somebody who is here (keeper.ts). */ peek?: 1;
   /** The live server (0.49.0): only what moves with every beat. */ quick?: true }
 
 const STEP_MS = 3000, BEAT_MS = STEP_MS / BEATS, no = (msg: string): Reply => ({ ok: false, msg });
@@ -191,18 +193,27 @@ export class ArenaHost {
   /** Trading is possible now. */
   get open() { return this.s.st === 'live' && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0); }
   /** Runs the market up to now (a day at most 7,500 steps; at most `max` steps in one call). Returns the steps run. */
-  tick(now: number, max = 20_000): number {
+  tick(now: number, max = 20_000): number { return this.run(now, max * BEATS); }
+  /** The same, counted in beats. */
+  private run(now: number, most: number): number {
     const s = this.s, c = s.clock, from = this.step; let n = 0;
-    while (s.st === 'live' && n < max * BEATS) {
+    while (s.st === 'live' && n < most) {
       if (c.until != null) { if (now < c.until) break; c.at = c.until; c.until = null; }
       const per = BEAT_MS / c.speed, due = Math.floor((now - c.at) / per + 1e-6); if (due <= 0) break;
-      const left = (this.daySteps - this.inDay) * BEATS - this.E.d.bt, run = Math.min(due, left, max * BEATS - n);
-      for (let i = 0; i < run; i++) this.one();
-      n += run; c.at += run * per;
-      if (run === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; if (s.conf.hours === 'real') this.waitReal(c.at); else c.until = c.at + s.conf.breakMs; } else if (run === due) break;
+      const left = (this.daySteps - this.inDay) * BEATS - this.E.d.bt, go = Math.min(due, left, most - n);
+      for (let i = 0; i < go; i++) this.one();
+      n += go; c.at += go * per;
+      if (go === left) { this.closeDay(c.at); if ((s.st as Status) !== 'live') break; if (s.conf.hours === 'real') this.waitReal(c.at); else c.until = c.at + s.conf.breakMs; } else if (go === due) break;
     }
     return this.step - from;
   }
+  /** Steps that its clock has gone on and that are not worked out yet: a market on Google moves only while somebody looks at it (0.67.0). */
+  private late(now: number): number { const c = this.s.clock, from = c.until ?? c.at; return this.s.st === 'live' && now > from ? Math.floor((now - from) * c.speed / STEP_MS) : 0; }
+  /** The moment of the market, in beats: every request belongs to one. */
+  get beat() { return this.step * BEATS + this.E.d.bt; }
+  /** A request of the list that this copy of the market does not have yet, once more (keeper.ts: back): at the moment at which it was done then, however far from the copy that is. Until 0.67.0 a copy that was more
+   *  than 20,000 steps older (a market that had just caught up with many days) did not get there, and an order was refused that had been filled: it was gone. */
+  redo(w: Who, m: any, now: number, beat: number): Reply { for (let b = -1; this.beat < beat && this.beat !== b;) { b = this.beat; this.run(now, beat - b); } return this.req(w, m, now, true); }
   /** Nobody has been connected since `from`: the market waited until `to` (called by the server before the first request afterwards). */
   waited(from: number, to: number) {
     const c = this.s.clock; if (this.s.st !== 'live' || to <= from || this.real) return;      // the real market does not wait for anybody
@@ -645,14 +656,14 @@ export class ArenaHost {
   /** So many requests are remembered with their answers: one that comes a second time is not done twice. */
   ridsKept = 60;
   /** One request of one person. Everything a player or the Master can do goes through here. */
-  req(w: Who, m: any, now: number): Reply {
+  req(w: Who, m: any, now: number, /** the market stands where it has to be (redo) */ still = false): Reply {
     const s = this.s, a = String(m?.a ?? ''), A = s.accts[w.uid], inIt = !!A && !A.out;
     const rid = typeof m?.rid === 'string' ? w.uid + ':' + m.rid.slice(0, 24) : ''; if (rid) { const old = s.rids.find(x => x[0] === rid); if (old) return old[1]; }
-    const out = this.does(w, a, m, now, A, inIt); if (rid) { s.rids.push([rid, out]); if (s.rids.length > this.ridsKept) s.rids.shift(); } return out;
+    const out = this.does(w, a, m, now, A, inIt, still); if (rid) { s.rids.push([rid, out]); if (s.rids.length > this.ridsKept) s.rids.shift(); } return out;
   }
-  private does(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean): Reply {
+  private does(w: Who, a: string, m: any, now: number, A: Acct, inIt: boolean, still: boolean): Reply {
     const s = this.s; if (s.st === 'ended') return no('This competition is over.');
-    this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.'); this.P.last = this.E.d.last;      // a futures order in this same fifth of a second may have moved the price: an option order after it knows that, as it does after a restart (0.50.0)
+    if (!still) this.tick(now); if ((s.st as Status) === 'ended') return no('This competition is over.'); this.P.last = this.E.d.last;      // a futures order in this same fifth of a second may have moved the price: an option order after it knows that, as it does after a restart (0.50.0)
     // days in which nobody looked are worked out in pieces: until then the prices are not those of now
     if ((this.real || s.conf.alone) && s.st === 'live' && s.clock.until == null && now - s.clock.at > 2 * STEP_MS && !['join', 'end', 'leave'].includes(a)) return no('The market is catching up with the time when nobody was here. Try again in a few seconds.');
     this.mark = s.on ?? 0; try { return this.ask(w, a, m, now, A, inIt); } finally { this.mark = Infinity; }
@@ -1094,14 +1105,15 @@ export class ArenaHost {
     const s = this.s, A = s.accts[w.uid], T = s.today, G = this.step; if ((!w.admin && !A) || (!this.W.inr && !cur.mk) || (this.W.prices && !(cur.mk! >= (this.W.def.mean ? 5 : this.W.index < this.W.DAY ? 4 : this.W.spread ? 3 : 2)))) return null;      // mk: a screen that knows more markets than NIFTY; 2: and the option prices since 0.46.0
     const out: Record<string, unknown> = { id: s.conf.id, name: s.conf.name, st: s.st, now, G, speed: s.clock.speed, can: 16, hours: this.time, range: s.conf.range ?? RANGE, rates: s.conf.rates ?? null, ...(this.W.inr ? {} : { fx: s.conf.fx }), ...(this.E.d.bt ? { part: [this.E.d.last, this.E.d.hi, this.E.d.lo, this.E.d.vol, this.E.d.bt] } : {}), until: s.clock.until, ivx: this.P.ivx, ...(this.W.prices ? { iv: this.P.news() } : {}), touch: [this.E.bestBid(), this.E.bestAsk()], dep: this.E.depth(cur.bk === 'FUT' ? 20 : 5), ...(cur.quick ? {} : { tv: this.turnover() }), players: this.live().length };
     if (cur.bk && cur.bk !== 'FUT') { const [e, K, t] = String(cur.bk).split('|'), i = this.contract({ type: t, K: Number(K), exp: Number(e) }); if (typeof i !== 'string' && i.type !== 'FUT') out.book = { k: keyOf(i), ...this.O.depth(i, 20) }; } if (cur.ch != null && !cur.quick) out.chain = { exp: Number(cur.ch), v: this.O.chain(Number(cur.ch)) };
-    const dayStart = T ? T.k * this.W.steps : 0;
+    const dayStart = T ? T.k * this.W.steps : 0, late = this.late(now), picture = (from: number) => { out.days = from > 0 ? s.days.filter(d => d.k >= from) : s.days; if (T && s.days.length <= T.k) { const n = T.bars.length * SPC; out.today = { k: T.k, date: T.date, prev: T.prev, open: T.open, bars: T.bars, from: n, steps: this.stepsFrom(T, n).steps }; } };
+    out.due = late > 200 && !cur.peek ? late : 0;      // a look that brings it up to now is not on its way
     if (cur.G === -2) { /* a control screen: no candles */ }
     else if (cur.G < 0) {
       out.mp = { id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created, ...(s.conf.market ? { market: s.conf.market, fx: s.conf.fx } : {}), ...(s.conf.hours ? { hours: s.conf.hours } : {}), ...(s.conf.gen ? { gen: s.conf.gen } : {}) };
-      out.days = s.days; if (T && s.days.length <= T.k) { const n = T.bars.length * SPC; out.today = { k: T.k, date: T.date, prev: T.prev, open: T.open, bars: T.bars, from: n, steps: this.stepsFrom(T, n).steps }; }
+      picture(0);
     } else if (cur.G < G) {
-      if (T && cur.G >= dayStart) { const x = this.stepsFrom(T, cur.G - dayStart); if (x.ok) { out.k = T.k; out.from = cur.G - dayStart; out.open = T.open; out.steps = x.steps; } else out.again = true; }
-      else out.again = true;                                                          // the screen missed the end of a day: it loads the market again
+      const x = T && cur.G >= dayStart ? this.stepsFrom(T, cur.G - dayStart) : null; if (x?.ok) { out.k = T!.k; out.from = cur.G - dayStart; out.open = T!.open; out.steps = x.steps; }
+      else if (cur.join) picture(Math.floor(cur.G / this.W.steps)); else out.again = true;                          // the screen missed the end of a day: that day and those after it, or (a screen from before 0.67.0) it loads the market again
     } else if (cur.G > G) out.again = true;
     if (cur.F != null && !cur.quick && T && s.days.length <= T.k) {                                   // order flow: the minutes this screen does not have, and the one in progress
       const n = T.bars.length, from = Math.max(0, n - FLOW_MINUTES, Math.min(n, cur.F - T.k * this.W.DAY)), F = T.flow ?? [], H = T.heat ?? [], lo = this.E.d.last - HEAT_REACH;

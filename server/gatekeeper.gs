@@ -1,5 +1,8 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 18 (25 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 19 (31 Dec 2026).
+ *   v19: the time of a competition counts only for those who look at it. Until now whoever had the terminal open in another market kept its clock going,
+ *        and nobody worked that time out: it could fall a hundred market days behind. A screen that comes back gets the days that it lacks instead of the
+ *        whole market once more, and hears how far the market still has to go. Prices, trades and rules stay as they are.
  *   v18: in NIFTY competitions that begin now, what expires on a day is settled at the average of NIFTY from 15:00 to 15:30, as the exchange does it,
  *        and the prices of these options follow that average from 15:00 on. A competition that is running goes on exactly as it began.
  *   v17: in NIFTY competitions that begin now futures and options trade until 15:45, as in the real market since 7 December 2026. The index closes at
@@ -53,7 +56,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 18;
+var GATE_VERSION = 19;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)

@@ -1,5 +1,8 @@
 /**
- * MAARG — Gatekeeper ("Darbaan"), version 18 (25 Dec 2026).
+ * MAARG — Gatekeeper ("Darbaan"), version 19 (31 Dec 2026).
+ *   v19: the time of a competition counts only for those who look at it. Until now whoever had the terminal open in another market kept its clock going,
+ *        and nobody worked that time out: it could fall a hundred market days behind. A screen that comes back gets the days that it lacks instead of the
+ *        whole market once more, and hears how far the market still has to go. Prices, trades and rules stay as they are.
  *   v18: in NIFTY competitions that begin now, what expires on a day is settled at the average of NIFTY from 15:00 to 15:30, as the exchange does it,
  *        and the prices of these options follow that average from 15:00 on. A competition that is running goes on exactly as it began.
  *   v17: in NIFTY competitions that begin now futures and options trade until 15:45, as in the real market since 7 December 2026. The index closes at
@@ -53,7 +56,7 @@
  */
 
 var SHEET_ID = '1Xm3kLQvrYTLe2Q2t1gkM8jOka0PpS-TAqvjOCtHD88I';  // NIFTY_Terminal_Data (yours, private)
-var GATE_VERSION = 18;
+var GATE_VERSION = 19;
 var ADMIN_UID = 'admin';          // the owner; their data is the first tab, as before
 var CHUNK = 45000;                // a cell holds 50,000 characters
 var MAX_COLS = 26;                // A..Z: path, savedAt, then up to 24 pieces (about 1 MB per document)
@@ -1166,7 +1169,7 @@ function ownTurn_(name, fn) {
 
 // ======================================================================================================
 // Multiplayer market code (generated from src/core/mp by scripts/build-server.mjs; do not edit here).
-// build 13c25a8048e2df8f from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
+// build ee33661610f14d14 from: scripts/build-server.mjs, server/gatekeeper.gs, src/core/arena/advanced.ts, src/core/arena/breath.ts, src/core/arena/engine.ts, src/core/arena/flow.ts, src/core/arena/history.ts, src/core/arena/host.ts, src/core/arena/keeper.ts, src/core/arena/optionMarket.ts, src/core/arena/prices.ts, src/core/arena/prints.ts, src/core/arena/rules.ts, src/core/arena/world.ts, src/core/calc/charges.ts, src/core/exits.ts, src/core/markets.ts, src/core/mp/TapeEngine.ts, src/core/mp/fills.ts, src/core/mp/history.ts, src/core/mp/server.ts, src/core/mp/tape.ts, src/core/sim/engine.ts, src/core/sim/history.ts, src/core/sim/lab.ts, src/core/sim/market.ts, src/core/sim/nseHolidays.ts, src/core/sim/paper.ts, src/core/sim/pricing.ts, src/core/time.ts
 // ======================================================================================================
 var __rest = (this && this.__rest) || function (s, e) {
     var t = {};
@@ -8616,9 +8619,12 @@ var MAARG_MP = (function (exports) {
             return this.s.st === "live" && this.s.clock.until == null && (this.inDay !== 0 || this.E.d.bt > 0);
         }
         tick(now, max = 2e4) {
+            return this.run(now, max * 15);
+        }
+        run(now, most) {
             const s = this.s, c = s.clock, from = this.step;
             let n = 0;
-            while (s.st === "live" && n < max * 15) {
+            while (s.st === "live" && n < most) {
                 if (c.until != null) {
                     if (now < c.until)
                         break;
@@ -8628,12 +8634,12 @@ var MAARG_MP = (function (exports) {
                 const per = BEAT_MS / c.speed, due = Math.floor((now - c.at) / per + 1e-6);
                 if (due <= 0)
                     break;
-                const left = (this.daySteps - this.inDay) * 15 - this.E.d.bt, run = Math.min(due, left, max * 15 - n);
-                for (let i = 0; i < run; i++)
+                const left = (this.daySteps - this.inDay) * 15 - this.E.d.bt, go = Math.min(due, left, most - n);
+                for (let i = 0; i < go; i++)
                     this.one();
-                n += run;
-                c.at += run * per;
-                if (run === left) {
+                n += go;
+                c.at += go * per;
+                if (go === left) {
                     this.closeDay(c.at);
                     if (s.st !== "live")
                         break;
@@ -8642,10 +8648,25 @@ var MAARG_MP = (function (exports) {
                     else
                         c.until = c.at + s.conf.breakMs;
                 }
-                else if (run === due)
+                else if (go === due)
                     break;
             }
             return this.step - from;
+        }
+        late(now) {
+            var _a;
+            const c = this.s.clock, from = (_a = c.until) !== null && _a !== void 0 ? _a : c.at;
+            return this.s.st === "live" && now > from ? Math.floor((now - from) * c.speed / STEP_MS) : 0;
+        }
+        get beat() {
+            return this.step * 15 + this.E.d.bt;
+        }
+        redo(w, m, now, beat) {
+            for (let b = -1; this.beat < beat && this.beat !== b;) {
+                b = this.beat;
+                this.run(now, beat - b);
+            }
+            return this.req(w, m, now, true);
         }
         waited(from, to) {
             const c = this.s.clock;
@@ -10073,7 +10094,7 @@ var MAARG_MP = (function (exports) {
             var _a;
             return largestOrder(this.s.conf.market, (_a = this.s.conf.fx) === null || _a === void 0 ? void 0 : _a.lot) * this.W.parts;
         }
-        req(w, m, now) {
+        req(w, m, now, still = false) {
             var _a;
             const s = this.s, a = String((_a = m === null || m === void 0 ? void 0 : m.a) !== null && _a !== void 0 ? _a : ""), A = s.accts[w.uid], inIt = !!A && !A.out;
             const rid = typeof (m === null || m === void 0 ? void 0 : m.rid) === "string" ? w.uid + ":" + m.rid.slice(0, 24) : "";
@@ -10082,7 +10103,7 @@ var MAARG_MP = (function (exports) {
                 if (old)
                     return old[1];
             }
-            const out = this.does(w, a, m, now, A, inIt);
+            const out = this.does(w, a, m, now, A, inIt, still);
             if (rid) {
                 s.rids.push([rid, out]);
                 if (s.rids.length > this.ridsKept)
@@ -10090,12 +10111,13 @@ var MAARG_MP = (function (exports) {
             }
             return out;
         }
-        does(w, a, m, now, A, inIt) {
+        does(w, a, m, now, A, inIt, still) {
             var _a;
             const s = this.s;
             if (s.st === "ended")
                 return no("This competition is over.");
-            this.tick(now);
+            if (!still)
+                this.tick(now);
             if (s.st === "ended")
                 return no("This competition is over.");
             this.P.last = this.E.d.last;
@@ -11868,14 +11890,8 @@ var MAARG_MP = (function (exports) {
                     exp: Number(cur.ch),
                     v: this.O.chain(Number(cur.ch))
                 };
-            const dayStart = T ? T.k * this.W.steps : 0;
-            if (cur.G === -2) { }
-            else if (cur.G < 0) {
-                out.mp = Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created }, s.conf.market ? {
-                    market: s.conf.market,
-                    fx: s.conf.fx
-                } : {}), s.conf.hours ? { hours: s.conf.hours } : {}), s.conf.gen ? { gen: s.conf.gen } : {});
-                out.days = s.days;
+            const dayStart = T ? T.k * this.W.steps : 0, late = this.late(now), picture = (from) => {
+                out.days = from > 0 ? s.days.filter((d) => d.k >= from) : s.days;
                 if (T && s.days.length <= T.k) {
                     const n = T.bars.length * 20;
                     out.today = {
@@ -11888,19 +11904,26 @@ var MAARG_MP = (function (exports) {
                         steps: this.stepsFrom(T, n).steps
                     };
                 }
+            };
+            out.due = late > 200 && !cur.peek ? late : 0;
+            if (cur.G === -2) { }
+            else if (cur.G < 0) {
+                out.mp = Object.assign(Object.assign(Object.assign({ id: s.conf.id, name: s.conf.name, start: s.conf.start, price0: s.conf.price0, lot: s.conf.lot, hseed: s.conf.hseed, created: s.conf.created }, s.conf.market ? {
+                    market: s.conf.market,
+                    fx: s.conf.fx
+                } : {}), s.conf.hours ? { hours: s.conf.hours } : {}), s.conf.gen ? { gen: s.conf.gen } : {});
+                picture(0);
             }
             else if (cur.G < G) {
-                if (T && cur.G >= dayStart) {
-                    const x = this.stepsFrom(T, cur.G - dayStart);
-                    if (x.ok) {
-                        out.k = T.k;
-                        out.from = cur.G - dayStart;
-                        out.open = T.open;
-                        out.steps = x.steps;
-                    }
-                    else
-                        out.again = true;
+                const x = T && cur.G >= dayStart ? this.stepsFrom(T, cur.G - dayStart) : null;
+                if (x === null || x === void 0 ? void 0 : x.ok) {
+                    out.k = T.k;
+                    out.from = cur.G - dayStart;
+                    out.open = T.open;
+                    out.steps = x.steps;
                 }
+                else if (cur.join)
+                    picture(Math.floor(cur.G / this.W.steps));
                 else
                     out.again = true;
             }
@@ -12202,8 +12225,12 @@ var MAARG_MP = (function (exports) {
                 if (e.q > h.seq) {
                     if (e.to != null)
                         h.waited(e.t, e.to);
-                    else if (e.w && e.m)
-                        h.req(e.w, e.m, e.t);
+                    else if (e.w && e.m) {
+                        if (e.b != null)
+                            h.redo(e.w, e.m, e.t, e.b);
+                        else
+                            h.req(e.w, e.m, e.t);
+                    }
                     h.seq = e.q;
                 }
             return h;
@@ -12310,10 +12337,10 @@ var MAARG_MP = (function (exports) {
             this.d.rowPut(path, JSON.stringify([...old.filter((c) => !ids.has(c.id)), ...had]));
         }
         serve(w, q, meta, now) {
-            var _a;
+            var _a, _b;
             let h = null, r;
-            const inIt = w.admin || !!meta.who[w.uid], before = inIt ? this.present(w, now) : 0;
-            if (q.m || inIt && q.cur !== void 0 && meta.st === "live" && now - meta.t >= TICK_MS) {
+            const inIt = w.admin || !!meta.who[w.uid], here = !!q.m || q.cur !== void 0 && !((_a = q.cur) === null || _a === void 0 ? void 0 : _a.peek), before = inIt && here ? this.present(w, now) : 0;
+            if (q.m || inIt && here && meta.st === "live" && now - meta.t >= TICK_MS) {
                 const got = this.d.turn(q.m ? 15e3 : 50, () => {
                     const x = this.load();
                     if (!x)
@@ -12335,7 +12362,8 @@ var MAARG_MP = (function (exports) {
                             q: ++x.seq,
                             w,
                             m: q.m,
-                            t: now
+                            t: now,
+                            b: x.beat
                         });
                         const t = JSON.stringify(log);
                         if (x.s.st === "ended" && was !== "ended") {
@@ -12368,9 +12396,9 @@ var MAARG_MP = (function (exports) {
                     h = got.x;
                     r = got.a;
                     try {
-                        (_a = got.after) === null || _a === void 0 ? void 0 : _a.call(got);
+                        (_b = got.after) === null || _b === void 0 ? void 0 : _b.call(got);
                     }
-                    catch (_b) { }
+                    catch (_c) { }
                 }
                 else if (q.m)
                     r = {

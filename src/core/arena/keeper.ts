@@ -37,7 +37,7 @@ export interface Meta { id: string; name: string; st: string; ended: number | nu
 interface Saved { seq: number; s: State }
 /** What is known about the safe copy: of which competition, when it was begun, and the last request that is in it. */
 interface Safe { id: string; t: number; q: number }
-type Log = { q: number; w?: Who; m?: Record<string, unknown>; t: number; to?: number }[];
+type Log = { q: number; w?: Who; m?: Record<string, unknown>; t: number; to?: number; /** where the market stood when it was done (0.67.0) */ b?: number }[];
 
 const PIECE = 60_000, SAFE_MS = 60_000, LOG_FULL = 6_000, TICK_MS = 2_400, INDEX = 'arena/index', OTHERS = 'arlive', DAY_MS = 86_400_000;
 /** Where the competitions lie. The first place is the one from before 0.47.0: the competition that lies there goes on untouched. */
@@ -91,7 +91,7 @@ class Place {
   private back(): ArenaHost | null {
     const safe = readJson<Saved>(this.d.rowGet(this.state)); if (!safe) return null;
     const h = this.host(safe);
-    for (const e of readJson<Log>(this.d.logGet(this.at)) ?? []) if (e.q > h.seq) { if (e.to != null) h.waited(e.t, e.to); else if (e.w && e.m) h.req(e.w, e.m, e.t); h.seq = e.q; }
+    for (const e of readJson<Log>(this.d.logGet(this.at)) ?? []) if (e.q > h.seq) { if (e.to != null) h.waited(e.t, e.to); else if (e.w && e.m) { if (e.b != null) h.redo(e.w, e.m, e.t, e.b); else h.req(e.w, e.m, e.t); } h.seq = e.q; }
     return h;
   }
   private safe(): Safe { const v = readJson<Safe | number>(this.d.cacheGet(this.k + ':safe')); return typeof v === 'number' ? { id: '', t: v, q: -1 } : v ?? { id: '', t: 0, q: -1 }; }
@@ -124,14 +124,14 @@ class Place {
 
   // ---------------------------------------------------------------- one request
   serve(w: Who, q: Query, meta: Meta, now: number): Record<string, unknown> {
-    let h: ArenaHost | null = null, r: Reply | undefined; const inIt = w.admin || !!meta.who[w.uid], before = inIt ? this.present(w, now) : 0;
-    if (q.m || (inIt && q.cur !== undefined && meta.st === 'live' && now - meta.t >= TICK_MS)) {
+    let h: ArenaHost | null = null, r: Reply | undefined; const inIt = w.admin || !!meta.who[w.uid], here = !!q.m || (q.cur !== undefined && !q.cur?.peek), before = inIt && here ? this.present(w, now) : 0;      // whoever only asks for the list is in another market: until 0.67.0 that kept the clock of this one going, and nobody worked the time out
+    if (q.m || (inIt && here && meta.st === 'live' && now - meta.t >= TICK_MS)) {
       const got = this.d.turn(q.m ? 15_000 : 50, () => {
         const x = this.load(); if (!x) return null; const S = this.safe(), log: Log = q.m ? this.since(x, S) : []; let safe = false, full = 0;
         const w0 = this.waits(x, before, now); if (w0) { const l2 = q.m ? log : this.since(x, S); l2.push(w0); if (!q.m) this.d.logPut(this.at, JSON.stringify(l2)); }
         let a: Reply | undefined;
         if (q.m) {
-          const was = x.s.st; a = x.req(w, q.m, now); log.push({ q: ++x.seq, w, m: q.m, t: now }); const t = JSON.stringify(log);
+          const was = x.s.st; a = x.req(w, q.m, now); log.push({ q: ++x.seq, w, m: q.m, t: now, b: x.beat }); const t = JSON.stringify(log);
           if (x.s.st === 'ended' && was !== 'ended') { archive(this.d, x, now); safe = true; } else if (t.length > LOG_FULL) safe = true; else { this.d.logPut(this.at, t); full = t.length / LOG_FULL; }
         } else { const was = x.s.st; x.tick(now); if (x.s.st === 'ended' && was !== 'ended') { archive(this.d, x, now); safe = true; } }
         const age = now - S.t, due = age > (q.m ? 2 : 1) * SAFE_MS || (full > 0.5 && age > SAFE_MS / 6);      // a look does it, not an order, as long as somebody looks
